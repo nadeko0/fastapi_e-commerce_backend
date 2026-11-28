@@ -9,6 +9,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
+    func,
+    select,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -16,6 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.clock import utc_now
 from app.models.base import Base
+from app.models.payment_ledger import PaymentDispute
 
 if TYPE_CHECKING:
     from app.models.order import Order
@@ -84,14 +87,30 @@ class Payment(Base):
 
     @hybrid_property
     def review_open(self) -> bool:
-        """Flagged and not yet fully refunded: the review still needs a person.
-        This is what the API publishes as requires_manual_review."""
-        return self.requires_manual_review and self.amount_refunded < self.amount
+        """Flagged and not yet fully refunded (including same-currency lost
+        disputes): the review still needs a person. This is what the API
+        publishes as requires_manual_review."""
+        lost = sum(
+            d.amount for d in self.disputes
+            if d.status == "lost" and d.currency == self.currency
+        )
+        return self.requires_manual_review and self.amount_refunded + lost < self.amount
 
     @review_open.inplace.expression
     @classmethod
     def _review_open_expression(cls) -> ColumnElement[bool]:
-        return and_(cls.requires_manual_review, cls.amount_refunded < cls.amount)
+        lost = PaymentDispute.__table__.alias("lost_disputes_review")
+        lost_amount = (
+            select(func.coalesce(func.sum(lost.c.amount), 0))
+            .where(
+                lost.c.payment_id == cls.id,
+                lost.c.status == "lost",
+                lost.c.currency == cls.currency,
+            )
+            .correlate_except(lost)
+            .scalar_subquery()
+        )
+        return and_(cls.requires_manual_review, cls.amount_refunded + lost_amount < cls.amount)
 
     order: Mapped["Order"] = relationship(back_populates="payments")
     discrepancies: Mapped[list["PaymentDiscrepancy"]] = relationship(back_populates="payment")

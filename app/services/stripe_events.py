@@ -13,7 +13,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import and_, case, or_, select, update
@@ -31,11 +31,15 @@ from app.models.payment import (
     Payment,
     WebhookEvent,
 )
-from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
 from app.services.payment.attempts import (
     _PENDING_CHECKOUT_ID_PREFIX,
     _PENDING_INTENT_ID_PREFIX,
     _is_checkout_row,
+)
+from app.services.payment.disputes import (
+    _DISPUTE_EVENT_TYPES,
+    DisputePaymentNotFound,
+    _apply_dispute_event,
 )
 from app.services.payment.order_state import (
     _MANUAL_REVIEW_RESPONSE,
@@ -130,130 +134,6 @@ def _checkout_attempt_named_by_metadata(db: Session, object_data: dict[str, Any]
         )
         .limit(1)
     ).first()
-
-
-# charge.dispute.*: a chargeback or inquiry (Dispute object: id, amount,
-# currency, payment_intent, status, reason). Only the status matters here;
-# the funds_* events report the balance moving and carry it as well.
-_DISPUTE_EVENT_TYPES = (
-    "charge.dispute.created",
-    "charge.dispute.updated",
-    "charge.dispute.closed",
-    "charge.dispute.funds_withdrawn",
-    "charge.dispute.funds_reinstated",
-)
-# Stripe's open dispute statuses in the order a dispute passes through them: inquiry
-# (warning_*), chargeback, appeal (docs.stripe.com/disputes/how-disputes-work).
-_OPEN_DISPUTE_RANK = {status: rank for rank, status in enumerate((
-    "warning_needs_response", "warning_under_review", "needs_response", "under_review",
-    "appeal_needs_response", "appeal_under_review"))}
-
-
-def _apply_dispute_event(db: Session, object_data: dict[str, Any]) -> dict[str, Any]:
-    """
-    Record a dispute of one of our charges (PaymentDispute, by dispute id)
-    under the order's lock. While it is open the order is on hold (see
-    _has_open_dispute: no fulfilment, no refund); its status and
-    payment_status are not changed silently, it is flagged for review.
-    Once closed it is final - a late, out-of-order event for it is
-    acknowledged and ignored, as is one reporting an earlier open status
-    than the stored one (created arriving after updated) - and a lost one
-    refunds the order
-    (_settle_refunds). Following WooCommerce's Stripe gateway, mapped onto
-    this order model, which has no "on hold" status of its own.
-    """
-    dispute_id = object_data.get("id")
-    status = object_data.get("status")
-    payment_intent_id = _object_id(object_data.get("payment_intent"))
-    payment_row = (
-        db.scalars(
-            select(Payment).where(Payment.payment_intent_id == payment_intent_id).limit(1)
-        ).first()
-        if payment_intent_id
-        else None
-    )
-    if payment_row is None or not isinstance(dispute_id, str) or not isinstance(status, str):
-        db.commit()
-        return {"status": "processed", "applied": False}
-
-    order = db.scalars(
-        select(Order).where(Order.id == payment_row.order_id).with_for_update().limit(1)
-    ).first()
-    assert order is not None, "payments.order_id is a non-null foreign key to orders"
-    db.refresh(payment_row)
-    dispute = db.scalars(
-        select(PaymentDispute).where(PaymentDispute.dispute_id == dispute_id).limit(1)
-    ).first()
-    if dispute is not None and (
-        dispute.status in DISPUTE_CLOSED_STATUSES
-        # A status Stripe added later has no rank and is applied as received.
-        or (status in _OPEN_DISPUTE_RANK
-            and _OPEN_DISPUTE_RANK.get(dispute.status, -1) > _OPEN_DISPUTE_RANK[status])
-    ):
-        db.commit()
-        return {"status": "processed", "applied": False}
-    if dispute is None:
-        amount = object_data.get("amount")
-        reason = object_data.get("reason")
-        dispute = PaymentDispute(
-            payment_id=payment_row.id,
-            dispute_id=dispute_id,
-            amount=amount if isinstance(amount, int) and not isinstance(amount, bool) else 0,
-            currency=payment_row.currency,
-            reason=reason if isinstance(reason, str) else None,
-        )
-        db.add(dispute)
-    # created and funds_withdrawn (and updated) report the same status for
-    # one dispute: logged when the dispute is first seen or its status moves.
-    status_changed = dispute.status is None or dispute.status != status  # type: ignore[redundant-expr]  # None on a dispute just created above
-    dispute.status = status
-    for column, value in _evidence_details(object_data).items():
-        setattr(dispute, column, value)
-    is_closed = status in DISPUTE_CLOSED_STATUSES
-    if is_closed:
-        dispute.closed_at = utc_now()
-    if status_changed:
-        logger.warning(
-            "Dispute %s of payment %s (order %s) is %s%s",
-            dispute_id, payment_row.id, order.id, status,
-            "" if is_closed else ": order on hold, needs review",
-        )
-    _settle_refunds(db, order, payment_row)
-    order.updated_at = utc_now()
-    db.commit()
-    if is_closed:
-        return {"status": "processed", "applied": True}
-    return {"status": "processed", "applied": True, "requires_manual_review": True}
-
-
-def _evidence_details(object_data: dict[str, Any]) -> dict[str, Any]:
-    """The PaymentDispute columns from a Dispute's evidence_details; empty
-    when the event carries none (the stored values stay). A field of the
-    wrong type is stored as None (not reported)."""
-    details = object_data.get("evidence_details")
-    if not isinstance(details, dict):
-        return {}
-
-    def _flag(name: str) -> bool | None:
-        value = details.get(name)
-        return value if isinstance(value, bool) else None
-
-    due_by = details.get("due_by")
-    count = details.get("submission_count")
-    method = details.get("submission_method")
-    return {
-        "evidence_due_by": (
-            datetime.fromtimestamp(due_by, UTC)
-            if isinstance(due_by, int) and not isinstance(due_by, bool)
-            else None
-        ),
-        "evidence_has_evidence": _flag("has_evidence"),
-        "evidence_past_due": _flag("past_due"),
-        "evidence_submission_count": (
-            count if isinstance(count, int) and not isinstance(count, bool) else None
-        ),
-        "evidence_submission_method": method if isinstance(method, str) else None,
-    }
 
 
 # Events about a refund of a charge: the Refund itself (refund.*), or the
@@ -723,11 +603,20 @@ def _record_failure(db: Session, event_id: str, error: Exception) -> EventOutcom
     if row.attempts > settings.STRIPE_EVENT_MAX_RETRIES:
         row.status = WEBHOOK_EVENT_FAILED
         db.commit()
-        logger.error(
-            "Stripe event %s (%s) failed after %s attempts and is not retried any more; "
-            "replay it from the admin once the cause is fixed",
-            event_id, row.event_type, row.attempts, exc_info=error,
-        )
+        if isinstance(error, DisputePaymentNotFound):
+            logger.error(
+                "Stripe event %s (%s) for dispute %s (payment_intent %s) failed after %s "
+                "attempts and is not retried any more; replay it from the admin once the "
+                "cause is fixed",
+                event_id, row.event_type, error.dispute_id, error.payment_intent_id,
+                row.attempts, exc_info=error,
+            )
+        else:
+            logger.error(
+                "Stripe event %s (%s) failed after %s attempts and is not retried any more; "
+                "replay it from the admin once the cause is fixed",
+                event_id, row.event_type, row.attempts, exc_info=error,
+            )
         return EventOutcome("failed")
     row.status = WEBHOOK_EVENT_RETRYING
     db.commit()

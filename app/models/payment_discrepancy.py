@@ -21,8 +21,8 @@ from app.models.base import Base
 if TYPE_CHECKING:
     from app.models.payment import Payment
 
-# Discrepancy.kind values. "Subject" is the refund id for the refund kinds
-# and "" for the others.
+# Discrepancy.kind values. "Subject" is the refund id for the refund kinds,
+# the dispute id for KIND_DISPUTE_PAST_DUE, and "" for the others.
 KIND_PAYMENT_MISSING = "payment_missing"          # the provider has no such payment
 KIND_STATUS = "status"                            # our status vs the PaymentIntent's
 KIND_AMOUNT = "amount"                            # amount charged / received
@@ -32,6 +32,7 @@ KIND_REFUND_STATUS = "refund_status"              # one refund's status
 KIND_REFUND_AMOUNT = "refund_amount"              # one refund's amount
 KIND_REFUND_NOT_RECORDED = "refund_not_recorded"  # the provider has a refund we do not
 KIND_REFUND_UNKNOWN = "refund_unknown_to_provider"  # we record a refund the provider does not have
+KIND_DISPUTE_PAST_DUE = "dispute_past_due"        # local open dispute past its evidence due date
 
 
 class PaymentDiscrepancy(Base):

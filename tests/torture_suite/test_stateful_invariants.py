@@ -72,7 +72,7 @@ from app.main import app
 from app.models.category import Category
 from app.models.order import Order
 from app.models.payment import Payment, WebhookEvent
-from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES
+from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, DISPUTE_INQUIRY_STATUSES
 from app.models.product import Product, ProductVariant
 from app.services.orders import ORDER_STATUS_TRANSITIONS
 from app.services.payment.stripe_provider import StripePaymentProvider
@@ -748,8 +748,13 @@ class PaymentWorld(RuleBasedStateMachine):
         window = utc_now() - timedelta(minutes=settings.UNPAID_ORDER_EXPIRE_MINUTES)
         return order.created_at.replace(tzinfo=None) <= window.replace(tzinfo=None)
 
-    def _open_dispute(self, order_id, payment_id=None):
-        return any(d.status not in DISPUTE_CLOSED_STATUSES
+    def _open_dispute(self, order_id, payment_id=None, *, include_inquiries=True):
+        excluded = (
+            DISPUTE_CLOSED_STATUSES
+            if include_inquiries
+            else (*DISPUTE_CLOSED_STATUSES, *DISPUTE_INQUIRY_STATUSES)
+        )
+        return any(d.status not in excluded
                    for p in self._payments(order_id) if payment_id in (None, p.id)
                    for d in p.disputes)
 
@@ -805,7 +810,7 @@ class PaymentWorld(RuleBasedStateMachine):
             for r in p.refunds:
                 refunds[r.refund_id] = (r.status, p.order_id)
             for d in p.disputes:
-                disputes[d.dispute_id] = d.status
+                disputes[d.dispute_id] = (d.status, p.order_id)
         return {"orders": orders, "payments": payments, "refunds": refunds, "disputes": disputes}
 
     def _observe(self, why):
@@ -815,6 +820,10 @@ class PaymentWorld(RuleBasedStateMachine):
         refund_failed_for = {order_id for rid, (status, order_id) in after["refunds"].items()
                              if status in ("failed", "canceled")
                              and before["refunds"].get(rid, (None,))[0] not in ("failed", "canceled")}
+        dispute_won_from_lost_for = {
+            order_id for did, (status, order_id) in after["disputes"].items()
+            if status == "won" and before["disputes"].get(did, (None,))[0] == "lost"
+        }
         for order_id, (status, pay) in after["orders"].items():
             if order_id not in before["orders"]:
                 assert (status, pay) == ("new", "pending"), (why, order_id, status, pay)
@@ -827,8 +836,8 @@ class PaymentWorld(RuleBasedStateMachine):
                 TRANSITIONS[f"payment_status {pay0}->{pay}"] += 1
                 assert pay in ALLOWED_PAYMENT_STATUS[pay0], (why, order_id, pay0, pay)
                 if (pay0, pay) == ("refunded", "paid"):
-                    assert order_id in refund_failed_for, (
-                        f"{why}: order {order_id} went refunded->paid without any refund failing")
+                    assert order_id in refund_failed_for or order_id in dispute_won_from_lost_for, (
+                        f"{why}: order {order_id} went refunded->paid without a failed refund or late win")
                 # A refund that failed on a cancelled order returns it to paid, which is the
                 # truth: the customer has not got the money back, and it is flagged.
                 if pay == "paid" and pay0 != "refunded":
@@ -847,11 +856,12 @@ class PaymentWorld(RuleBasedStateMachine):
                 TRANSITIONS[f"refund {status0}->{status}"] += 1
                 assert status in ALLOWED_REFUND[status0], (
                     why, f"refund {refund_id} of order {order_id} went {status0}->{status}")
-        for dispute_id, status in after["disputes"].items():
-            status0 = before["disputes"].get(dispute_id)
+        for dispute_id, (status, _order_id) in after["disputes"].items():
+            status0 = before["disputes"].get(dispute_id, (None,))[0]
             if status0 is not None and status0 != status:
                 TRANSITIONS[f"dispute {status0}->{status}"] += 1
-                assert status0 not in DISPUTE_CLOSED_STATUSES, (why, dispute_id, status0, status)
+                if not (status0 == "lost" and status == "won"):
+                    assert status0 not in DISPUTE_CLOSED_STATUSES, (why, dispute_id, status0, status)
         self.snap = after
 
     @staticmethod
@@ -1122,9 +1132,9 @@ class PaymentWorld(RuleBasedStateMachine):
                 intent = self._intent(charge.payment_intent_id)
                 returned = sum(r.amount for r in self.provider.list_refunds(intent.id)
                                if r.status.value == "succeeded")
-                lost = any(d["status"] == "lost" and d["pi"] == intent.id
-                           for d in self.disputes.values())
-                expected = "refunded" if lost or returned >= intent.amount else "paid"
+                lost = sum(d["amount"] for d in self.disputes.values()
+                           if d["status"] == "lost" and d["pi"] == intent.id)
+                expected = "refunded" if returned + lost >= intent.amount else "paid"
                 assert order.payment_status == expected, (order_id, order.payment_status, expected)
 
     # -- Stripe-side actions -----------------------------------------------------------
@@ -1137,7 +1147,8 @@ class PaymentWorld(RuleBasedStateMachine):
         if not succeeded:
             return
         intent = self._intent(succeeded[0].payment_intent_id)
-        if amount > intent.amount - intent.amount_refunded:
+        lost = sum(StripePaymentProvider._lost_disputes_by_intent.get(intent.id, {}).values())
+        if amount > intent.amount - intent.amount_refunded - lost:
             return  # Stripe refuses it
         refund = self.provider.create_refund(payment_intent_id=intent.id, amount=amount)
         self.refund_ids.append(refund.id)
@@ -1155,9 +1166,12 @@ class PaymentWorld(RuleBasedStateMachine):
         self._enqueue(event["type"], event["data"]["object"], event_id=event["id"])
 
     @rule(order_id=orders,
-          action=st.sampled_from(["open", "update", "won", "lost", "warning_closed"]),
+          action=st.sampled_from([
+              "open_inquiry", "open_dispute", "update", "won", "lost", "warning_closed", "late_win"
+          ]),
+          partial=st.booleans(),
           any_order=rarely(4))
-    def dispute(self, order_id, action, any_order):
+    def dispute(self, order_id, action, partial, any_order):
         order_id = self._paid_rather(order_id, any_order)
         succeeded = [p for p in self._payments(order_id) if p.status == "succeeded"
                      and self._intent(p.payment_intent_id) is not None]
@@ -1166,19 +1180,47 @@ class PaymentWorld(RuleBasedStateMachine):
         intent = self._intent(succeeded[0].payment_intent_id)
         dispute_id = f"du_{intent.id}"
         current = self.disputes.get(dispute_id)
-        if action == "open":
-            disputable = intent.amount - intent.amount_refunded
+        lost = sum(StripePaymentProvider._lost_disputes_by_intent.get(intent.id, {}).values())
+        disputable = intent.amount - intent.amount_refunded - lost
+        if action in ("open_inquiry", "open_dispute"):
             if current is not None or disputable <= 0:
                 return
-            current = self.disputes[dispute_id] = {"pi": intent.id, "amount": disputable,
-                                                   "status": "needs_response"}
+            disputed_amount = max(1, disputable // 2) if partial else disputable
+            status = "warning_needs_response" if action == "open_inquiry" else "needs_response"
+            current = self.disputes[dispute_id] = {"pi": intent.id, "amount": disputed_amount,
+                                                   "status": status}
             event_type = "charge.dispute.created"
+        elif action == "late_win":
+            if current is None or current["status"] != "lost":
+                return
+            current["status"] = "won"
+            StripePaymentProvider.win_dispute(intent.id, dispute_id)
+            event_type = "charge.dispute.funds_reinstated"
         else:
             if current is None or current["status"] in DISPUTE_CLOSED_STATUSES:
                 return
-            current["status"] = "under_review" if action == "update" else action
-            event_type = ("charge.dispute.updated" if action == "update"
-                          else "charge.dispute.closed")
+            if action == "update":
+                current["status"] = (
+                    "warning_under_review"
+                    if current["status"] in DISPUTE_INQUIRY_STATUSES
+                    else "under_review"
+                )
+                event_type = "charge.dispute.updated"
+            elif action == "warning_closed":
+                if current["status"] not in DISPUTE_INQUIRY_STATUSES:
+                    return
+                current["status"] = "warning_closed"
+                event_type = "charge.dispute.closed"
+            elif action == "lost":
+                # An inquiry refunded in the meantime closes as warning_closed, not lost.
+                if current["amount"] > disputable:
+                    return
+                current["status"] = "lost"
+                StripePaymentProvider.lose_dispute(intent.id, current["amount"], dispute_id)
+                event_type = "charge.dispute.closed"
+            else:
+                current["status"] = "won"
+                event_type = "charge.dispute.closed"
         self._enqueue(event_type, {"id": dispute_id, "object": "dispute",
                                    "amount": current["amount"], "currency": intent.currency.lower(),
                                    "payment_intent": intent.id, "status": current["status"],
@@ -1191,11 +1233,14 @@ class PaymentWorld(RuleBasedStateMachine):
         order_id = self._paid_rather(order_id, any_order)
         order = self._order(order_id)
         charge = self._charge(order_id)
-        if order.payment_status != "paid" or charge is None or self._open_dispute(order_id, charge.id):
+        if order.payment_status != "paid" or charge is None or self._open_dispute(
+            order_id, charge.id, include_inquiries=False
+        ):
             expected = 409
         else:
             intent = self._intent(charge.payment_intent_id)
-            refundable = intent.amount - intent.amount_refunded
+            lost = sum(StripePaymentProvider._lost_disputes_by_intent.get(intent.id, {}).values())
+            refundable = intent.amount - intent.amount_refunded - lost
             wanted = refundable if amount is None else amount
             expected = 200 if 0 < wanted <= refundable else 400
         value = None if amount is None else Decimal(amount) / 100
@@ -1225,7 +1270,7 @@ class PaymentWorld(RuleBasedStateMachine):
         before = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
         response = check(self.shop.refund(self.admin, order_id, amount=value, key=key),
                          200, 409)
-        if order.payment_status == "paid" and not self._open_dispute(order_id):
+        if order.payment_status == "paid" and not self._open_dispute(order_id, include_inquiries=False):
             assert response.status_code == 200, response.text
             assert response.json()["id"] == refund_id
         after = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
@@ -1328,7 +1373,9 @@ class PaymentWorld(RuleBasedStateMachine):
                     captured += payment.amount
             returned = sum(r.amount for p in payments for r in p.refunds
                            if r.status not in ("failed", "canceled"))
-            assert returned <= captured, (order_id, returned, captured)
+            lost_all = sum(d.amount for p in payments for d in p.disputes
+                           if d.status == "lost" and d.currency == p.currency)
+            assert returned + lost_all <= captured, (order_id, returned, lost_all, captured)
             applied = [p for p in payments if p.status == "succeeded" and not p.requires_manual_review]
             assert len(applied) <= 1, [(p.id, p.status) for p in payments]
             if order.payment_status in ("paid", "refunded"):
@@ -1336,11 +1383,14 @@ class PaymentWorld(RuleBasedStateMachine):
                 charge = applied[0]
                 assert charge.amount == cents(order.total_amount)
                 succeeded = sum(r.amount for r in charge.refunds if r.status == "succeeded")
-                lost = any(d.status == "lost" for d in charge.disputes)
+                lost = sum(d.amount for d in charge.disputes
+                           if d.status == "lost" and d.currency == charge.currency)
+                assert charge.amount - charge.amount_refunded - lost >= 0, (
+                    charge.amount, charge.amount_refunded, lost)
                 if order.payment_status == "refunded":
-                    assert lost or succeeded >= charge.amount, (succeeded, charge.amount)
+                    assert succeeded + lost >= charge.amount, (succeeded, lost, charge.amount)
                 else:
-                    assert not lost and succeeded < charge.amount, (succeeded, charge.amount)
+                    assert succeeded + lost < charge.amount, (succeeded, lost, charge.amount)
             else:
                 assert applied == [], (order.payment_status, [(p.status, p.requires_manual_review)
                                                               for p in payments])

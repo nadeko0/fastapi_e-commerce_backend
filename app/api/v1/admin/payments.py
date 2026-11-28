@@ -5,6 +5,7 @@ from fastapi import Depends, Header, HTTPException, Query
 from fastapi import status as http_status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from app.api.v1.admin._router import router
 from app.core.clock import utc_now
@@ -41,7 +42,9 @@ from app.services.payment.order_state import (
 from app.services.payment.refund_ledger import (
     _REFUND_STATUSES_NOT_RETURNED,
     _has_open_dispute,
+    _lost_dispute_amount,
     _record_refund,
+    _refundable_amount,
 )
 
 # The name the module had before the admin package split: log filters and alerts keep matching.
@@ -92,6 +95,7 @@ async def list_payments(
     payments = (
         await db.execute(
             select(Payment)
+            .options(selectinload(Payment.disputes))
             .where(*filters)
             .order_by(
                 *order_clauses(
@@ -185,9 +189,10 @@ async def refund_flagged_payment(
             detail="Only a succeeded payment flagged for manual review can be refunded",
         )
 
-    # Under dispute the money is already held back by the card network: a refund
-    # would return it twice, and Stripe refuses it anyway.
-    if await db.run_sync(_has_open_dispute, order.id, payment.id):
+    # Under a formal dispute the money is already held back by the card
+    # network: a refund would return it twice, and Stripe refuses it anyway.
+    # Inquiries (warning_*) are excluded so a refund can close them.
+    if await db.run_sync(_has_open_dispute, order.id, payment.id, include_inquiries=False):
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail="This payment is disputed; it cannot be refunded while the dispute is open",
@@ -195,7 +200,7 @@ async def refund_flagged_payment(
 
     # A retry of a refund that went through ends here, with no call to the
     # provider: nothing can move twice.
-    remaining_cents = payment.amount - payment.amount_refunded
+    remaining_cents = await db.run_sync(_refundable_amount, payment)
     if remaining_cents <= 0:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
@@ -249,7 +254,8 @@ async def refund_flagged_payment(
             r.amount for r in provider_refunds
             if (r.provider_status or r.status.value) not in _REFUND_STATUSES_NOT_RETURNED
         )
-        if refunded_at_provider >= payment.amount:
+        lost_dispute_cents = await db.run_sync(_lost_dispute_amount, payment)
+        if refunded_at_provider + lost_dispute_cents >= payment.amount:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="This payment has already been fully refunded",

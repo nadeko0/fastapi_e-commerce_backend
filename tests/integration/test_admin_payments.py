@@ -299,3 +299,66 @@ def test_a_refusal_whose_refunds_cannot_be_read_stays_a_400(client, db_session, 
     )
 
     assert response.status_code == 400, response.text
+
+
+def test_a_flagged_payment_under_an_inquiry_can_be_refunded(client, db_session):
+    shop = Shop(client, db_session)
+    admin = shop.admin()
+    _, payment = _setup_cancelled_order_with_flagged_payment(shop, amount=2500, flagged=True)
+    shop.db.add(PaymentDispute(
+        dispute_id=f"dp_{uuid.uuid4().hex}", payment_id=payment.id, amount=2500,
+        currency=payment.currency, reason="fraudulent", status="warning_needs_response",
+    ))
+    shop.db.commit()
+
+    response = client.post(
+        f"{ADMIN}/payments/{payment.id}/refund",
+        headers={**admin, "Idempotency-Key": "inquiry-flagged-key-1"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["amount"] == "25.00"
+
+
+def test_a_flagged_payment_with_a_partial_lost_dispute_refunds_only_the_remainder(
+    client, db_session
+):
+    shop = Shop(client, db_session)
+    admin = shop.admin()
+    order_id, payment = _setup_cancelled_order_with_flagged_payment(shop, amount=2500, flagged=True)
+    shop.db.add(PaymentDispute(
+        dispute_id=f"dp_{uuid.uuid4().hex}", payment_id=payment.id, amount=500,
+        currency=payment.currency, reason="fraudulent", status="lost",
+    ))
+    shop.db.commit()
+
+    # Still open for review until the remaining 20.00 is refunded.
+    open_before = [p["id"] for p in client.get(
+        f"{ADMIN}/payments?requires_manual_review=true", headers=admin
+    ).json()["items"]]
+    assert payment.id in open_before
+
+    response = client.post(
+        f"{ADMIN}/payments/{payment.id}/refund",
+        headers={**admin, "Idempotency-Key": "partial-lost-flagged-1"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["amount"] == "20.00"
+
+    # Once refunded + lost == amount, review_open becomes False in both list views.
+    open_after = [p["id"] for p in client.get(
+        f"{ADMIN}/payments?requires_manual_review=true", headers=admin
+    ).json()["items"]]
+    closed_after = {p["id"]: p for p in client.get(
+        f"{ADMIN}/payments?requires_manual_review=false", headers=admin
+    ).json()["items"]}
+    order_payments = client.get(f"{API}/orders/{order_id}/payments", headers=admin).json()["items"]
+    assert payment.id not in open_after
+    assert closed_after[payment.id]["requires_manual_review"] is False
+    assert [p["requires_manual_review"] for p in order_payments] == [False]
+
+    again = client.post(
+        f"{ADMIN}/payments/{payment.id}/refund",
+        headers={**admin, "Idempotency-Key": "partial-lost-flagged-2"},
+    )
+    assert again.status_code == 409
+    assert again.json()["detail"] == "This payment has already been fully refunded"

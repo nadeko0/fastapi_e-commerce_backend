@@ -346,6 +346,28 @@ def test_a_refund_key_reused_for_another_amount_is_refused(stripe):
     with pytest.raises(IdempotencyError):
         stripe.provider.create_refund(payment_intent_id=intent.id, amount=2000,
                                       idempotency_key="refund-1")
+    # Omitting amount vs sending an explicit amount is also a parameter mismatch.
+    with pytest.raises(IdempotencyError):
+        stripe.provider.create_refund(payment_intent_id=intent.id, amount=None,
+                                      idempotency_key="refund-1")
+
+    stripe.provider.create_refund(payment_intent_id=intent.id, amount=None,
+                                  idempotency_key="refund-full")
+    with pytest.raises(IdempotencyError):
+        stripe.provider.create_refund(payment_intent_id=intent.id, amount=4000,
+                                      idempotency_key="refund-full")
+
+
+def test_mock_lost_dispute_reduces_refundable_balance_until_won(stripe):
+    if type(stripe.provider) is not StripePaymentProvider:
+        return
+    intent = _paid(stripe, amount=5000)
+    StripePaymentProvider.lose_dispute(intent.id, amount=1500, dispute_id="du_1")
+    with pytest.raises(CardError):
+        stripe.provider.create_refund(payment_intent_id=intent.id, amount=3501)
+
+    StripePaymentProvider.win_dispute(intent.id, dispute_id="du_1")
+    assert stripe.provider.create_refund(payment_intent_id=intent.id).amount == 5000
 
 
 def test_only_a_succeeded_intent_can_be_refunded(stripe):

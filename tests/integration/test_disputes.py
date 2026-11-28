@@ -15,6 +15,7 @@ semantics, mapped onto this app's order model:
   out of order, does not reopen it. An open one only moves forward: a late
   event with an earlier status (created after updated) is ignored.
 """
+import logging
 import uuid
 
 import pytest
@@ -25,8 +26,12 @@ from payment_support import (
     payment_rows,
     reset_provider,
 )
+from stripe_event_support import run_event
 
-from app.models.payment_ledger import PaymentDispute
+from app.core.config import settings
+from app.models.payment import WebhookEvent
+from app.models.payment_ledger import PaymentDispute, PaymentRefund
+from app.services.payment.stripe_provider import StripePaymentProvider
 
 
 @pytest.fixture(autouse=True)
@@ -172,13 +177,68 @@ def test_a_dispute_status_stripe_adds_later_is_stored_as_received(shop, paid):
     assert _disputes(shop) == [("du_test_1", "needs_response", False)]
 
 
-def test_a_lost_dispute_is_not_undone_by_a_late_event(shop, paid):
+def test_a_lost_dispute_is_not_undone_by_a_late_open_or_closing_event(shop, paid):
     order_id = paid["order"]["id"]
     shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost"))
-    shop.webhook("charge.dispute.funds_reinstated", _dispute(paid["payment"], "won"))
+    for event_type, status in (
+        ("charge.dispute.created", "needs_response"),
+        ("charge.dispute.updated", "under_review"),
+        ("charge.dispute.closed", "warning_closed"),
+    ):
+        response = shop.webhook(event_type, _dispute(paid["payment"], status))
+        assert response.status_code == 200
+        assert response.json() == {"status": "processed", "applied": False}
 
     assert order_state(shop, order_id) == ("confirmed", "refunded")
     assert _disputes(shop) == [("du_test_1", "lost", True)]
+
+
+@pytest.mark.parametrize("event_type", ["charge.dispute.funds_reinstated", "charge.dispute.closed"])
+def test_a_lost_dispute_reversed_to_won_recomputes_payment_status(shop, paid, event_type):
+    order_id = paid["order"]["id"]
+    shop.webhook("charge.dispute.created", _dispute(paid["payment"], "needs_response"))
+    shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost"))
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+
+    reversal = shop.webhook(event_type, _dispute(paid["payment"], "won"))
+
+    assert reversal.status_code == 200
+    assert reversal.json() == {"status": "processed", "applied": True}
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    assert _disputes(shop) == [("du_test_1", "won", True)]
+    # A late lost event arriving after won does not undo the win.
+    late_lost = shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost"))
+    assert late_lost.json() == {"status": "processed", "applied": False}
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    assert shop.set_status(paid["admin"], order_id, "processing").status_code == 200
+
+
+def test_a_late_win_keeps_refunded_when_refunds_already_cover_the_charge(shop, paid):
+    order_id = paid["order"]["id"]
+    assert shop.refund(paid["admin"], order_id, amount="19.99").status_code == 200
+    shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost", amount=500))
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+
+    reversal = shop.webhook("charge.dispute.funds_reinstated", _dispute(paid["payment"], "won", amount=500))
+
+    assert reversal.json() == {"status": "processed", "applied": True}
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+    assert _disputes(shop) == [("du_test_1", "won", True)]
+
+
+def test_a_late_win_after_partial_refund_and_partial_loss_returns_to_paid(shop, paid):
+    order_id = paid["order"]["id"]
+    assert shop.refund(paid["admin"], order_id, amount="5.00").status_code == 200
+    shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost", amount=1499))
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+
+    reversal = shop.webhook(
+        "charge.dispute.funds_reinstated", _dispute(paid["payment"], "won", amount=1499)
+    )
+
+    assert reversal.json() == {"status": "processed", "applied": True}
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    assert _disputes(shop) == [("du_test_1", "won", True)]
 
 
 def test_a_dispute_on_a_partially_refunded_charge_still_holds_the_rest(shop, paid):
@@ -203,13 +263,11 @@ def test_an_admin_may_cancel_an_order_on_hold(shop, paid):
     assert shop.stock(paid["product"]) == 4
 
 
-@pytest.mark.parametrize("obj", [
-    {"id": "du_x", "object": "dispute", "amount": 100, "currency": "usd",
-     "payment_intent": "pi_not_ours", "status": "needs_response"},
-    {"id": "du_x", "object": "dispute", "amount": 100, "currency": "usd",
-     "payment_intent": None, "status": "needs_response"},
-])
-def test_a_dispute_of_a_charge_this_app_did_not_make_is_acknowledged(shop, paid, obj):
+def test_a_dispute_without_payment_intent_is_acknowledged(shop, paid):
+    obj = {
+        "id": "du_x", "object": "dispute", "amount": 100, "currency": "usd",
+        "payment_intent": None, "status": "needs_response",
+    }
     response = shop.webhook("charge.dispute.created", obj)
 
     assert response.status_code == 200
@@ -217,8 +275,271 @@ def test_a_dispute_of_a_charge_this_app_did_not_make_is_acknowledged(shop, paid,
     assert _disputes(shop) == []
 
 
-def test_a_dispute_event_without_an_id_or_status_changes_nothing(shop, paid):
-    obj = _dispute(paid["payment"], None)
+def test_an_unmatched_dispute_event_retries_and_applies_once_payment_arrives(shop):
+    # Checkout Session created (placeholder payment_intent_id) before completion lands.
+    product = shop.product(price="19.99", stock=4)
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    assert shop.checkout_session(buyer, order["id"]).status_code == 200
+    (payment,) = shop.payments(order["id"])
+
+    event_id = f"evt_{uuid.uuid4().hex[:24]}"
+    dispute_obj = {
+        "id": "du_early_1", "object": "dispute", "amount": 1999, "currency": "usd",
+        "payment_intent": "pi_checkout_late_1", "status": "needs_response",
+        "reason": "fraudulent",
+    }
+    first = shop.webhook("charge.dispute.created", dispute_obj, event_id=event_id)
+
+    assert first.status_code == 200
+    assert first.json() == {"status": "retrying"}
+    row = shop.db.query(WebhookEvent).filter_by(event_id=event_id).one()
+    assert row.status == "retrying" and row.attempts == 1
+    assert "du_early_1" in row.last_error and "pi_checkout_late_1" in row.last_error
+
+    # Now checkout.session.completed arrives and backfills payment_intent_id.
+    assert shop.session_event(
+        "checkout.session.completed", payment, payment_intent="pi_checkout_late_1"
+    ).status_code == 200
+
+    retried = run_event(event_id)
+    assert retried == {"status": "processed", "applied": True, "requires_manual_review": True}
+    assert _disputes(shop) == [("du_early_1", "needs_response", False)]
+    shop.db.expire_all()
+    assert shop.db.query(WebhookEvent).filter_by(event_id=event_id).one().status == "processed"
+
+
+def test_an_unmatched_dispute_event_exhausting_retries_fails_with_error_log(
+    shop, monkeypatch, caplog
+):
+    monkeypatch.setattr(settings, "STRIPE_EVENT_MAX_RETRIES", 2)
+    event_id = f"evt_{uuid.uuid4().hex[:24]}"
+    customer_email = "secret-dispute-buyer@example.com"
+    customer_name = "Secret Buyer Name"
+    obj = {
+        "id": "du_missing_pi", "object": "dispute", "amount": 500, "currency": "usd",
+        "payment_intent": "pi_never_recorded", "status": "needs_response",
+        "receipt_email": customer_email,
+        "evidence": {"customer_name": customer_name, "customer_email_address": customer_email},
+        "evidence_details": {"due_by": 1_795_000_000, "has_evidence": False},
+    }
+
+    assert shop.webhook("charge.dispute.created", obj, event_id=event_id).json() == {
+        "status": "retrying"
+    }
+    assert run_event(event_id) == {"status": "retrying"}
+    with caplog.at_level(logging.ERROR, logger="app.services.stripe_events"):
+        last = run_event(event_id)
+
+    assert last == {"status": "failed"}
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter_by(event_id=event_id).one()
+    assert row.status == "failed" and row.attempts == 3
+    assert "du_missing_pi" in row.last_error and "pi_never_recorded" in row.last_error
+    assert customer_email not in row.last_error and customer_name not in row.last_error
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("du_missing_pi" in msg and "pi_never_recorded" in msg for msg in errors)
+    assert all(customer_email not in msg and customer_name not in msg for msg in errors)
+    assert _disputes(shop) == []
+
+
+@pytest.mark.parametrize("inquiry_status", ["warning_needs_response", "warning_under_review"])
+def test_an_inquiry_holds_fulfilment_but_allows_refund(shop, paid, inquiry_status):
+    order_id = paid["order"]["id"]
+    shop.webhook("charge.dispute.created", _dispute(paid["payment"], inquiry_status))
+
+    # Fulfilment is still blocked while the inquiry is open.
+    moved = shop.set_status(paid["admin"], order_id, "processing")
+    assert moved.status_code == 409
+
+    # A full refund is allowed to close the inquiry without a dispute fee.
+    refund = shop.refund(paid["admin"], order_id)
+    assert refund.status_code == 200, refund.text
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+    shop.db.expire_all()
+    (refund_row,) = shop.db.query(PaymentRefund).all()
+    assert refund_row.requires_manual_review is False
+
+    # Closing the inquiry lifts the hold.
+    closed = shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "warning_closed"))
+    assert closed.json() == {"status": "processed", "applied": True}
+    assert _disputes(shop) == [("du_test_1", "warning_closed", True)]
+
+
+def test_an_inquiry_escalating_to_formal_dispute_blocks_refunds(shop, paid):
+    order_id = paid["order"]["id"]
+    shop.webhook("charge.dispute.created", _dispute(paid["payment"], "warning_under_review"))
+    assert shop.refund(paid["admin"], order_id, amount="1.00").status_code == 200
+
+    shop.webhook("charge.dispute.updated", _dispute(paid["payment"], "needs_response"))
+
+    blocked = shop.refund(paid["admin"], order_id, amount="1.00")
+    assert blocked.status_code == 409
+
+
+def test_a_partial_lost_dispute_keeps_order_paid_and_shrinks_refundable(shop, paid):
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+    shop.webhook("charge.dispute.created", _dispute(payment, "needs_response", amount=500))
+    shop.webhook("charge.dispute.closed", _dispute(payment, "lost", amount=500))
+    StripePaymentProvider.lose_dispute(payment.payment_intent_id, amount=500, dispute_id="du_test_1")
+
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    assert payment_rows(shop, order_id) == [("succeeded", 1999, 0, "USD", False)]
+
+    # Partial refund that does not reach the remaining 14.99 keeps the order paid.
+    partial = shop.refund(paid["admin"], order_id, amount="4.99")
+    assert partial.status_code == 200, partial.text
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    # Unpatched mock enforces the reduced refundable balance (10.00 USD left).
+    over = shop.refund(paid["admin"], order_id, amount="11.00")
+    assert over.status_code == 400
+    assert over.json()["detail"] == (
+        "Refund amount exceeds the refundable amount of this payment (10.00 USD)"
+    )
+
+    # Full refund of what remains (amount omitted) refunds only 10.00 and finishes the order.
+    rest = shop.refund(paid["admin"], order_id)
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["amount"] == "10.00"
+    assert rest.json()["payment_status"] == "refunded"
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+    assert payment_rows(shop, order_id) == [("succeeded", 1999, 1499, "USD", False)]
+
+
+def test_multiple_partial_lost_disputes_reaching_charge_mark_refunded(shop, paid):
+    order_id = paid["order"]["id"]
+    shop.webhook(
+        "charge.dispute.closed", _dispute(paid["payment"], "lost", dispute_id="du_1", amount=1000)
+    )
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    shop.webhook(
+        "charge.dispute.closed", _dispute(paid["payment"], "lost", dispute_id="du_2", amount=999)
+    )
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+
+
+def test_replay_of_pending_full_refund_after_partial_lost_dispute(shop, paid, monkeypatch):
+    from app.services.payment.types import RefundStatus
+
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+    shop.webhook("charge.dispute.closed", _dispute(payment, "lost", amount=500))
+    StripePaymentProvider.lose_dispute(payment.payment_intent_id, amount=500, dispute_id="du_test_1")
+    real_refund = StripePaymentProvider.create_refund
+
+    def _pending_refund(self, **kwargs):
+        refund = real_refund(self, **kwargs)
+        refund.status = RefundStatus.PENDING
+        return refund
+
+    monkeypatch.setattr(StripePaymentProvider, "create_refund", _pending_refund)
+    key = uuid.uuid4().hex
+    first = shop.refund(paid["admin"], order_id, key=key)
+    assert first.status_code == 200
+    assert first.json()["amount"] == "14.99"
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    # Replay with omitted amount sends identical parameters (None) and returns the cached refund.
+    replay = shop.refund(paid["admin"], order_id, key=key)
+    assert replay.status_code == 200
+    assert replay.json()["id"] == first.json()["id"]
+
+    # Reusing the key with an explicit amount violates parameter parity (409).
+    mismatch = shop.refund(paid["admin"], order_id, amount="14.99", key=key)
+    assert mismatch.status_code == 409
+
+    # A new key with omitted or explicit amount cannot over-refund past the remaining 0.
+    assert shop.refund(paid["admin"], order_id).status_code == 400
+    over = shop.refund(paid["admin"], order_id, amount="5.00")
+    assert over.status_code == 400
+    assert "0.00 USD" in over.json()["detail"]
+
+
+def test_a_pending_refund_and_late_win_settle_across_transitions(shop, paid, monkeypatch):
+    from app.services.payment.types import RefundStatus
+
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+    real_refund = StripePaymentProvider.create_refund
+
+    def _pending_refund(self, **kwargs):
+        refund = real_refund(self, **kwargs)
+        refund.status = RefundStatus.PENDING
+        return refund
+
+    with monkeypatch.context() as mp:
+        mp.setattr(StripePaymentProvider, "create_refund", _pending_refund)
+        pending = shop.refund(paid["admin"], order_id, amount="19.99")
+    assert pending.status_code == 200
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    # Partial lost dispute does not cover the charge by itself (pending refund is excluded).
+    shop.webhook("charge.dispute.closed", _dispute(payment, "lost", amount=500))
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    # Late win clears the loss; order stays paid until the pending refund succeeds.
+    shop.webhook("charge.dispute.funds_reinstated", _dispute(payment, "won", amount=500))
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+
+    shop.webhook("refund.updated", {
+        "id": pending.json()["id"], "object": "refund", "amount": 1999,
+        "currency": "usd", "payment_intent": payment.payment_intent_id,
+        "status": "succeeded", "failure_reason": None, "metadata": {},
+    })
+    assert order_state(shop, order_id) == ("confirmed", "refunded")
+
+
+def test_cross_currency_or_malformed_amount_dispute_does_not_corrupt_ledger(
+    shop, paid, caplog
+):
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+
+    # Negative amount is ignored (stored as 0) and cross-currency dispute logs warning
+    # without counting toward the USD payment's ledger totals.
+    with caplog.at_level(logging.WARNING, logger="app.services.stripe_events"):
+        bad_open = {
+            "id": "du_jpy", "object": "dispute", "amount": -100, "currency": "jpy",
+            "payment_intent": payment.payment_intent_id, "status": "needs_response",
+        }
+        assert shop.webhook("charge.dispute.created", bad_open).status_code == 200
+    assert any("differs from payment" in r.getMessage() for r in caplog.records)
+
+    # Update without a valid amount preserves the stored amount (0).
+    no_amount_update = {
+        "id": "du_jpy", "object": "dispute", "amount": None, "currency": "jpy",
+        "payment_intent": payment.payment_intent_id, "status": "under_review",
+    }
+    assert shop.webhook("charge.dispute.updated", no_amount_update).status_code == 200
+
+    # Update with non-3-char currency preserves JPY and updates amount when valid.
+    bad_update = {
+        "id": "du_jpy", "object": "dispute", "amount": 1999, "currency": "invalid",
+        "payment_intent": payment.payment_intent_id, "status": "lost",
+    }
+    assert shop.webhook("charge.dispute.closed", bad_update).status_code == 200
+
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    shop.db.expire_all()
+    stored = shop.db.query(PaymentDispute).filter_by(dispute_id="du_jpy").one()
+    assert (stored.amount, stored.currency, stored.status) == (1999, "JPY", "lost")
+    # Remaining USD refundable amount is still full 19.99 USD.
+    full = shop.refund(paid["admin"], order_id)
+    assert full.status_code == 200
+    assert full.json()["amount"] == "19.99"
+
+
+@pytest.mark.parametrize("bad_field,bad_value", [
+    ("status", None), ("status", ""), ("id", None), ("id", ""), ("payment_intent", ""),
+])
+def test_a_dispute_event_without_an_id_or_status_changes_nothing(
+    shop, paid, bad_field, bad_value
+):
+    obj = _dispute(paid["payment"], "needs_response")
+    obj[bad_field] = bad_value
 
     response = shop.webhook("charge.dispute.created", obj)
 

@@ -6,7 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.models.order import Order
 from app.models.payment import Payment
-from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute, PaymentRefund
+from app.models.payment_ledger import (
+    DISPUTE_CLOSED_STATUSES,
+    DISPUTE_INQUIRY_STATUSES,
+    PaymentDispute,
+    PaymentRefund,
+)
 from app.schemas.order import PaymentStatus
 
 # The name the code logged under before it moved: log filters and alerts keep matching.
@@ -99,51 +104,80 @@ def _record_refund(
     return refund_row
 
 
+def _lost_dispute_amount(db: Session, payment_row: Payment) -> int:
+    """Total cents lost to chargebacks on `payment_row` in the payment's currency."""
+    return (db.scalar(
+        select(func.coalesce(func.sum(PaymentDispute.amount), 0)).where(
+            PaymentDispute.payment_id == payment_row.id,
+            PaymentDispute.status == "lost",
+            PaymentDispute.currency == payment_row.currency,
+        )
+    )) or 0
+
+
+def _refundable_amount(db: Session, payment_row: Payment) -> int:
+    """Cents still refundable on `payment_row`: charge minus recorded refunds
+    and same-currency lost dispute amounts."""
+    return payment_row.amount - payment_row.amount_refunded - _lost_dispute_amount(
+        db, payment_row
+    )
+
+
 def _settle_refunds(db: Session, order: Order, payment_row: Payment) -> None:
     """
-    The order's payment_status from the refunds of the charge that paid
-    it: REFUNDED once the refunds that have succeeded cover the charge,
-    PAID otherwise. amount_refunded also counts refunds still pending
-    (the money is on its way back, and may not be refunded twice), so
-    those are taken out first. A charge flagged for manual review (a
-    second charge) did not pay the order, and an order that is not paid
-    or refunded is left alone.
+    The order's payment_status from the refunds and lost disputes of the
+    charge that paid it: REFUNDED once succeeded refunds plus lost dispute
+    amounts cover the charge, PAID otherwise. amount_refunded also counts
+    refunds still pending (the money is on its way back, and may not be
+    refunded twice), so those are taken out first. A charge flagged for
+    manual review (a second charge) did not pay the order, and an order that
+    is not paid or refunded is left alone.
     """
     if payment_row.requires_manual_review or order.payment_status not in (
         PaymentStatus.PAID, PaymentStatus.REFUNDED,
     ):
         return
     db.flush()
-    # A lost dispute returned the whole disputed charge to the customer
-    # through their bank: nothing of it is left to refund.
-    if db.scalars(
-        select(PaymentDispute.id)
-        .where(PaymentDispute.payment_id == payment_row.id, PaymentDispute.status == "lost")
-        .limit(1)
-    ).first() is not None:
-        order.payment_status = PaymentStatus.REFUNDED
-        return
     not_completed = (db.scalar(
         select(func.coalesce(func.sum(PaymentRefund.amount), 0)).where(
             PaymentRefund.payment_id == payment_row.id,
             PaymentRefund.status.notin_(("succeeded", *_REFUND_STATUSES_NOT_RETURNED)),
         )
     )) or 0
-    returned = payment_row.amount_refunded - not_completed
+    # A lost dispute counts only its disputed amount (a partial chargeback
+    # leaves the order PAID and shrinks what remains to refund; if later
+    # reversed to won it is no longer lost and the status is recomputed).
+    returned = (
+        payment_row.amount_refunded
+        - not_completed
+        + _lost_dispute_amount(db, payment_row)
+    )
     order.payment_status = (
         PaymentStatus.REFUNDED if returned >= payment_row.amount else PaymentStatus.PAID
     )
 
 
-def _has_open_dispute(db: Session, order_id: int, payment_id: int | None = None) -> bool:
+def _has_open_dispute(
+    db: Session,
+    order_id: int,
+    payment_id: int | None = None,
+    *,
+    include_inquiries: bool = True,
+) -> bool:
     """Whether a charge of the order (or the given one) is disputed and the
-    dispute has not closed."""
+    dispute has not closed. Set `include_inquiries=False` for refund checks:
+    Stripe allows a full refund to close an inquiry without a dispute fee."""
+    excluded = (
+        DISPUTE_CLOSED_STATUSES
+        if include_inquiries
+        else (*DISPUTE_CLOSED_STATUSES, *DISPUTE_INQUIRY_STATUSES)
+    )
     query = (
         select(PaymentDispute.id)
         .join(Payment)
         .where(
             Payment.order_id == order_id,
-            PaymentDispute.status.notin_(DISPUTE_CLOSED_STATUSES),
+            PaymentDispute.status.notin_(excluded),
         )
     )
     if payment_id is not None:

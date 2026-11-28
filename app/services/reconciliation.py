@@ -41,16 +41,17 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import Row, func, select, update
+from sqlalchemy import Row, and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.clock import utc_now
+from app.core.clock import as_utc, utc_now
 from app.core.config import settings
 from app.models.payment import Payment
 from app.models.payment_discrepancy import (
     KIND_AMOUNT,
     KIND_CURRENCY,
+    KIND_DISPUTE_PAST_DUE,
     KIND_PAYMENT_MISSING,
     KIND_REFUND_AMOUNT,
     KIND_REFUND_NOT_RECORDED,
@@ -60,6 +61,7 @@ from app.models.payment_discrepancy import (
     KIND_STATUS,
     PaymentDiscrepancy,
 )
+from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import CardError, PaymentProviderError
 from app.services.payment.types import (
@@ -115,6 +117,13 @@ class RefundSnapshot:
 
 
 @dataclass(frozen=True)
+class DisputeSnapshot:
+    dispute_id: str
+    status: str
+    evidence_due_by: datetime | None
+
+
+@dataclass(frozen=True)
 class PaymentSnapshot:
     """What one payment looked like when the run read it."""
 
@@ -125,6 +134,7 @@ class PaymentSnapshot:
     amount_refunded: int
     currency: str
     refunds: tuple[RefundSnapshot, ...]
+    disputes: tuple[DisputeSnapshot, ...] = ()
 
 
 @dataclass
@@ -160,6 +170,10 @@ def snapshot_payment(payment: Payment) -> PaymentSnapshot:
             RefundSnapshot(r.refund_id, r.amount, r.status)
             for r in sorted(payment.refunds, key=lambda r: r.id)
         ),
+        disputes=tuple(
+            DisputeSnapshot(d.dispute_id, d.status, d.evidence_due_by)
+            for d in sorted(getattr(payment, "disputes", ()), key=lambda d: d.id)
+        ),
     )
 
 
@@ -171,11 +185,38 @@ def _refund_status(refund: Refund) -> str:
     return refund.provider_status or refund.status.value
 
 
+def _past_due_dispute_differences(
+    disputes: tuple[DisputeSnapshot, ...], now: datetime
+) -> list[Difference]:
+    """Report any local dispute still open past its evidence due date."""
+    checked_at = as_utc(now)
+    found: list[Difference] = []
+    for dispute in sorted(disputes, key=lambda d: d.dispute_id):
+        if (
+            dispute.status not in DISPUTE_CLOSED_STATUSES
+            and dispute.evidence_due_by is not None
+            and as_utc(dispute.evidence_due_by) < checked_at
+        ):
+            due = as_utc(dispute.evidence_due_by).isoformat().replace("+00:00", "Z")
+            found.append(Difference(
+                KIND_DISPUTE_PAST_DUE,
+                dispute.dispute_id,
+                f"{dispute.status} due {due}",
+                None,
+            ))
+    return found
+
+
 def compare(
-    payment: PaymentSnapshot, intent: PaymentIntent | None, refunds: list[Refund]
+    payment: PaymentSnapshot,
+    intent: PaymentIntent | None,
+    refunds: list[Refund],
+    *,
+    now: datetime | None = None,
 ) -> list[Difference]:
     """Every way `payment` differs from the provider's `intent` and
-    `refunds`. `intent` None means the provider has no such payment."""
+    `refunds`, plus any local open dispute past its evidence due date.
+    `intent` None means the provider has no such payment."""
     if intent is None:
         return [Difference(KIND_PAYMENT_MISSING, "", payment.payment_intent_id, None)]
 
@@ -214,6 +255,7 @@ def compare(
             if ours_r.amount != theirs_r.amount:
                 found.append(Difference(
                     KIND_REFUND_AMOUNT, refund_id, str(ours_r.amount), str(theirs_r.amount)))
+    found.extend(_past_due_dispute_differences(payment.disputes, now or utc_now()))
     return found
 
 
@@ -314,10 +356,26 @@ def reconcile_payments(
     if order_id is not None:
         query = query.where(Payment.order_id == order_id)
     else:
-        query = query.where(
+        in_window = and_(
             Payment.created_at >= now - timedelta(days=settings.RECONCILIATION_WINDOW_DAYS),
             Payment.created_at <= now - timedelta(minutes=settings.RECONCILIATION_MIN_AGE_MINUTES),
         )
+        has_overdue_dispute = exists(
+            select(PaymentDispute.id).where(
+                PaymentDispute.payment_id == Payment.id,
+                PaymentDispute.status.notin_(DISPUTE_CLOSED_STATUSES),
+                PaymentDispute.evidence_due_by.isnot(None),
+                PaymentDispute.evidence_due_by < now,
+            )
+        )
+        has_unresolved_dispute_discrepancy = exists(
+            select(PaymentDiscrepancy.id).where(
+                PaymentDiscrepancy.payment_id == Payment.id,
+                PaymentDiscrepancy.kind == KIND_DISPUTE_PAST_DUE,
+                PaymentDiscrepancy.resolved_at.is_(None),
+            )
+        )
+        query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_dispute_discrepancy))
     query = query.where(
         ~(Payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX) & Payment.checkout_session_id.is_(None))
     )
@@ -355,7 +413,7 @@ def reconcile_payments(
                 found = _compare_session(provider, session_id, ours_status)
             else:
                 intent, refunds = _ask_provider(provider, snapshot.payment_intent_id)
-                found = compare(snapshot, intent, refunds)
+                found = compare(snapshot, intent, refunds, now=now)
         except SoftTimeLimitExceeded:
             logger.warning("Reconciliation task exceeded soft time limit; stopping cleanly")
             result.aborted = True

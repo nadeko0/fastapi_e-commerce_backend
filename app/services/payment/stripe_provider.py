@@ -227,12 +227,13 @@ class StripePaymentProvider(PaymentProvider):
     _intents_by_id: ClassVar[dict[str, PaymentIntent]] = {}
     _sessions_by_key: ClassVar[dict[str, CheckoutSession]] = {}
     _sessions_by_id: ClassVar[dict[str, CheckoutSession]] = {}
-    _refunds_by_key: ClassVar[dict[str, Refund]] = {}
+    _refunds_by_key: ClassVar[dict[str, tuple[Refund, int | None]]] = {}
     _refunds_by_id: ClassVar[dict[str, Refund]] = {}
     # Real Stripe checks an Idempotency-Key and records its result as one step;
     # the routes call this mock from a thread pool.
     _refund_lock: ClassVar[threading.Lock] = threading.Lock()
     _disputed_intents: ClassVar[set[str]] = set()
+    _lost_disputes_by_intent: ClassVar[dict[str, dict[str, int]]] = {}
 
     @classmethod
     def reset_mock_state(cls) -> None:
@@ -243,6 +244,7 @@ class StripePaymentProvider(PaymentProvider):
         cls._refunds_by_key.clear()
         cls._refunds_by_id.clear()
         cls._disputed_intents.clear()
+        cls._lost_disputes_by_intent.clear()
 
     @classmethod
     def open_dispute(cls, payment_intent_id: str) -> None:
@@ -251,6 +253,22 @@ class StripePaymentProvider(PaymentProvider):
     @classmethod
     def close_dispute(cls, payment_intent_id: str) -> None:
         cls._disputed_intents.discard(payment_intent_id)
+
+    @classmethod
+    def lose_dispute(
+        cls, payment_intent_id: str, amount: int | None = None, dispute_id: str = "default"
+    ) -> None:
+        intent = cls._intents_by_id.get(payment_intent_id)
+        disputed = intent.amount if amount is None and intent is not None else (amount or 0)
+        cls._disputed_intents.discard(payment_intent_id)
+        cls._lost_disputes_by_intent.setdefault(payment_intent_id, {})[dispute_id] = disputed
+
+    @classmethod
+    def win_dispute(cls, payment_intent_id: str, dispute_id: str = "default") -> None:
+        cls._disputed_intents.discard(payment_intent_id)
+        disputes = cls._lost_disputes_by_intent.get(payment_intent_id)
+        if disputes is not None:
+            disputes.pop(dispute_id, None)
 
     def _simulate_network_call(self) -> None:
         """No-op hook standing in for the real HTTP call to api.stripe.com.
@@ -563,14 +581,13 @@ class StripePaymentProvider(PaymentProvider):
         if idempotency_key is not None:
             cached = self._refunds_by_key.get(idempotency_key)
             if cached is not None:
-                if cached.payment_intent != payment_intent_id or (
-                    amount is not None and cached.amount != amount
-                ):
+                cached_refund, cached_amount = cached
+                if cached_refund.payment_intent != payment_intent_id or cached_amount != amount:
                     raise IdempotencyError(
                         f"Idempotency key '{idempotency_key}' has already been used "
                         "with different request parameters"
                     )
-                return cached
+                return cached_refund
 
         if payment_intent_id in self._disputed_intents:
             raise CardError(
@@ -588,7 +605,8 @@ class StripePaymentProvider(PaymentProvider):
                 "Only a succeeded payment_intent can be refunded", code="invalid_request"
             )
 
-        refundable = intent.amount - intent.amount_refunded
+        lost_amount = sum(self._lost_disputes_by_intent.get(payment_intent_id, {}).values())
+        refundable = intent.amount - intent.amount_refunded - lost_amount
         refund_amount = amount if amount is not None else refundable
         if refund_amount <= 0 or refund_amount > refundable:
             raise CardError(
@@ -613,7 +631,7 @@ class StripePaymentProvider(PaymentProvider):
         )
         self._refunds_by_id[refund.id] = refund
         if idempotency_key is not None:
-            self._refunds_by_key[idempotency_key] = refund
+            self._refunds_by_key[idempotency_key] = (refund, amount)
         return refund
 
     def list_refunds(self, payment_intent_id: str) -> list[Refund]:

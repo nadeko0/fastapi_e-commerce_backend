@@ -25,6 +25,7 @@ from app.models.payment import Payment
 from app.models.payment_discrepancy import (
     KIND_AMOUNT,
     KIND_CURRENCY,
+    KIND_DISPUTE_PAST_DUE,
     KIND_PAYMENT_MISSING,
     KIND_REFUND_AMOUNT,
     KIND_REFUND_NOT_RECORDED,
@@ -34,7 +35,7 @@ from app.models.payment_discrepancy import (
     KIND_STATUS,
     PaymentDiscrepancy,
 )
-from app.models.payment_ledger import PaymentRefund
+from app.models.payment_ledger import PaymentDispute, PaymentRefund
 from app.services.payment.exceptions import CardError, PaymentProviderTimeoutError
 from app.services.payment.stripe_provider import StripePaymentProvider
 from app.services.reconciliation import reconcile_payments
@@ -877,3 +878,48 @@ def test_reconciliation_finished_logs_summary_dict(shop, provider, caplog):
     # logging keeps a lone mapping argument as the mapping itself.
     assert record.args == result.as_dict()
     assert record.getMessage() == f"Reconciliation finished: {result.as_dict()}"
+
+
+def test_an_open_dispute_past_its_evidence_due_date_is_reported_and_resolved_when_closed(
+    shop, provider
+):
+    _, payment = paid(shop)
+    # Age the payment outside RECONCILIATION_WINDOW_DAYS: an overdue dispute
+    # still brings the payment into the run and resolves once closed.
+    payment.created_at = utc_now() - timedelta(days=settings.RECONCILIATION_WINDOW_DAYS + 10)
+    due_by = utc_now() - timedelta(hours=2)
+    dispute = PaymentDispute(
+        payment_id=payment.id,
+        dispute_id="du_overdue_1",
+        amount=payment.amount,
+        currency=payment.currency,
+        status="needs_response",
+        reason="fraudulent",
+        evidence_due_by=due_by,
+    )
+    shop.db.add(dispute)
+    shop.db.commit()
+
+    first = run(shop.db, provider, now=utc_now())
+    assert (first.checked, first.opened) == (1, 1)
+    assert found(shop.db) == [
+        (
+            KIND_DISPUTE_PAST_DUE,
+            "du_overdue_1",
+            f"needs_response due {due_by.isoformat().replace('+00:00', 'Z')}",
+            None,
+        )
+    ]
+
+    # Idempotent while still open.
+    second = run(shop.db, provider, now=utc_now() + timedelta(hours=1))
+    assert (second.opened, second.resolved) == (0, 0)
+
+    # Closing the dispute resolves the discrepancy on the next run.
+    dispute.status = "won"
+    dispute.closed_at = utc_now()
+    shop.db.commit()
+
+    third = run(shop.db, provider, now=utc_now() + timedelta(hours=2))
+    assert (third.checked, third.resolved) == (1, 1)
+    assert found(shop.db) == []

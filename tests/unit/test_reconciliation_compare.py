@@ -3,6 +3,7 @@ reconciliation.compare(): one payment's record against the provider's, as a
 pure function. Which of our statuses agree with which PaymentIntent status,
 and the refund comparison by itself.
 """
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from app.models.payment_discrepancy import (
     KIND_AMOUNT,
     KIND_CURRENCY,
+    KIND_DISPUTE_PAST_DUE,
     KIND_PAYMENT_MISSING,
     KIND_REFUND_NOT_RECORDED,
     KIND_REFUND_STATUS,
@@ -19,6 +21,7 @@ from app.models.payment_discrepancy import (
 from app.services.payment.types import PaymentIntent, PaymentIntentStatus, Refund, RefundStatus
 from app.services.reconciliation import (
     Difference,
+    DisputeSnapshot,
     PaymentSnapshot,
     RefundSnapshot,
     compare,
@@ -29,8 +32,10 @@ from app.services.reconciliation import (
 S = PaymentIntentStatus
 
 
-def snapshot(status="succeeded", amount=5000, refunded=0, refunds=()):
-    return PaymentSnapshot(1, "pi_1", status, amount, refunded, "USD", tuple(refunds))
+def snapshot(status="succeeded", amount=5000, refunded=0, refunds=(), disputes=()):
+    return PaymentSnapshot(
+        1, "pi_1", status, amount, refunded, "USD", tuple(refunds), tuple(disputes)
+    )
 
 
 def intent(status=S.SUCCEEDED, amount=5000, received=None, currency="USD"):
@@ -140,7 +145,11 @@ def test_currency_mismatch_records_difference():
 
 
 def test_snapshot_payment_preserves_payment_fields():
+    due_by = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
     dummy_refund = SimpleNamespace(id=1, refund_id="re_test", amount=500, status="succeeded")
+    dummy_dispute = SimpleNamespace(
+        id=2, dispute_id="du_test", status="needs_response", evidence_due_by=due_by
+    )
     dummy_payment = SimpleNamespace(
         id=42,
         payment_intent_id="pi_dummy",
@@ -149,6 +158,7 @@ def test_snapshot_payment_preserves_payment_fields():
         amount_refunded=500,
         currency="USD",
         refunds=[dummy_refund],
+        disputes=[dummy_dispute],
     )
     snap = snapshot_payment(dummy_payment)
     assert snap.id == 42
@@ -159,3 +169,27 @@ def test_snapshot_payment_preserves_payment_fields():
     assert snap.currency == "USD"
     assert len(snap.refunds) == 1
     assert snap.refunds[0].refund_id == "re_test"
+    assert snap.disputes == (DisputeSnapshot("du_test", "needs_response", due_by),)
+
+
+def test_open_dispute_past_evidence_due_date_is_reported():
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    past = now - timedelta(hours=1)
+    future = now + timedelta(days=2)
+    disputes = (
+        DisputeSnapshot("du_past", "needs_response", past),
+        DisputeSnapshot("du_future", "needs_response", future),
+        DisputeSnapshot("du_no_due", "under_review", None),
+        DisputeSnapshot("du_closed", "lost", past),
+    )
+
+    found = compare(snapshot(disputes=disputes), intent(), [], now=now)
+
+    assert found == [
+        Difference(
+            KIND_DISPUTE_PAST_DUE,
+            "du_past",
+            "needs_response due 2026-11-28T11:00:00Z",
+            None,
+        )
+    ]

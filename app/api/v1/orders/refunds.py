@@ -5,7 +5,7 @@ from fastapi import Header, HTTPException
 from fastapi import status as http_status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.v1.orders._router import router
 from app.core.clock import utc_now
@@ -47,6 +47,7 @@ from app.services.payment.refund_ledger import (
     _REFUND_STATUSES_NOT_RETURNED,
     _apply_refund_object,
     _has_open_dispute,
+    _lost_dispute_amount,
     _record_refund,
     _settle_refunds,
 )
@@ -111,9 +112,15 @@ async def refund_payment(
 
     payment_row = await _refundable_charge(db, order)
 
+    # Send exactly what the caller requested (None when omitted, cents when
+    # explicit): Stripe's POST /v1/refunds refunds the remaining refundable
+    # amount when `amount` is omitted (https://docs.stripe.com/api/refunds/create),
+    # and rewriting None to an integer before calling the provider would break
+    # Idempotency-Key parameter parity if remaining changes before a replay.
     refund_amount_cents = (
         _decimal_to_cents(refund_request.amount) if refund_request.amount is not None else None
     )
+    lost_dispute_cents = await db.run_sync(_lost_dispute_amount, payment_row)
 
     # Nothing above wrote anything, but the two reads opened a transaction
     # and with it checked out a connection. End it before waiting on the
@@ -124,7 +131,13 @@ async def refund_payment(
     await db.commit()
 
     refund = await _create_refund(
-        provider, order, payment_row, payment_intent_id, refund_amount_cents, idempotency_key
+        provider,
+        order,
+        payment_row,
+        payment_intent_id,
+        refund_amount_cents,
+        idempotency_key,
+        lost_dispute_cents=lost_dispute_cents,
     )
 
     # The provider's word on this charge's other refunds, read before taking
@@ -195,10 +208,11 @@ async def _refundable_charge(db: DbSession, order: Order) -> Payment:
             status_code=http_status.HTTP_409_CONFLICT,
             detail="No successful payment found for this order"
         )
-    # Stripe: refunding a disputed charge returns the money twice - the
-    # disputed amount has already been taken from the balance, and a lost
-    # dispute is not offset by the refund.
-    if await db.run_sync(_has_open_dispute, order.id, payment_row.id):
+    # Stripe: refunding a charge under a formal dispute returns the money twice
+    # - the disputed amount has already been taken from the balance, and a lost
+    # dispute is not offset by the refund. Inquiries (warning_*) are excluded:
+    # a full refund closes them without a dispute fee.
+    if await db.run_sync(_has_open_dispute, order.id, payment_row.id, include_inquiries=False):
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail="This payment is disputed; it cannot be refunded while the dispute is open",
@@ -208,7 +222,14 @@ async def _refundable_charge(db: DbSession, order: Order) -> Payment:
 
 
 async def _create_refund(
-    provider, order, payment_row, payment_intent_id, refund_amount_cents, idempotency_key
+    provider,
+    order,
+    payment_row,
+    payment_intent_id,
+    refund_amount_cents,
+    idempotency_key,
+    *,
+    lost_dispute_cents: int = 0,
 ):
     """Call the payment provider to create the refund and translate provider errors."""
     try:
@@ -243,7 +264,7 @@ async def _create_refund(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="This payment is disputed; it cannot be refunded while the dispute is open",
             ) from e
-        refundable = payment_row.amount - payment_row.amount_refunded
+        refundable = payment_row.amount - payment_row.amount_refunded - lost_dispute_cents
         if refund_amount_cents is not None and refund_amount_cents > refundable:
             # From our own records, not the provider's text.
             detail = (
@@ -280,7 +301,7 @@ def _record_and_settle(
         refund.provider_status or refund.status.value, source="admin",
     )
     _settle_refunds(db_session, order, payment_row)
-    if _has_open_dispute(db_session, order.id, payment_row.id):
+    if _has_open_dispute(db_session, order.id, payment_row.id, include_inquiries=False):
         row.requires_manual_review = True
         logger.warning(
             "Payment %s has an open dispute after refund %s was issued; "
@@ -318,7 +339,10 @@ async def list_order_payments(
             detail="Order not found"
         )
     payments = (await db.execute(
-        select(Payment).where(Payment.order_id == order.id).order_by(Payment.id)
+        select(Payment)
+        .options(selectinload(Payment.disputes))
+        .where(Payment.order_id == order.id)
+        .order_by(Payment.id)
     )).scalars().all()
     payment_ids = [p.id for p in payments]
     refunds = (await db.execute(

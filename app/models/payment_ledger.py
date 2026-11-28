@@ -28,8 +28,12 @@ if TYPE_CHECKING:
 
 # Dispute.status values of a dispute that is over; any other is open
 # (Stripe: warning_needs_response, warning_under_review, needs_response,
-# under_review).
+# under_review, appeal_needs_response, appeal_under_review).
 DISPUTE_CLOSED_STATUSES = ("won", "lost", "warning_closed", "prevented")
+# Early-stage inquiries before a chargeback: they still hold order
+# fulfillment, but Stripe allows a full refund to close them without a fee
+# (https://docs.stripe.com/disputes/how-disputes-work).
+DISPUTE_INQUIRY_STATUSES = ("warning_needs_response", "warning_under_review")
 
 # The values below are Stripe's own (stripe-python 17.1.0, Refund.status,
 # Dispute.status and Dispute.reason), stored as received. Stripe documents them
@@ -113,9 +117,10 @@ class PaymentDispute(Base):
     amount: Mapped[int]  # smallest currency unit
     currency: Mapped[str] = mapped_column(String(3))
     # Stripe's Dispute.status as last reported. Once it is one of
-    # DISPUTE_CLOSED_STATUSES it no longer changes: a late, out-of-order
-    # event for the dispute does not reopen it. An open status only moves
-    # forward (app/services/stripe_events.py, _OPEN_DISPUTE_RANK).
+    # DISPUTE_CLOSED_STATUSES it no longer changes (except the rare Stripe
+    # "late win" reversal from lost to won): a late, out-of-order event
+    # for the dispute does not reopen it. An open status only moves forward
+    # (app/services/payment/disputes.py, _OPEN_DISPUTE_RANK).
     status: Mapped[str]
     reason: Mapped[str | None]
     closed_at: Mapped[datetime | None]

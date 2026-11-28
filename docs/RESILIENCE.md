@@ -68,6 +68,7 @@ sequenceDiagram
 - **Storage First:** Webhooks are committed to PostgreSQL before returning an acknowledgment to Stripe.
 - **Worker Crash Safety:** Celery tasks run with `acks_late=True` and `reject_on_worker_lost=True`. If a pool process dies the task is requeued at once; if the whole worker is killed, the broker redelivers after `visibility_timeout` (1 hour).
 - **Autonomous Recovery (Sweeper):** The `sweep_stripe_events` Celery beat task (every minute) publishes the events the webhook route could not publish (marked `Not enqueued` in `last_error`) on its next run, and any other event still `received` or `retrying` after `STRIPE_EVENT_SWEEP_AFTER_MINUTES` (20, past the longest backoff). Through 6.1.0 every event waited the 20 minutes: in the November 2026 audit (run on 6.0.0), webhooks stored during a 75 s Redis freeze reached their orders about 21 minutes later.
+- **Event Retries and Dead-Lettering:** Events that cannot be applied yet (an event overtaking its payment attempt, or a `charge.dispute.*` event whose `payment_intent` is not found locally) or fail during processing are retried with exponential backoff (`STRIPE_EVENT_RETRY_BASE_SECONDS` doubling up to `STRIPE_EVENT_RETRY_MAX_SECONDS`) for up to `STRIPE_EVENT_MAX_RETRIES` attempts before moving to `failed` (with an `ERROR` log naming the dispute and payment intent ids for unmatched disputes) for admin replay.
 - **Idempotency:** Replaying identical event payloads returns `200 already_processed` with zero ledger duplicate entries.
 
 ## Fail-Closed Token Semantics: Why 503 and Not 401
