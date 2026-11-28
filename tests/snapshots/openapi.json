@@ -5374,7 +5374,7 @@
     },
     "/api/v1/admin/payments/{payment_id}/refund": {
       "post": {
-        "description": "Issue a refund of everything still refundable on a payment attempt\nflagged for manual review (a second charge, or a success for a cancelled\norder or for the wrong amount). Only a succeeded payment with an open\nflag can be refunded, and not while a dispute on it is open; there is no\n`amount`: it is always the remaining amount. Repeat a lost request with\nthe same `Idempotency-Key`.",
+        "description": "Issue a refund of everything still refundable on a payment attempt\nflagged for manual review (a second charge, or a success for a cancelled\norder or for the wrong amount). Only a succeeded payment with an open\nflag can be refunded, and not while a dispute on it is open; there is no\n`amount`: it is always the remaining amount. The request is recorded\nlocally (`RefundAttempt`) before calling the provider so retries with\nthe same `Idempotency-Key` resend the stored amount and unresolved\nattempts cannot be retried past 23 hours (409 `payment-attempt-unresolved`).",
         "operationId": "refund_flagged_payment",
         "parameters": [
           {
@@ -5389,12 +5389,12 @@
             }
           },
           {
-            "description": "Unique per refund; resend the same value when retrying. The key is kept by the payment provider, which honours it for at least 24 hours (Stripe prunes keys once they are 24 hours old); after that the same value is treated as a new key.",
+            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per refund; resend the same value when retrying. The key is kept by the payment provider, which honours it for at least 24 hours (Stripe prunes keys once they are 24 hours old); after that the same value is treated as a new key.",
+              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -5507,7 +5507,7 @@
                 }
               }
             },
-            "description": "Only a succeeded payment flagged for manual review can be refunded; the payment is disputed; it has already been fully refunded (also when another refund of it was taken at the same time); or the idempotency key was already used with different refund parameters",
+            "description": "Only a succeeded payment flagged for manual review can be refunded; the payment is disputed; it has already been fully refunded (also when another refund of it was taken at the same time); the idempotency key was already used with different refund parameters; or an unresolved refund attempt is past the 23-hour provider retry window (payment-attempt-unresolved)",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -14978,7 +14978,7 @@
     },
     "/api/v1/orders/{order_id}/refund": {
       "post": {
-        "description": "Issue a full or partial refund for a paid order (admin only).\n\nUnlike /pay and /checkout-session, the key is not looked up locally\nfirst: a refund only gets its id from the provider. The Idempotency-Key\nheader is forwarded to the payment provider (namespaced, see\n_provider_idempotency_key), which is where real Stripe dedupes refund\nrequests by key - see StripePaymentProvider.create_refund's own\nidempotency cache, which mirrors that behavior for the mock. A retried\nrefund request (client timeout, double-click \"Refund\") therefore gets\nthe first one's refund back, and that refund is recorded once\n(PaymentRefund, by refund id).\n\n`amount` is optional: omit it for a full refund; it must be greater than\nzero and not more than what is left to refund on the payment. Only an\norder with payment_status paid can be refunded, and not while a dispute\non its payment is open.",
+        "description": "Issue a full or partial refund for a paid order (admin only).\n\nThe request is recorded locally (`RefundAttempt`) before calling the\nprovider so retries with the same `Idempotency-Key` resend the exact\namount sent first (whether explicit cents or omitted for the rest) and\nunresolved attempts cannot be retried past the 23-hour safety margin\nunder Stripe's 24-hour key retention (409 `payment-attempt-unresolved`).\nThe `Idempotency-Key` header is forwarded to the payment provider\n(namespaced, see `_provider_idempotency_key`), so a retried refund\nrequest within the window gets the first one's refund back and that\nrefund is recorded once (`PaymentRefund`, by refund id).\n\n`amount` is optional: omit it for a full refund; it must be greater than\nzero and not more than what is left to refund on the payment. Only an\norder with payment_status paid can be refunded, and not while a dispute\non its payment is open.",
         "operationId": "refund_payment",
         "parameters": [
           {
@@ -14993,12 +14993,12 @@
             }
           },
           {
-            "description": "Unique per refund; resend the same value when retrying. The key is kept by the payment provider, which honours it for at least 24 hours (Stripe prunes keys once they are 24 hours old); after that the same value is treated as a new key.",
+            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per refund; resend the same value when retrying. The key is kept by the payment provider, which honours it for at least 24 hours (Stripe prunes keys once they are 24 hours old); after that the same value is treated as a new key.",
+              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -15121,7 +15121,7 @@
                 }
               }
             },
-            "description": "Order not paid, no successful payment found, payment disputed, or idempotency key already used with different refund parameters",
+            "description": "Order not paid, no successful payment found, payment disputed, idempotency key already used with different refund parameters, or an unresolved refund attempt past the 23-hour provider retry window (payment-attempt-unresolved)",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",

@@ -43,6 +43,7 @@ from app.services.payment.refund_ledger import (
     _REFUND_STATUSES_NOT_RETURNED,
     _has_open_dispute,
     _lost_dispute_amount,
+    _prepare_refund_attempt,
     _record_refund,
     _refundable_amount,
 )
@@ -135,8 +136,9 @@ async def list_payments(
         404: {"description": "Payment or its order not found"},
         409: {"description": "Only a succeeded payment flagged for manual review can be refunded; the payment is "
                              "disputed; it has already been fully refunded (also when another refund of it was "
-                             "taken at the same time); or the idempotency key was already used with different "
-                             "refund parameters"},
+                             "taken at the same time); the idempotency key was already used with different "
+                             "refund parameters; or an unresolved refund attempt is past the 23-hour provider retry "
+                             "window (payment-attempt-unresolved)"},
         503: {"description": "Payment provider unavailable or timed out (Retry-After: 5); retry with the same "
                              "Idempotency-Key",
               "headers": RETRY_AFTER_HEADER},
@@ -161,8 +163,10 @@ async def refund_flagged_payment(
     flagged for manual review (a second charge, or a success for a cancelled
     order or for the wrong amount). Only a succeeded payment with an open
     flag can be refunded, and not while a dispute on it is open; there is no
-    `amount`: it is always the remaining amount. Repeat a lost request with
-    the same `Idempotency-Key`."""
+    `amount`: it is always the remaining amount. The request is recorded
+    locally (`RefundAttempt`) before calling the provider so retries with
+    the same `Idempotency-Key` resend the stored amount and unresolved
+    attempts cannot be retried past 23 hours (409 `payment-attempt-unresolved`)."""
     payment = (
         await db.execute(select(Payment).where(Payment.id == payment_id).limit(1))
     ).scalars().first()
@@ -207,14 +211,21 @@ async def refund_flagged_payment(
             detail="This payment has already been fully refunded",
         )
 
+    attempt = await db.run_sync(
+        _prepare_refund_attempt,
+        payment.id,
+        idempotency_key,
+        remaining_cents,
+        check_amount=False,
+        reload=(order, payment),
+    )
     payment_intent_id = payment.payment_intent_id
-    await db.commit()
 
     try:
         refund = await run_in_threadpool(
             provider.create_refund,
             payment_intent_id=payment_intent_id,
-            amount=remaining_cents,
+            amount=attempt.amount,
             idempotency_key=provider_key,
         )
     except PaymentProviderTimeoutError as e:
@@ -277,6 +288,7 @@ async def refund_flagged_payment(
         refund.provider_status or refund.status.value,
         source="admin",
     )
+    attempt.refund_id = refund.id
     payment.updated_at = utc_now()
     await db.commit()
 

@@ -1,9 +1,15 @@
 import logging
+from datetime import timedelta
 from typing import Any
 
+from fastapi import status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.clock import utc_now
+from app.core.errors import Problem, ProblemType
+from app.core.idempotency import PROVIDER_IDEMPOTENCY_WINDOW_HOURS
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.payment_ledger import (
@@ -11,6 +17,7 @@ from app.models.payment_ledger import (
     DISPUTE_INQUIRY_STATUSES,
     PaymentDispute,
     PaymentRefund,
+    RefundAttempt,
 )
 from app.schemas.order import PaymentStatus
 
@@ -183,3 +190,74 @@ def _has_open_dispute(
     if payment_id is not None:
         query = query.where(PaymentDispute.payment_id == payment_id)
     return db.scalars(query.limit(1)).first() is not None
+
+
+def _refund_attempt_by_key(
+    db: Session, payment_id: int, idempotency_key: str
+) -> RefundAttempt | None:
+    return db.scalars(
+        select(RefundAttempt).where(
+            RefundAttempt.payment_id == payment_id,
+            RefundAttempt.idempotency_key == idempotency_key,
+        ).limit(1)
+    ).first()
+
+
+def _prepare_refund_attempt(
+    db: Session,
+    payment_id: int,
+    idempotency_key: str,
+    amount: int | None,
+    *,
+    check_amount: bool = True,
+    reload: tuple[Any, ...] = (),
+) -> RefundAttempt:
+    """Look up or record a RefundAttempt before calling the payment provider.
+
+    Commits before returning so no database transaction or pooled connection is
+    held across the provider HTTP call. On a concurrent insert race
+    (IntegrityError), rolls back, reloads `reload` objects, re-reads the row,
+    and continues as a retry. Refuses a mismatched amount (when `check_amount`)
+    with 409 idempotency-key-in-use, and refuses an unresolved attempt older
+    than PROVIDER_IDEMPOTENCY_WINDOW_HOURS with 409 payment-attempt-unresolved.
+    """
+    attempt = _refund_attempt_by_key(db, payment_id, idempotency_key)
+    if attempt is None:
+        attempt = RefundAttempt(
+            payment_id=payment_id,
+            idempotency_key=idempotency_key,
+            amount=amount,
+        )
+        db.add(attempt)
+        try:
+            db.commit()
+            return attempt
+        except IntegrityError:
+            db.rollback()
+            for obj in reload:
+                db.refresh(obj)
+            attempt = _refund_attempt_by_key(db, payment_id, idempotency_key)
+            if attempt is None:
+                raise
+
+    db.commit()
+    if check_amount and attempt.amount != amount:
+        raise Problem(
+            status.HTTP_409_CONFLICT,
+            type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
+            detail="Idempotency key already used with different refund parameters",
+        )
+    if (
+        attempt.refund_id is None
+        and attempt.created_at <= utc_now() - timedelta(hours=PROVIDER_IDEMPOTENCY_WINDOW_HOURS)
+    ):
+        raise Problem(
+            status.HTTP_409_CONFLICT,
+            type=ProblemType.PAYMENT_ATTEMPT_UNRESOLVED,
+            detail=(
+                "This refund request's outcome is not known and can no longer be retried "
+                "with the payment provider; refund webhooks and reconciliation will settle it, "
+                "please check the payment's refunds"
+            ),
+        )
+    return attempt

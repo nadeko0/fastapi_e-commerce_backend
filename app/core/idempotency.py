@@ -22,7 +22,9 @@ indefinitely; however, an unresolved ("unknown") attempt is retried at the
 provider only within 23 hours of creation (a margin under Stripe's
 at-least-24-hour idempotency window), after which a retry is answered 409
 (payment-attempt-unresolved) instead of risking a duplicate charge. Refund
-keys are honoured by the provider without a local attempt record.
+attempts follow the same 23-hour rule via `refund_attempts`: each request is
+recorded before calling the provider so retries reuse the first amount and
+stale unresolved retries are answered 409 (payment-attempt-unresolved).
 """
 import hashlib
 import json
@@ -32,6 +34,12 @@ from fastapi import status
 
 from app.core.config import settings
 from app.core.errors import Problem, ProblemType
+
+# Margin under Stripe's "at least 24 hours" idempotency-key retention
+# (https://docs.stripe.com/api/idempotent_requests,
+# https://docs.stripe.com/error-low-level): after 24 h Stripe may prune
+# the key and treat a retry as a new operation.
+PROVIDER_IDEMPOTENCY_WINDOW_HOURS = 23
 
 REUSED_KEY_DETAIL = "Idempotency-Key was already used with a different request payload"
 
@@ -76,10 +84,10 @@ PAYMENT_KEY_HEADER_DESCRIPTION = (
 )
 
 REFUND_KEY_HEADER_DESCRIPTION = (
-    "Unique per refund; resend the same value when retrying. The key is kept by "
-    "the payment provider, which honours it for at least 24 hours (Stripe prunes "
-    "keys once they are 24 hours old); after that the same value is treated as a "
-    "new key."
+    "Unique per refund; resend the same value when retrying. The request is "
+    "recorded locally before calling the payment provider so retries reuse the "
+    "same amount; an unresolved attempt is retried at the provider for up to "
+    "23 hours (after that, retries return 409 payment-attempt-unresolved)."
 )
 
 

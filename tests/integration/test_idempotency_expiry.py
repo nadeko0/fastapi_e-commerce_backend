@@ -219,7 +219,9 @@ def test_the_key_header_documents_the_policy_of_each_endpoint(client):
 
     assert f"{hours} hours" in description("/api/v1/orders")
     for path in ("/api/v1/orders/{order_id}/pay",
-                 "/api/v1/orders/{order_id}/checkout-session"):
+                 "/api/v1/orders/{order_id}/checkout-session",
+                 "/api/v1/orders/{order_id}/refund",
+                 "/api/v1/admin/payments/{payment_id}/refund"):
         text = description(path)
         assert "23 hours" in text and "payment-attempt-unresolved" in text, path
     assert "provider" in description("/api/v1/orders/{order_id}/refund")

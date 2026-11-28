@@ -48,6 +48,7 @@ from app.services.payment.refund_ledger import (
     _apply_refund_object,
     _has_open_dispute,
     _lost_dispute_amount,
+    _prepare_refund_attempt,
     _record_refund,
     _settle_refunds,
 )
@@ -66,7 +67,7 @@ logger = logging.getLogger("app.api.v1.orders")
                              "Idempotency-Key header is missing or malformed"},
         403: {"description": "Admin privileges required"},
         404: {"description": "Order not found"},
-        409: {"description": "Order not paid, no successful payment found, payment disputed, or idempotency key already used with different refund parameters"},
+        409: {"description": "Order not paid, no successful payment found, payment disputed, idempotency key already used with different refund parameters, or an unresolved refund attempt past the 23-hour provider retry window (payment-attempt-unresolved)"},
         503: {"description": "Payment provider unavailable or timed out (Retry-After: 5); retry with the same "
                              "Idempotency-Key",
               "headers": RETRY_AFTER_HEADER},
@@ -87,15 +88,15 @@ async def refund_payment(
 ):
     """Issue a full or partial refund for a paid order (admin only).
 
-    Unlike /pay and /checkout-session, the key is not looked up locally
-    first: a refund only gets its id from the provider. The Idempotency-Key
-    header is forwarded to the payment provider (namespaced, see
-    _provider_idempotency_key), which is where real Stripe dedupes refund
-    requests by key - see StripePaymentProvider.create_refund's own
-    idempotency cache, which mirrors that behavior for the mock. A retried
-    refund request (client timeout, double-click "Refund") therefore gets
-    the first one's refund back, and that refund is recorded once
-    (PaymentRefund, by refund id).
+    The request is recorded locally (`RefundAttempt`) before calling the
+    provider so retries with the same `Idempotency-Key` resend the exact
+    amount sent first (whether explicit cents or omitted for the rest) and
+    unresolved attempts cannot be retried past the 23-hour safety margin
+    under Stripe's 24-hour key retention (409 `payment-attempt-unresolved`).
+    The `Idempotency-Key` header is forwarded to the payment provider
+    (namespaced, see `_provider_idempotency_key`), so a retried refund
+    request within the window gets the first one's refund back and that
+    refund is recorded once (`PaymentRefund`, by refund id).
 
     `amount` is optional: omit it for a full refund; it must be greater than
     zero and not more than what is left to refund on the payment. Only an
@@ -122,20 +123,25 @@ async def refund_payment(
     )
     lost_dispute_cents = await db.run_sync(_lost_dispute_amount, payment_row)
 
-    # Nothing above wrote anything, but the two reads opened a transaction
-    # and with it checked out a connection. End it before waiting on the
-    # provider (see the note in process_payment): a pooled connection must not sit
-    # idle in a transaction for the length of an external HTTP call.
-    # expire_on_commit is off, so `order` and `payment_row` stay usable.
+    # Record the attempt and commit before waiting on the provider (see the
+    # note in process_payment): a pooled connection must not sit idle in a
+    # transaction for the length of an external HTTP call. expire_on_commit
+    # is off, so `order`, `payment_row`, and `attempt` stay usable.
+    attempt = await db.run_sync(
+        _prepare_refund_attempt,
+        payment_row.id,
+        idempotency_key,
+        refund_amount_cents,
+        reload=(order, payment_row),
+    )
     payment_intent_id = payment_row.payment_intent_id
-    await db.commit()
 
     refund = await _create_refund(
         provider,
         order,
         payment_row,
         payment_intent_id,
-        refund_amount_cents,
+        attempt.amount,
         idempotency_key,
         lost_dispute_cents=lost_dispute_cents,
     )
@@ -159,6 +165,7 @@ async def refund_payment(
     refund_row = await db.run_sync(
         _record_and_settle, order, payment_row, refund, provider_refunds
     )
+    attempt.refund_id = refund.id
     order.updated_at = utc_now()
     await db.commit()
 
