@@ -67,6 +67,7 @@ def test_it_follows_the_previous_one_in_a_single_chain():
 ADDED_LATER = {
     "payments": {"reconciled_at"},  # f180919aaf3b
     "payment_disputes": {"evidence_due_by"},
+    "refund_attempts": {"created_at"},  # daac49e01f96, a new table
 }
 
 

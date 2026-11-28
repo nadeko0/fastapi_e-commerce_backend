@@ -77,12 +77,20 @@ def test_check_constraint_names_stay_the_explicit_ones():
         assert not ck.name.startswith(f"ck_{table.name}_ck_"), ck.name
 
 
+# Foreign keys of tables created by later revisions, named by the convention
+# from the start: this migration renamed the ones that existed when it was
+# written (test_primary_keys... and the PostgreSQL name test check the rest).
+FOREIGN_KEYS_ADDED_LATER = {
+    ("refund_attempts", "payment_id", "payments"),  # daac49e01f96
+}
+
+
 def test_the_migration_lists_exactly_the_foreign_keys_and_uniques_of_the_models():
     module = _migration()
     model_fks = {
         (table.name, fk.column_keys[0], fk.referred_table.name)
         for table, fk in _constraints(ForeignKeyConstraint)
-    }
+    } - FOREIGN_KEYS_ADDED_LATER
     assert set(module.FOREIGN_KEYS) == model_fks
     assert len(module.FOREIGN_KEYS) == len(model_fks)
     model_uq_names = {uq.name for _, uq in _constraints(UniqueConstraint)}
