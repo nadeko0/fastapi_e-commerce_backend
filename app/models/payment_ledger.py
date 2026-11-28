@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -104,6 +105,35 @@ class PaymentRefund(Base):
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_payment_refund_amount_positive"),
         Index("idx_payment_refund_payment_id", "payment_id"),
+    )
+
+
+class RefundAttempt(Base):
+    """A refund request as it was sent to the provider, recorded before the
+    call. Stripe keeps an idempotency key for at least 24 hours
+    (https://docs.stripe.com/api/idempotent_requests); without a local
+    record, a refund whose answer was lost could be sent again under the
+    same key the next day and become a second refund. The row lets a retry
+    reuse the exact amount sent first (Stripe compares the parameters of a
+    reused key) and refuse a retry once the key may have expired."""
+
+    __tablename__ = "refund_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id"))
+    # The client's Idempotency-Key, as received (the provider key is derived
+    # from it, see app/services/payment/attempts.py).
+    idempotency_key: Mapped[str] = mapped_column(String(255))
+    # The amount sent to the provider in the smallest currency unit, or None
+    # when the request named no amount (the rest of the charge).
+    amount: Mapped[int | None]
+    # The provider's Refund id (re_...) once the provider answered with one.
+    refund_id: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("payment_id", "idempotency_key", name="uix_refund_attempt_payment_key"),
+        CheckConstraint("amount IS NULL OR amount > 0", name="ck_refund_attempt_amount_positive"),
     )
 
 

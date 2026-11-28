@@ -8,7 +8,7 @@ from app.models.order import Order
 from app.models.order_items import OrderItem
 from app.models.payment import Payment, WebhookEvent
 from app.models.payment_discrepancy import PaymentDiscrepancy
-from app.models.payment_ledger import PaymentDispute, PaymentRefund
+from app.models.payment_ledger import PaymentDispute, PaymentRefund, RefundAttempt
 from app.models.product import Product, ProductVariant
 from app.models.user import User
 
@@ -25,6 +25,7 @@ __all__ = [
     'PaymentRefund',
     'Product',
     'ProductVariant',
+    'RefundAttempt',
     'User',
     'WebhookEvent',
 ]
