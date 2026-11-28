@@ -86,6 +86,7 @@ class ProblemType(StrEnum):
     IDEMPOTENCY_KEY_MISSING = _TYPE_BASE + "idempotency-key-missing"
     IDEMPOTENCY_KEY_REUSED = _TYPE_BASE + "idempotency-key-reused"
     IDEMPOTENCY_KEY_IN_USE = _TYPE_BASE + "idempotency-key-in-use"
+    PAYMENT_ATTEMPT_UNRESOLVED = _TYPE_BASE + "payment-attempt-unresolved"
     PAYMENT_DECLINED = _TYPE_BASE + "payment-declined"
     INSUFFICIENT_STOCK = _TYPE_BASE + "insufficient-stock"
     ACCOUNT_INACTIVE = _TYPE_BASE + "account-inactive"
@@ -101,6 +102,7 @@ PROBLEM_TITLES = {
     ProblemType.IDEMPOTENCY_KEY_MISSING: "Idempotency-Key missing or invalid",
     ProblemType.IDEMPOTENCY_KEY_REUSED: "Idempotency key reused with a different request",
     ProblemType.IDEMPOTENCY_KEY_IN_USE: "Idempotency key in use",
+    ProblemType.PAYMENT_ATTEMPT_UNRESOLVED: "Payment attempt unresolved",
     ProblemType.PAYMENT_DECLINED: "Payment declined",
     ProblemType.INSUFFICIENT_STOCK: "Insufficient stock",
     ProblemType.ACCOUNT_INACTIVE: "Account inactive",

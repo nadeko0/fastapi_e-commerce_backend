@@ -6,6 +6,7 @@ import fakeredis
 import pytest
 from redis import ConnectionError as RedisConnectionError
 
+from app.api.v1.orders import create as orders_create
 from app.core.security import get_password_hash
 from app.models.category import Category
 from app.models.enums import UserRole
@@ -1167,3 +1168,40 @@ def test_order_charges_the_total_the_cart_showed_just_before(client, db_session)
         (line["product_id"], line["variant_id"]): line["price_at_time"] for line in order["items"]
     }
     assert order_lines == cart_lines
+
+
+def test_create_order_retry_after_first_request_emptied_cart_replays_order(
+    client, db_session, monkeypatch
+):
+    """A retry whose initial idempotency lookup ran before the first request
+    committed, and that then sees the cart already emptied by it, must replay
+    the committed order instead of answering 400 Cart is empty."""
+    token, address_id = _checkout_ready_buyer(client, db_session)
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=10)
+    assert client.post(
+        f"{CART_PREFIX}/items",
+        json={"product_id": product.id, "quantity": 1},
+        headers=_auth_headers(token),
+    ).status_code == 200
+    headers = {**_auth_headers(token), "Idempotency-Key": "overtake-order-key"}
+
+    first = client.post(ORDERS_PREFIX, json={"shipping_address_id": address_id}, headers=headers)
+    assert first.status_code == 201, first.text
+
+    real_lookup = orders_create._order_by_idempotency_key
+    calls = 0
+
+    async def _miss_first_then_hit(db, user_id, key):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return None
+        return await real_lookup(db, user_id, key)
+
+    monkeypatch.setattr(orders_create, "_order_by_idempotency_key", _miss_first_then_hit)
+    replay = client.post(ORDERS_PREFIX, json={"shipping_address_id": address_id}, headers=headers)
+
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert calls == 2

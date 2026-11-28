@@ -13,10 +13,13 @@ at the point the route has passed its own pre-check and not yet committed
 it at its commit exactly as Postgres would show it the other transaction's
 row).
 """
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import freezegun.config
 import pytest
 from conftest import IS_POSTGRES, TestingSessionLocal
+from freezegun import freeze_time
 from payment_support import (
     CART,
     PAY_3DS,
@@ -29,8 +32,13 @@ from payment_support import (
     payment_rows,
     reset_provider,
 )
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app.api.v1.orders import _payments as orders_module
+from app.core.clock import utc_now
+from app.core.errors import ProblemType
+from app.core.security import create_access_token
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.user import User
@@ -968,3 +976,88 @@ def test_pay_retry_refused_by_the_provider_as_a_reused_key_leaves_the_attempt_un
 
     assert response.status_code == 409
     assert [p.status for p in shop.payments(order["id"])] == ["unknown"]
+
+
+def test_pay_and_refund_with_255_char_idempotency_key_succeed_with_mock(shop, outbox):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    admin = shop.admin()
+    order = shop.order_of(buyer, product)
+    pay_key = "p" * 255
+    refund_key = "r" * 255
+
+    first = shop.pay(buyer, order["id"], key=pay_key)
+    replay = shop.pay(buyer, order["id"], key=pay_key)
+    refund = shop.refund(admin, order["id"], key=refund_key)
+
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "paid"
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert refund.status_code == 200, refund.text
+    assert refund.json()["payment_status"] == "refunded"
+
+
+def _freeze_db_clocks(monkeypatch):
+    """Make freezegun control both TestClient threads and SQLAlchemy defaults."""
+    monkeypatch.setattr(freezegun.config.settings, "default_ignore_list", [])
+
+    def _stamp(session, _context, _instances):
+        for obj in session.new:
+            if hasattr(obj, "created_at") and obj.created_at is None:
+                obj.created_at = utc_now()
+            if hasattr(obj, "updated_at") and obj.updated_at is None:
+                obj.updated_at = utc_now()
+
+    event.listen(Session, "before_flush", _stamp)
+    return _stamp
+
+
+def test_pay_unknown_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_409(
+    shop, outbox, monkeypatch
+):
+    stamp = _freeze_db_clocks(monkeypatch)
+    start = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+    try:
+        with freeze_time(start) as clock:
+            product = shop.product(price="19.99", stock=5)
+            buyer = shop.buyer()
+            order_22h = shop.order_of(buyer, product)
+            order_24h = shop.order_of(buyer, product)
+            key_22h = new_key()
+            key_24h = new_key()
+
+            with monkeypatch.context() as patched:
+                _provider_raises(patched, "create_payment_intent", PaymentProviderTimeoutError())
+                assert shop.pay(buyer, order_22h["id"], key=key_22h).status_code == 503
+                assert shop.pay(buyer, order_24h["id"], key=key_24h).status_code == 503
+
+            # At 22 hours (under the 23 h cutoff), retry still reaches the provider.
+            clock.move_to(start + timedelta(hours=22))
+            buyer.headers = {"Authorization": f"Bearer {create_access_token(buyer.user_id)}"}
+            created_22h = _provider_calls(monkeypatch, "create_payment_intent")
+            confirmed_22h = _provider_calls(monkeypatch, "confirm_payment_intent")
+
+            resp_22h = shop.pay(buyer, order_22h["id"], key=key_22h)
+            assert resp_22h.status_code == 200, resp_22h.text
+            assert resp_22h.json()["status"] == "paid"
+            assert len(created_22h) == 1 and len(confirmed_22h) == 1
+
+            # At 24 hours (past the 23 h cutoff), retry must NOT call the provider.
+            clock.move_to(start + timedelta(hours=24))
+            buyer.headers = {"Authorization": f"Bearer {create_access_token(buyer.user_id)}"}
+            created_24h = _provider_calls(monkeypatch, "create_payment_intent")
+            confirmed_24h = _provider_calls(monkeypatch, "confirm_payment_intent")
+
+            resp_24h = shop.pay(buyer, order_24h["id"], key=key_24h)
+            assert resp_24h.status_code == 409, resp_24h.text
+            body = resp_24h.json()
+            assert body["type"] == ProblemType.PAYMENT_ATTEMPT_UNRESOLVED
+            assert body["title"] == "Payment attempt unresolved"
+            assert "reconciliation" in body["detail"].lower()
+            assert "Retry-After" not in resp_24h.headers
+            assert "retry_after" not in body
+            assert created_24h == [] and confirmed_24h == []
+            assert [p.status for p in shop.payments(order_24h["id"])] == ["unknown"]
+    finally:
+        event.remove(Session, "before_flush", stamp)

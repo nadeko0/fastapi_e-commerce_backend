@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
 from app.core.config import settings
+from app.core.errors import Problem, ProblemType
 from app.models.order import Order
 from app.models.payment import Payment
 from app.schemas.order import OrderStatus, PaymentStatus
@@ -48,6 +49,29 @@ def _guard_order_payable(order: Order) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot pay for a cancelled order"
+        )
+
+
+# Margin under Stripe's "at least 24 hours" idempotency-key retention
+# (https://docs.stripe.com/api/idempotent_requests,
+# https://docs.stripe.com/error-low-level): after 24 h Stripe may prune
+# the key and treat a retry as a new operation.
+PROVIDER_IDEMPOTENCY_WINDOW_HOURS = 23
+
+
+def _guard_attempt_retry_window(attempt: Payment) -> None:
+    """Refuse to re-send an unresolved (unknown) attempt to the provider once
+    the 23-hour safety margin under Stripe's 24-hour idempotency window has
+    passed, so a stale retry cannot create a second charge or session."""
+    if attempt.created_at <= utc_now() - timedelta(hours=PROVIDER_IDEMPOTENCY_WINDOW_HOURS):
+        raise Problem(
+            status.HTTP_409_CONFLICT,
+            type=ProblemType.PAYMENT_ATTEMPT_UNRESOLVED,
+            detail=(
+                "This payment attempt is still unresolved and can no longer be retried "
+                "with the payment provider; the result will be known after reconciliation, "
+                "please check the order"
+            ),
         )
 
 

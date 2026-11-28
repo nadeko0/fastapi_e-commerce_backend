@@ -71,7 +71,7 @@ def test_free_text_response_fields_publish_their_values(document, schema, field,
     if values is not None:
         assert set(enum) == values
     else:
-        assert enum[0] == "about:blank" and len(enum) == 13
+        assert enum[0] == "about:blank" and len(enum) == 14
 
 
 def test_dispute_reason_is_published_and_nullable(document):

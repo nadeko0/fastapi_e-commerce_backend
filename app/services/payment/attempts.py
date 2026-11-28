@@ -1,7 +1,11 @@
+import hashlib
 from decimal import Decimal
 
 from app.models.order import Order
 from app.models.payment import Payment
+
+# https://docs.stripe.com/api/idempotent_requests: keys are up to 255 characters long.
+STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH = 255
 
 
 def _provider_idempotency_key(kind: str, order: Order, client_key: str) -> str:
@@ -13,8 +17,18 @@ def _provider_idempotency_key(kind: str, order: Order, client_key: str) -> str:
     same amount got the first order's PaymentIntent back, whose confirm
     then reported "succeeded" - the second order marked paid without being
     charged. So the key is namespaced by the kind of request and the order.
+
+    Whenever the longest derived provider key (`{key}:confirm` for /pay)
+    fits within Stripe's 255-character limit, the plain format is returned
+    unchanged so retries of existing attempts reach the same Stripe object.
+    Otherwise `client_key` is hashed with SHA-256 (deterministic, and well
+    under 255 characters even with `:confirm`).
     """
-    return f"{kind}-order-{order.id}:{client_key}"
+    key = f"{kind}-order-{order.id}:{client_key}"
+    if len(f"{key}:confirm") <= STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH:
+        return key
+    digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+    return f"{kind}-order-{order.id}:sha256:{digest}"
 
 
 def _decimal_to_cents(amount: Decimal) -> int:

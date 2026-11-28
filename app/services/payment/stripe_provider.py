@@ -23,6 +23,7 @@ import uuid
 from typing import Any, ClassVar
 
 from app.core.currencies import STRIPE_PRESENTMENT_CURRENCIES
+from app.services.payment.attempts import STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH
 from app.services.payment.base import PaymentProvider, webhook_event_from_payload
 from app.services.payment.exceptions import (
     CardError,
@@ -199,6 +200,16 @@ def _require_valid_currency(currency: Any) -> None:
         )
 
 
+def _require_valid_idempotency_key(idempotency_key: str | None) -> None:
+    """Rejects idempotency keys exceeding Stripe's 255-character limit."""
+    if idempotency_key is not None and len(idempotency_key) > STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH:
+        raise InvalidRequestError(
+            f"Idempotency key cannot exceed {STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH} characters",
+            param="idempotency_key",
+            code="parameter_invalid_string",
+        )
+
+
 class StripePaymentProvider(PaymentProvider):
     """
     Idempotency-key cache is intentionally a *class* attribute, not an
@@ -263,6 +274,7 @@ class StripePaymentProvider(PaymentProvider):
         # idempotency key or return a cached response.
         _require_valid_amount(amount)
         _require_valid_currency(currency)
+        _require_valid_idempotency_key(idempotency_key)
         # Reported in upper case whatever case it was sent in, like every
         # currency in this API (orders, and the live provider, which
         # upper-cases Stripe's lower-case answers).
@@ -303,6 +315,7 @@ class StripePaymentProvider(PaymentProvider):
         idempotency_key: str | None = None,
         return_url: str,
     ) -> PaymentIntent:
+        _require_valid_idempotency_key(idempotency_key)
         self._simulate_network_call()
 
         # Real Stripe ties an idempotency key to the first request it was
@@ -433,6 +446,7 @@ class StripePaymentProvider(PaymentProvider):
         # consume an idempotency key.
         _require_valid_amount(amount)
         _require_valid_currency(currency)
+        _require_valid_idempotency_key(idempotency_key)
         if not success_url or not cancel_url:
             raise InvalidRequestError(
                 "success_url and cancel_url are required to create a Checkout Session",
@@ -527,6 +541,7 @@ class StripePaymentProvider(PaymentProvider):
         amount: int | None = None,
         idempotency_key: str | None = None,
     ) -> Refund:
+        _require_valid_idempotency_key(idempotency_key)
         if amount is not None and (isinstance(amount, bool) or not isinstance(amount, int)):
             raise InvalidRequestError(
                 f"Invalid integer: amount must be an int in the smallest currency "

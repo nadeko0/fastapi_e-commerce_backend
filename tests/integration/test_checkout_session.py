@@ -17,7 +17,11 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import freezegun.config
 import pytest
+from freezegun import freeze_time
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 from test_payment import (
     ORDER_AMOUNT_CENTS,
     ORDER_CURRENCY_REPORTED,
@@ -34,11 +38,15 @@ from test_payment import (
     _with_idempotency_key,
 )
 
+from app.core.clock import utc_now
 from app.core.config import settings
+from app.core.errors import ProblemType
+from app.core.security import create_access_token
 from app.services.payment.exceptions import (
     CardError,
     IdempotencyError,
     InvalidRequestError,
+    PaymentProviderTimeoutError,
 )
 from app.services.payment.stripe_provider import StripePaymentProvider
 from app.services.payment.types import CheckoutSessionStatus
@@ -430,6 +438,110 @@ class TestCreateCheckoutSessionEndpoint:
             f"{frontend}/checkout/success?session_id={{CHECKOUT_SESSION_ID}}"
         )
         assert calls[1]["cancel_url"] == f"{frontend}/checkout/cancel"
+
+    def test_checkout_session_with_255_char_idempotency_key_succeeds(self, client, db_session):
+        setup = _create_verified_buyer_with_order(client, db_session)
+        order = setup["order"]
+        headers = {**setup["headers"], "Idempotency-Key": "c" * 255}
+
+        first = client.post(CHECKOUT_SESSION_URL(order["id"]), headers=headers)
+        replay = client.post(CHECKOUT_SESSION_URL(order["id"]), headers=headers)
+
+        assert first.status_code == 200, first.text
+        assert first.json()["checkout_session_id"].startswith("cs_test_")
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["checkout_session_id"] == first.json()["checkout_session_id"]
+
+    def test_unknown_checkout_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_409(
+        self, client, db_session, monkeypatch
+    ):
+        monkeypatch.setattr(freezegun.config.settings, "default_ignore_list", [])
+        # Keep expires_at valid at 22 h (within Stripe's 24 h max) so the
+        # 22 h retry completes end-to-end instead of failing expires_at validation.
+        monkeypatch.setattr(settings, "CHECKOUT_SESSION_EXPIRE_MINUTES", 24 * 60)
+
+        def _stamp(session, _context, _instances):
+            for obj in session.new:
+                if hasattr(obj, "created_at") and obj.created_at is None:
+                    obj.created_at = utc_now()
+                if hasattr(obj, "updated_at") and obj.updated_at is None:
+                    obj.updated_at = utc_now()
+
+        event.listen(Session, "before_flush", _stamp)
+        start = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+        try:
+            with freeze_time(start) as clock:
+                setup = _create_verified_buyer_with_order(client, db_session)
+                buyer_id = setup["user"].id
+                order_22h = setup["order"]
+                address_resp = client.get("/api/v1/users/addresses", headers=setup["headers"])
+                address_id = address_resp.json()["items"][0]["id"]
+                assert client.post(
+                    "/api/v1/cart/items",
+                    json={"product_id": setup["product"].id, "quantity": 1},
+                    headers=setup["headers"],
+                ).status_code == 200
+                order_24h = client.post(
+                    ORDERS_PREFIX,
+                    json={"shipping_address_id": address_id},
+                    headers=_with_idempotency_key(setup["headers"]),
+                ).json()
+
+                key_22h = f"cs-22h-{uuid.uuid4().hex}"
+                key_24h = f"cs-24h-{uuid.uuid4().hex}"
+
+                with monkeypatch.context() as patched:
+                    def _timeout(self, **kwargs):
+                        raise PaymentProviderTimeoutError("timed out")
+                    patched.setattr(StripePaymentProvider, "create_checkout_session", _timeout)
+                    assert client.post(
+                        CHECKOUT_SESSION_URL(order_22h["id"]),
+                        headers={**setup["headers"], "Idempotency-Key": key_22h},
+                    ).status_code == 503
+                    assert client.post(
+                        CHECKOUT_SESSION_URL(order_24h["id"]),
+                        headers={**setup["headers"], "Idempotency-Key": key_24h},
+                    ).status_code == 503
+
+                calls = []
+                real_create = StripePaymentProvider.create_checkout_session
+
+                def _spy(self, **kwargs):
+                    calls.append(kwargs)
+                    return real_create(self, **kwargs)
+
+                monkeypatch.setattr(StripePaymentProvider, "create_checkout_session", _spy)
+
+                # At 22 hours (under the 23 h cutoff), retry still reaches the provider.
+                clock.move_to(start + timedelta(hours=22))
+                headers_22h = {"Authorization": f"Bearer {create_access_token(buyer_id)}"}
+                resp_22h = client.post(
+                    CHECKOUT_SESSION_URL(order_22h["id"]),
+                    headers={**headers_22h, "Idempotency-Key": key_22h},
+                )
+                assert resp_22h.status_code == 200, resp_22h.text
+                assert resp_22h.json()["checkout_session_id"].startswith("cs_test_")
+                assert len(calls) == 1
+
+                # At 24 hours (past the 23 h cutoff), retry must NOT call the provider.
+                clock.move_to(start + timedelta(hours=24))
+                headers_24h = {"Authorization": f"Bearer {create_access_token(buyer_id)}"}
+                calls.clear()
+                resp_24h = client.post(
+                    CHECKOUT_SESSION_URL(order_24h["id"]),
+                    headers={**headers_24h, "Idempotency-Key": key_24h},
+                )
+                assert resp_24h.status_code == 409, resp_24h.text
+                body = resp_24h.json()
+                assert body["type"] == ProblemType.PAYMENT_ATTEMPT_UNRESOLVED
+                assert body["title"] == "Payment attempt unresolved"
+                assert "reconciliation" in body["detail"].lower()
+                assert "Retry-After" not in resp_24h.headers
+                assert "retry_after" not in body
+                assert calls == []
+                assert [p.status for p in _get_payments(db_session, order_24h["id"])] == ["unknown"]
+        finally:
+            event.remove(Session, "before_flush", _stamp)
 
 
 # -- Webhook: checkout.session.* ----------------------------------------------

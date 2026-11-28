@@ -221,5 +221,5 @@ def test_the_key_header_documents_the_policy_of_each_endpoint(client):
     for path in ("/api/v1/orders/{order_id}/pay",
                  "/api/v1/orders/{order_id}/checkout-session"):
         text = description(path)
-        assert "does not expire" in text and "hours" not in text, path
+        assert "23 hours" in text and "payment-attempt-unresolved" in text, path
     assert "provider" in description("/api/v1/orders/{order_id}/refund")

@@ -709,12 +709,12 @@ def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SI
     unique index would still refuse a second row under the old value.
 
     Only ORDER keys expire: POST /orders sends nothing to a provider. The key
-    of a payment attempt (/pay, /checkout-session) is never cleared: it is
-    forwarded to Stripe (_provider_idempotency_key), which keeps keys for at
-    least 24 hours with no upper bound, and replays the old PaymentIntent or
-    Session for a reused key; a new local attempt under it would then collide
-    with the unique payment_intent_id. The sweep is daily, so an order key
-    lives up to the TTL plus a day; it is never shorter.
+    of a payment attempt (/pay, /checkout-session) is never cleared: Stripe
+    keeps keys for at least 24 hours (and may keep them longer, or prune them
+    after 24 hours), so a new local attempt under a cleared key could collide
+    with the unique payment_intent_id; unresolved attempts stop retrying at
+    Stripe after 23 hours in the routes instead. The sweep is daily, so an
+    order key lives up to the TTL plus a day; it is never shorter.
     Idempotent; commits per batch of `batch_size` rows.
 
     Returns the number of keys cleared.

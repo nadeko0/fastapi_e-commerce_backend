@@ -21,6 +21,7 @@ from app.api.v1.orders._payment_helpers import (
     _replay_checkout_session,
 )
 from app.api.v1.orders._payments import (
+    _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
     _guard_order_payable,
@@ -71,6 +72,7 @@ logger = logging.getLogger("app.api.v1.orders")
         409: {
             "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; "
                            "the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), "
+                           "to an unresolved attempt past the 23-hour provider retry window (payment-attempt-unresolved), "
                            "or to a /pay attempt or one without a checkout session; "
                            "the key was already used with different checkout session parameters; "
                            "or the order's payment window has closed (a new key on an order placed "
@@ -112,7 +114,9 @@ async def create_checkout_session(
     Payment window: as on /pay, a new attempt is accepted only within
     UNPAID_ORDER_EXPIRE_MINUTES (30 by default) of the order's `created_at`;
     after that it is a 409 and the customer places a new order. A retry with
-    the key of a session started in time returns that session.
+    the key of a session started in time returns that session; one whose
+    outcome is still unknown is retried at the provider only for 23 hours,
+    then it is a 409 (payment-attempt-unresolved).
 
     The session expires CHECKOUT_SESSION_EXPIRE_MINUTES (60 by default)
     after the attempt was created, and until then the customer cannot cancel
@@ -234,6 +238,8 @@ async def _check_request(db, order, payload, retried_attempt) -> None:
     _guard_order_payable(order)
     if retried_attempt is None:
         _guard_payment_window_open(order)
+    else:
+        _guard_attempt_retry_window(retried_attempt)
     await db.run_sync(
         _guard_no_attempt_in_flight, order,
         except_payment_id=retried_attempt.id if retried_attempt else None,

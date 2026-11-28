@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI `docker-build`: after the Trivy scan, start `docker-compose.yml` (`db`, `redis`, `migrate`, `api`) in `production` mode (`.env.example` with secrets generated for the run, the Stripe provider and an https frontend, so the deployment startup checks run too) and probe `/livez` and `/readyz`.
 
 ### Fixed
+- Long `Idempotency-Key` headers (up to the 255-character API limit) no longer exceed Stripe's 255-character limit when prefixed with the flow and order id (or suffixed with `:confirm` on `/pay`): `_provider_idempotency_key` keeps the plain format whenever `{kind}-order-{order_id}:{client_key}:confirm` fits in 255 characters and otherwise hashes `client_key` with SHA-256 (`{kind}-order-{order_id}:sha256:{digest}`).
+- `POST /api/v1/orders/{order_id}/pay` and `POST /api/v1/orders/{order_id}/checkout-session` no longer re-send an unresolved (`unknown`) attempt to Stripe after 23 hours (a margin under Stripe's 24-hour idempotency-key retention), answering 409 `payment-attempt-unresolved` without `Retry-After` so a stale retry cannot create a duplicate PaymentIntent or Checkout Session.
 - A stored cart (or cached catalog value) that fails validation is logged without its values: the warning names the model, the field locations and the error types only. It used to include pydantic's `input_value`, so stored cart contents such as product names reached the logs.
 
 ## [7.0.0] - 2026-11-28

@@ -16,10 +16,13 @@ publish it in the documentation"): a key is honoured for
 IDEMPOTENCY_KEY_TTL_HOURS from the moment its row was created. The sweep in
 app.tasks clears the key and fingerprint of older ORDERS (POST /orders sends
 no key to a provider), which frees the unique index; the rows stay.
-The key of a payment attempt (/pay, /checkout-session) never expires: it is
-forwarded to the provider, which may keep it longer than 24 hours and replays
-the first PaymentIntent/Session for it. Refund keys are honoured by the
-provider.
+The key of a payment attempt (/pay, /checkout-session) is kept on the
+attempt row and never cleared from the index, so settled outcomes replay
+indefinitely; however, an unresolved ("unknown") attempt is retried at the
+provider only within 23 hours of creation (a margin under Stripe's
+at-least-24-hour idempotency window), after which a retry is answered 409
+(payment-attempt-unresolved) instead of risking a duplicate charge. Refund
+keys are honoured by the provider without a local attempt record.
 """
 import hashlib
 import json
@@ -66,8 +69,10 @@ ORDER_KEY_HEADER_DESCRIPTION_TEMPLATE = (
 
 PAYMENT_KEY_HEADER_DESCRIPTION = (
     "Unique per payment attempt; resend the same value when retrying. The key is "
-    "bound to the order's payment attempts and does not expire; a failed attempt "
-    "needs a new key."
+    "bound to the order's payment attempts so settled outcomes replay without "
+    "expiring; an unresolved (unknown) attempt is retried at the provider for up "
+    "to 23 hours (after that, retries return 409 payment-attempt-unresolved); a "
+    "failed attempt needs a new key."
 )
 
 REFUND_KEY_HEADER_DESCRIPTION = (

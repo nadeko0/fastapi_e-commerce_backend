@@ -521,7 +521,9 @@ def test_2A07_orphaned_processing_attempt_can_be_retried(client, db_session, mon
     [attempt] = shop.payments(order["id"])
     assert attempt.status == "unknown"
     attempt.status = "processing"
-    attempt.created_at = utc_now() - timedelta(days=1)
+    attempt.created_at = utc_now() - timedelta(
+        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1
+    )
     db_session.commit()
 
     again = shop.pay(buyer, order["id"], key="stuck-key-0001")

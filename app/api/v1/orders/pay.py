@@ -20,6 +20,7 @@ from app.api.v1.orders._payment_helpers import (
     _replay_payment,
 )
 from app.api.v1.orders._payments import (
+    _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
     _guard_order_payable,
@@ -78,6 +79,7 @@ logger = logging.getLogger("app.api.v1.orders")
         409: {
             "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; "
                            "the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), "
+                           "to an unresolved attempt past the 23-hour provider retry window (payment-attempt-unresolved), "
                            "or to a Checkout Session attempt that must be retried on /checkout-session; "
                            "the key was already used with different payment parameters; "
                            "the payment was taken but the order could not be completed (it was cancelled "
@@ -131,7 +133,9 @@ async def process_payment(
     /checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES
     (30 by default) of the order's `created_at`; after that it is a 409 and
     the unpaid order is cancelled by the expiry task. A retry with the key of
-    an attempt started in time is still served. A card declined after the
+    an attempt started in time is still served; one whose outcome is still
+    unknown is retried at the provider only for 23 hours, then it is a 409
+    (payment-attempt-unresolved). A card declined after the
     window cannot be retried with a new key: the customer places a new order.
 
     Only one attempt per order can be in progress: another one is a 409
@@ -269,6 +273,8 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
     _guard_order_payable(order)
     if retried_attempt is None:
         _guard_payment_window_open(order)
+    else:
+        _guard_attempt_retry_window(retried_attempt)
     await db.run_sync(
         _guard_no_attempt_in_flight, order,
         except_payment_id=retried_attempt.id if retried_attempt else None,

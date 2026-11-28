@@ -1736,7 +1736,7 @@
           },
           "type": {
             "default": "about:blank",
-            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
+            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
             "enum": [
               "about:blank",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error",
@@ -1748,6 +1748,7 @@
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use",
+              "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive"
@@ -2847,7 +2848,7 @@
           },
           "type": {
             "default": "about:blank",
-            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
+            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
             "enum": [
               "about:blank",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error",
@@ -2859,6 +2860,7 @@
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use",
+              "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive"
@@ -4275,7 +4277,7 @@
           },
           "type": {
             "default": "about:blank",
-            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
+            "description": "\"about:blank\" when the problem has no meaning beyond its status code, else one of the problem types, which are identifiers, not links: https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/malformed-request, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/unsupported-media-type, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/body-too-large, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/rate-limited, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/service-overloaded, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock, https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive",
             "enum": [
               "about:blank",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/validation-error",
@@ -4287,6 +4289,7 @@
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-missing",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-reused",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/idempotency-key-in-use",
+              "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-attempt-unresolved",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/payment-declined",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/insufficient-stock",
               "https://github.com/nadeko0/fastapi_e-commerce_backend/problems/account-inactive"
@@ -14124,12 +14127,12 @@
             }
           },
           {
-            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts and does not expire; a failed attempt needs a new key.",
+            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts and does not expire; a failed attempt needs a new key.",
+              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -14259,7 +14262,7 @@
                 }
               }
             },
-            "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), or to a /pay attempt or one without a checkout session; the key was already used with different checkout session parameters; or the order's payment window has closed (a new key on an order placed more than UNPAID_ORDER_EXPIRE_MINUTES ago): place a new order",
+            "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), to an unresolved attempt past the 23-hour provider retry window (payment-attempt-unresolved), or to a /pay attempt or one without a checkout session; the key was already used with different checkout session parameters; or the order's payment window has closed (a new key on an order placed more than UNPAID_ORDER_EXPIRE_MINUTES ago): place a new order",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -14453,12 +14456,12 @@
             }
           },
           {
-            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts and does not expire; a failed attempt needs a new key.",
+            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts and does not expire; a failed attempt needs a new key.",
+              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -14581,7 +14584,7 @@
                 }
               }
             },
-            "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), or to a Checkout Session attempt that must be retried on /checkout-session; the key was already used with different payment parameters; the payment was taken but the order could not be completed (it was cancelled or paid meanwhile; the payment is flagged for a refund); or the order's payment window has closed (a new key on an order placed more than UNPAID_ORDER_EXPIRE_MINUTES ago): place a new order",
+            "description": "Order already paid, refunded or cancelled; another attempt for this order is in progress; the Idempotency-Key belongs to an attempt still being processed (Retry-After: 5), to an unresolved attempt past the 23-hour provider retry window (payment-attempt-unresolved), or to a Checkout Session attempt that must be retried on /checkout-session; the key was already used with different payment parameters; the payment was taken but the order could not be completed (it was cancelled or paid meanwhile; the payment is flagged for a refund); or the order's payment window has closed (a new key on an order placed more than UNPAID_ORDER_EXPIRE_MINUTES ago): place a new order",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
