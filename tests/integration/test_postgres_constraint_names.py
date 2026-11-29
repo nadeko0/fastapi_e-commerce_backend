@@ -25,6 +25,11 @@ ROOT = Path(__file__).resolve().parents[2]
 REVISION = "c5e2a8f4b196"
 
 
+# Constraints of tables created by later revisions with convention names
+# (see FOREIGN_KEYS_ADDED_LATER in tests/unit/test_constraint_naming.py).
+_ADDED_LATER = {"fk_refund_attempts_payment_id_payments"}
+
+
 def _migration():
     (path,) = (ROOT / "migrations" / "versions").glob(f"*-{REVISION}_*.py")
     spec = importlib.util.spec_from_file_location(f"migration_{REVISION}", path)
@@ -92,7 +97,9 @@ def test_downgrade_restores_the_generated_names_and_upgrade_the_convention_names
         names = _db_names(connection, "f") | _db_names(connection, "u")
         assert {module._fk_old(*fk) for fk in module.FOREIGN_KEYS} <= names
         assert {module._uq_old(*uq) for uq in module.UNIQUE_CONSTRAINTS} <= names
-        assert not any(n.startswith(("fk_", "uq_")) for n in names)
+        # Tables created after this migration carry convention names from
+        # their own revision; its downgrade does not touch them.
+        assert not any(n.startswith(("fk_", "uq_")) for n in names - _ADDED_LATER)
 
         _run(connection, "upgrade")
         names = _db_names(connection, "f") | _db_names(connection, "u")

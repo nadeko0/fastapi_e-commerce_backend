@@ -122,7 +122,13 @@ def _deliver(shop, event_type, obj):
                                              "Content-Type": "application/json"}), body)
 
 
-def _wait_for_refund(stripe, refund_id, statuses, timeout=90):
+def _wait_for_refund(stripe, refund_id, statuses, timeout=90, *, shop=None):
+    # The test's own session has read the order and sits in an open
+    # transaction; PostgreSQL ends an idle transaction after 30 s
+    # (idle_in_transaction_session_timeout, app/core/database.py), which the
+    # minutes Stripe takes to settle a refund outlast. End it first.
+    if shop is not None:
+        shop.db.rollback()
     deadline = time.monotonic() + timeout
     while True:
         refund = stripe.Refund.retrieve(refund_id, api_key=_SECRET_KEY)
@@ -265,7 +271,7 @@ def test_a_pending_refund_is_completed_when_stripe_says_so(shop, stripe_sdk):
     assert (body["status"], body["payment_status"]) == ("pending", "paid")
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     _final_status_or_skip()
-    refund = _wait_for_refund(stripe_sdk, body["id"], {"succeeded", "failed"}, timeout=_SLOW_TIMEOUT)
+    refund = _wait_for_refund(stripe_sdk, body["id"], {"succeeded", "failed"}, timeout=_SLOW_TIMEOUT, shop=shop)
     assert refund.status == "succeeded"
     assert _deliver(shop, "refund.updated", refund.to_dict()).status_code == 200
     assert order_state(shop, order["id"]) == ("confirmed", "refunded")
@@ -284,12 +290,12 @@ def test_a_refund_that_fails_later_is_undone_and_flagged(shop, stripe_sdk):
     assert response.json()["status"] == "succeeded"
     assert order_state(shop, order["id"]) == ("confirmed", "refunded")
     _final_status_or_skip()
-    refund = _wait_for_refund(stripe_sdk, response.json()["id"], {"failed"}, timeout=_SLOW_TIMEOUT)
+    refund = _wait_for_refund(stripe_sdk, response.json()["id"], {"failed"}, timeout=_SLOW_TIMEOUT, shop=shop)
     assert refund.status == "failed"
     delivered = _deliver(shop, "refund.failed", refund.to_dict())
     assert delivered.json()["requires_manual_review"] is True
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 2500, 0, "USD", False)]
     view = shop.client.get(f"/api/v1/orders/{order['id']}/payments", headers=admin)
-    [flagged] = view.json()[0]["refunds"]
+    [flagged] = view.json()["items"][0]["refunds"]
     assert (flagged["status"], flagged["requires_manual_review"]) == ("failed", True)
