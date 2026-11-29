@@ -10,9 +10,10 @@ no-op stub - no HTTP request is ever made. Tests monkeypatch `_simulate_network_
 to inject a transport failure (see tests/integration/test_payment.py's timeout test).
 
 Deterministic mock outcomes are selected by a small set of sentinel
-`payment_method` tokens, deliberately named after Stripe's own published
-test card tokens (pm_card_visa, pm_card_visa_chargeDeclined,
-pm_card_authenticationRequired) so the mock reads like real Stripe test-mode
+`payment_method` (`pm_...`) or `confirmation_token` (`ctoken_...`) tokens,
+deliberately named after Stripe's own published test card tokens (`pm_card_visa`,
+`pm_card_visa_chargeDeclined`, `pm_card_authenticationRequired`, and their
+mock `ctoken_card_*` equivalents) so the mock reads like real Stripe test-mode
 usage: https://docs.stripe.com/testing
 """
 import hashlib
@@ -23,6 +24,7 @@ import uuid
 from typing import Any, ClassVar
 
 from app.core.currencies import STRIPE_PRESENTMENT_CURRENCIES
+from app.services.payment import mock_cards
 from app.services.payment.attempts import STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH
 from app.services.payment.base import PaymentProvider, webhook_event_from_payload
 from app.services.payment.exceptions import (
@@ -31,6 +33,7 @@ from app.services.payment.exceptions import (
     InvalidRequestError,
     SignatureVerificationError,
 )
+from app.services.payment.mock_cards import _resolve_confirmation_token
 from app.services.payment.types import (
     CheckoutSession,
     CheckoutSessionStatus,
@@ -41,104 +44,18 @@ from app.services.payment.types import (
     WebhookEventData,
 )
 
-# The tokens tests use most, named after Stripe's test cards (see the tables
-# below for all of them). Stripe's generic decline card is
-# pm_card_visa_chargeDeclined; the mock used to know only
-# pm_card_chargeDeclined, which is not a Stripe test card, and charged
-# Stripe's own decline card successfully.
-TOKEN_DECLINE = "pm_card_visa_chargeDeclined"
-TOKEN_REQUIRES_ACTION = "pm_card_authenticationRequired"
-TOKEN_SUCCESS_DEFAULT = "pm_card_visa"
-TOKEN_PENDING_REFUND = "pm_card_pendingRefund"
-TOKEN_REFUND_FAIL = "pm_card_refundFail"
-
-# -- Stripe's test PaymentMethods -----------------------------------------------
-#
-# The mock answers the test PaymentMethods of https://docs.stripe.com/testing
-# (read in October 2026) the way that page says Stripe does, keyed by the same
-# pm_ ids, so a test reads like Stripe's guide. Error codes, decline codes and
-# statuses are the guide's; the messages are the mock's own wording.
-
-# Cards whose charge succeeds without asking for anything ("Cards by brand",
-# co-branded, "Cards by country", the 3D Secure "Supported" and "Not
-# supported" rows, and the asynchronous-refund cards). Any token not named in
-# the tables below behaves the same - a PaymentMethod id from Stripe.js in
-# test mode too - so this set is the documented list, not a gate.
-SUCCEEDING_TOKENS = frozenset({
-    "pm_card_visa", "pm_card_visa_debit", "pm_card_mastercard", "pm_card_mastercard_debit",
-    "pm_card_mastercard_prepaid", "pm_card_amex", "pm_card_discover", "pm_card_diners",
-    "pm_card_jcb", "pm_card_unionpay", "pm_card_visa_cartesBancaires",
-    "pm_card_mastercard_cartesBancaires", "pm_card_visa_debit_eftposAuCoBranded",
-    "pm_card_mastercard_debit_eftposAuCoBranded",
-    "pm_card_us", "pm_card_ar", "pm_card_br", "pm_card_ca", "pm_card_cl", "pm_card_co",
-    "pm_card_cr", "pm_card_ec", "pm_card_mx", "pm_card_pa", "pm_card_py", "pm_card_pe",
-    "pm_card_uy", "pm_card_ae", "pm_card_ae_mastercard", "pm_card_at", "pm_card_be",
-    "pm_card_bg", "pm_card_by", "pm_card_hr", "pm_card_cy", "pm_card_cz", "pm_card_dk",
-    "pm_card_ee", "pm_card_fi", "pm_card_fr", "pm_card_de", "pm_card_gi", "pm_card_gr",
-    "pm_card_hu", "pm_card_ie", "pm_card_it", "pm_card_lv", "pm_card_li", "pm_card_lt",
-    "pm_card_lu", "pm_card_mt", "pm_card_nl", "pm_card_no", "pm_card_pl", "pm_card_pt",
-    "pm_card_ro", "pm_card_si", "pm_card_sk", "pm_card_es", "pm_card_se", "pm_card_ch",
-    "pm_card_gb", "pm_card_gb_debit", "pm_card_gb_mastercard", "pm_card_au", "pm_card_cn",
-    "pm_card_hk", "pm_card_in", "pm_card_jp", "pm_card_my", "pm_card_nz", "pm_card_sg",
-    "pm_card_tw", "pm_card_th_credit", "pm_card_th_debit",
-    "pm_card_threeDSecureOptional", "pm_card_amex_threeDSecureNotSupported",
-    "pm_card_pendingRefund", "pm_card_refundFail",
-})
-
-_DECLINED = "Your card was declined."
-
-# Cards whose confirmation is declined: token -> (error code, decline code,
-# message). "Declined payments" table; decline code None where the guide
-# gives none.
-DECLINING_TOKENS: dict[str, tuple[str, str | None, str]] = {
-    "pm_card_visa_chargeDeclined": ("card_declined", "generic_decline", _DECLINED),
-    "pm_card_visa_chargeDeclinedInsufficientFunds": (
-        "card_declined", "insufficient_funds", "Your card has insufficient funds."),
-    "pm_card_visa_chargeDeclinedLostCard": ("card_declined", "lost_card", _DECLINED),
-    "pm_card_visa_chargeDeclinedStolenCard": ("card_declined", "stolen_card", _DECLINED),
-    "pm_card_chargeDeclinedExpiredCard": ("expired_card", None, "Your card has expired."),
-    "pm_card_chargeDeclinedIncorrectCvc": (
-        "incorrect_cvc", None, "Your card's security code is incorrect."),
-    "pm_card_chargeDeclinedProcessingError": (
-        "processing_error", None, "An error occurred while processing your card."),
-    "pm_card_visa_chargeDeclinedVelocityLimitExceeded": (
-        "card_declined", "card_velocity_exceeded", _DECLINED),
-    # "Blocked payments return card errors with an error code of fraud"
-    # (Fraud prevention). Stripe's error-code list has no "fraud"; its
-    # decline-code list has "fraudulent" ("declined because Stripe suspects
-    # that it's fraudulent"), which is what the mock answers, under the
-    # card_declined code every decline carries.
-    "pm_card_radarBlock": ("card_declined", "fraudulent", _DECLINED),
-    # 3D Secure "Required | Error": the 3D Secure lookup fails and "payments
-    # are declined with a card_declined failure code" - at confirmation,
-    # before any authentication.
-    "pm_card_threeDSecureRequiredProcessingError": (
-        "card_declined", "processing_error", _DECLINED),
-    # Not a Stripe test card (Stripe's generic decline is
-    # pm_card_visa_chargeDeclined, above): this mock's own decline token
-    # before it followed the guide, kept so callers written against it still
-    # get a decline. Against Stripe it does not exist.
-    "pm_card_chargeDeclined": ("card_declined", "generic_decline", _DECLINED),
-}
-
-# Cards that need 3D Secure: confirming returns requires_action; once the
-# customer has authenticated (a second confirm, in the mock) the payment
-# succeeds (None) or is declined with the given (code, decline code,
-# message). "3D Secure" table and "Always authenticate".
-AUTHENTICATING_TOKENS: dict[str, tuple[str, str | None, str] | None] = {
-    "pm_card_authenticationRequired": None,
-    "pm_card_threeDSecure2Required": None,
-    # "declined with a card_declined failure code after authentication";
-    # generic_decline as the decline code, the guide giving none.
-    "pm_card_threeDSecureRequiredChargeDeclined": ("card_declined", "generic_decline", _DECLINED),
-}
-
-# Asynchronous refunds: token -> (status a refund starts in, status it ends
-# in "some time later", the event Stripe sends then). "Refunds" table.
-ASYNC_REFUND_TOKENS: dict[str | None, tuple[RefundStatus, RefundStatus, str]] = {
-    "pm_card_pendingRefund": (RefundStatus.PENDING, RefundStatus.SUCCEEDED, "refund.updated"),
-    "pm_card_refundFail": (RefundStatus.SUCCEEDED, RefundStatus.FAILED, "refund.failed"),
-}
+ASYNC_REFUND_TOKENS = mock_cards.ASYNC_REFUND_TOKENS
+AUTHENTICATING_TOKENS = mock_cards.AUTHENTICATING_TOKENS
+CTOKEN_DECLINE = mock_cards.CTOKEN_DECLINE
+CTOKEN_REQUIRES_ACTION = mock_cards.CTOKEN_REQUIRES_ACTION
+CTOKEN_SUCCESS_DEFAULT = mock_cards.CTOKEN_SUCCESS_DEFAULT
+DECLINING_TOKENS = mock_cards.DECLINING_TOKENS
+SUCCEEDING_TOKENS = mock_cards.SUCCEEDING_TOKENS
+TOKEN_DECLINE = mock_cards.TOKEN_DECLINE
+TOKEN_PENDING_REFUND = mock_cards.TOKEN_PENDING_REFUND
+TOKEN_REFUND_FAIL = mock_cards.TOKEN_REFUND_FAIL
+TOKEN_REQUIRES_ACTION = mock_cards.TOKEN_REQUIRES_ACTION
+TOKEN_SUCCESS_DEFAULT = mock_cards.TOKEN_SUCCESS_DEFAULT
 
 DEFAULT_WEBHOOK_TOLERANCE_SECONDS = 300
 
@@ -225,6 +142,11 @@ class StripePaymentProvider(PaymentProvider):
 
     _intents_by_key: ClassVar[dict[str, PaymentIntent]] = {}
     _intents_by_id: ClassVar[dict[str, PaymentIntent]] = {}
+    _intent_params_by_key: ClassVar[dict[str, tuple[Any, ...]]] = {}
+    _intent_errors_by_key: ClassVar[dict[str, CardError]] = {}
+    _confirm_results_by_key: ClassVar[dict[str, tuple[tuple[str, str], PaymentIntent | CardError]]] = {}
+    _create_calls: ClassVar[list[dict[str, Any]]] = []
+    _confirm_calls: ClassVar[list[dict[str, Any]]] = []
     _sessions_by_key: ClassVar[dict[str, CheckoutSession]] = {}
     _sessions_by_id: ClassVar[dict[str, CheckoutSession]] = {}
     _refunds_by_key: ClassVar[dict[str, tuple[Refund, int | None]]] = {}
@@ -239,6 +161,11 @@ class StripePaymentProvider(PaymentProvider):
     def reset_mock_state(cls) -> None:
         cls._intents_by_key.clear()
         cls._intents_by_id.clear()
+        cls._intent_params_by_key.clear()
+        cls._intent_errors_by_key.clear()
+        cls._confirm_results_by_key.clear()
+        cls._create_calls.clear()
+        cls._confirm_calls.clear()
         cls._sessions_by_key.clear()
         cls._sessions_by_id.clear()
         cls._refunds_by_key.clear()
@@ -277,6 +204,37 @@ class StripePaymentProvider(PaymentProvider):
 
     # -- PaymentIntent -----------------------------------------------------
 
+    def _validate_create_params(
+        self,
+        amount: int,
+        currency: str,
+        idempotency_key: str,
+        payment_method: str | None,
+        confirmation_token: str | None,
+        confirm: bool,
+        return_url: str | None,
+    ) -> None:
+        _require_valid_amount(amount)
+        _require_valid_currency(currency)
+        _require_valid_idempotency_key(idempotency_key)
+        if return_url is not None and not confirm:
+            raise InvalidRequestError(
+                "return_url can only be used with confirm=True",
+                param="return_url",
+                code="parameter_invalid",
+            )
+        if confirmation_token is not None and not confirm:
+            raise InvalidRequestError(
+                "confirmation_token can only be used with confirm=True",
+                param="confirmation_token",
+                code="parameter_invalid",
+            )
+        if confirm and not payment_method and not confirmation_token:
+            raise InvalidRequestError(
+                "You cannot confirm this PaymentIntent because it's missing a payment method",
+                code="payment_intent_unexpected_state",
+            )
+
     def create_payment_intent(
         self,
         *,
@@ -284,47 +242,85 @@ class StripePaymentProvider(PaymentProvider):
         currency: str,
         idempotency_key: str,
         payment_method: str | None = None,
+        confirmation_token: str | None = None,
+        confirm: bool = False,
+        return_url: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> PaymentIntent:
-        # Validate before the (simulated) network call and before touching
-        # the idempotency cache: a structurally invalid request was never
-        # "sent to the processor" and must not consume/pollute an
-        # idempotency key or return a cached response.
-        _require_valid_amount(amount)
-        _require_valid_currency(currency)
-        _require_valid_idempotency_key(idempotency_key)
-        # Reported in upper case whatever case it was sent in, like every
-        # currency in this API (orders, and the live provider, which
-        # upper-cases Stripe's lower-case answers).
+        self._validate_create_params(
+            amount, currency, idempotency_key, payment_method, confirmation_token, confirm, return_url
+        )
         currency = currency.upper()
-
+        self._create_calls.append({
+            "amount": amount,
+            "currency": currency,
+            "idempotency_key": idempotency_key,
+            "payment_method": payment_method,
+            "confirmation_token": confirmation_token,
+            "confirm": confirm,
+            "return_url": return_url,
+            "metadata": dict(metadata) if metadata is not None else None,
+        })
         self._simulate_network_call()
 
+        req_params = (
+            amount,
+            currency,
+            confirm,
+            confirmation_token,
+            return_url,
+            tuple(sorted((metadata or {}).items())),
+            payment_method if confirm else None,
+        )
         cached = self._intents_by_key.get(idempotency_key)
         if cached is not None:
-            # Same key: real Stripe returns the original response as-is if
-            # parameters match, or raises IdempotencyError if they differ.
-            if cached.amount != amount or cached.currency != currency:
+            if self._intent_params_by_key.get(idempotency_key) != req_params:
                 raise IdempotencyError(
                     f"Idempotency key '{idempotency_key}' has already been used "
                     "with different request parameters"
                 )
+            if idempotency_key in self._intent_errors_by_key:
+                raise self._intent_errors_by_key[idempotency_key]
             return cached
 
+        resolved_pm = (
+            payment_method
+            if payment_method is not None
+            else (_resolve_confirmation_token(confirmation_token) if confirmation_token else None)
+        )
         intent = PaymentIntent(
             id=f"pi_{uuid.uuid4().hex[:24]}",
             amount=amount,
             currency=currency,
-            status=(PaymentIntentStatus.REQUIRES_CONFIRMATION if payment_method
+            status=(PaymentIntentStatus.REQUIRES_CONFIRMATION if resolved_pm
                     else PaymentIntentStatus.REQUIRES_PAYMENT_METHOD),
             client_secret=f"pi_{uuid.uuid4().hex[:24]}_secret_{uuid.uuid4().hex[:16]}",
-            payment_method=payment_method,
+            payment_method=resolved_pm,
             idempotency_key=idempotency_key,
             metadata=dict(metadata or {}),
         )
-        self._intents_by_key[idempotency_key] = intent
-        self._intents_by_id[intent.id] = intent
+        if confirm:
+            try:
+                self._confirm_intent(intent, return_url=return_url)
+            except CardError as exc:
+                self._store_intent(idempotency_key, req_params, intent, error=exc)
+                raise
+        self._store_intent(idempotency_key, req_params, intent)
         return intent
+
+    def _store_intent(
+        self,
+        idempotency_key: str,
+        req_params: tuple[Any, ...],
+        intent: PaymentIntent,
+        *,
+        error: CardError | None = None,
+    ) -> None:
+        self._intents_by_key[idempotency_key] = intent
+        self._intent_params_by_key[idempotency_key] = req_params
+        self._intents_by_id[intent.id] = intent
+        if error is not None:
+            self._intent_errors_by_key[idempotency_key] = error
 
     def confirm_payment_intent(
         self,
@@ -334,36 +330,50 @@ class StripePaymentProvider(PaymentProvider):
         return_url: str,
     ) -> PaymentIntent:
         _require_valid_idempotency_key(idempotency_key)
+        self._confirm_calls.append({
+            "payment_intent_id": payment_intent_id,
+            "idempotency_key": idempotency_key,
+            "return_url": return_url,
+        })
         self._simulate_network_call()
 
-        # Real Stripe ties an idempotency key to the first request it was
-        # sent with, endpoint included: a key already used to *create* a
-        # PaymentIntent cannot be reused to *confirm* one. Mirrored here
-        # because the mock used to accept it, which hid a bug that made
-        # every /pay fail against the real API (see app/api/v1/orders/).
         if idempotency_key is not None and idempotency_key in self._intents_by_key:
             raise IdempotencyError(
                 f"Idempotency key '{idempotency_key}' has already been used "
                 "with different request parameters"
             )
+        confirm_params = (payment_intent_id, return_url)
+        if idempotency_key is not None and idempotency_key in self._confirm_results_by_key:
+            saved_params, outcome = self._confirm_results_by_key[idempotency_key]
+            if saved_params != confirm_params:
+                raise IdempotencyError(
+                    f"Idempotency key '{idempotency_key}' has already been used "
+                    "with different request parameters"
+                )
+            if isinstance(outcome, CardError):
+                raise outcome
+            return outcome
 
         intent = self._intents_by_id.get(payment_intent_id)
         if intent is None:
             raise CardError(
                 f"No such payment_intent: '{payment_intent_id}'", code="resource_missing"
             )
+        try:
+            confirmed = self._confirm_intent(intent, return_url=return_url)
+        except CardError as exc:
+            if idempotency_key is not None:
+                self._confirm_results_by_key[idempotency_key] = (confirm_params, exc)
+            raise
+        if idempotency_key is not None:
+            self._confirm_results_by_key[idempotency_key] = (confirm_params, confirmed)
+        return confirmed
 
+    def _confirm_intent(self, intent: PaymentIntent, *, return_url: str | None) -> PaymentIntent:
         if intent.status == PaymentIntentStatus.SUCCEEDED:
-            # Already confirmed - confirming again is a no-op that returns
-            # the same intent (defends against a client retrying a confirm
-            # call whose response it never received).
             return intent
 
         if intent.status == PaymentIntentStatus.REQUIRES_ACTION:
-            # Simulates the customer having completed 3D Secure
-            # authentication out-of-band; a follow-up confirm finalizes it:
-            # the payment succeeds, or is declined for a card the guide
-            # declines after authentication.
             intent.next_action = None
             assert intent.payment_method is not None, "REQUIRES_ACTION implies a payment method was set"
             after_authentication = AUTHENTICATING_TOKENS.get(intent.payment_method)
@@ -375,10 +385,6 @@ class StripePaymentProvider(PaymentProvider):
 
         token = intent.payment_method
         if not token:
-            # Stripe's answer to a confirm of an intent with no payment
-            # method: an invalid request, the intent left as it is. The mock
-            # used to charge pm_card_visa here, so a /pay without a token
-            # was paid in tests and refused by Stripe.
             raise InvalidRequestError(
                 "You cannot confirm this PaymentIntent because it's missing a payment method",
                 code="payment_intent_unexpected_state",
@@ -386,12 +392,13 @@ class StripePaymentProvider(PaymentProvider):
         if token in DECLINING_TOKENS:
             self._decline(intent, *DECLINING_TOKENS[token])
         if token in AUTHENTICATING_TOKENS:
+            if return_url is None:
+                raise InvalidRequestError(
+                    "return_url is required when confirmation produces a redirect next_action",
+                    param="return_url",
+                    code="parameter_missing",
+                )
             intent.status = PaymentIntentStatus.REQUIRES_ACTION
-            # The shape Stripe returns when a return_url is confirmed with
-            # (seen by tests/integration/test_payment_live_stripe.py against
-            # Stripe's test mode): a redirect to the authentication page,
-            # which sends the customer back to return_url. The mock used to
-            # answer "use_stripe_sdk" and drop the return_url.
             intent.next_action = {
                 "type": "redirect_to_url",
                 "redirect_to_url": {
@@ -418,7 +425,13 @@ class StripePaymentProvider(PaymentProvider):
             "decline_code": decline_code,
             "message": message,
         }
-        raise CardError(message, code=code, decline_code=decline_code)
+        raise CardError(
+            message,
+            code=code,
+            decline_code=decline_code,
+            payment_intent_id=intent.id,
+            client_secret=intent.client_secret,
+        )
 
     def retrieve_payment_intent(self, payment_intent_id: str) -> PaymentIntent:
         self._simulate_network_call()

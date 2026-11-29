@@ -97,11 +97,16 @@ def _invalid(message, param=None, code=None):
     return stripe.InvalidRequestError(message, param, code=code)
 
 
-def _card_error(code, decline_code, message="Your card was declined."):
+def _card_error(code, decline_code, message="Your card was declined.", payment_intent=None):
+    error: dict[str, Any] = {
+        "type": "card_error", "message": message, "code": code,
+        "decline_code": decline_code,
+    }
+    if payment_intent is not None:
+        error["payment_intent"] = copy.deepcopy(payment_intent)
     return stripe.CardError(
         message, None, code,
-        json_body={"error": {"type": "card_error", "message": message, "code": code,
-                             "decline_code": decline_code}},
+        json_body={"error": error},
     )
 
 
@@ -204,25 +209,74 @@ class FakeStripeAPI:
 
     # -- PaymentIntent -----------------------------------------------------
 
+    def _confirm_intent_dict(self, intent: dict[str, Any], return_url: str | None) -> dict[str, Any]:
+        token = intent["payment_method"]
+        if token is None:
+            raise _invalid(
+                "You cannot confirm this PaymentIntent because it's missing a payment method",
+                None,
+                "payment_intent_unexpected_state",
+            )
+        if token in DECLINES:
+            self._decline(intent, *DECLINES[token])
+        if token in AUTHENTICATION_REQUIRED:
+            if not return_url:
+                raise _invalid(
+                    "You must provide a `return_url` when confirming a PaymentIntent with redirect",
+                    "return_url",
+                    "parameter_missing",
+                )
+            intent["status"] = "requires_action"
+            intent["next_action"] = {
+                "type": "redirect_to_url",
+                "redirect_to_url": {
+                    "url": f"https://hooks.stripe.test/authenticate/{intent['id']}",
+                    "return_url": return_url,
+                },
+            }
+            return intent
+        self._succeed(intent)
+        return intent
+
     def payment_intent_create(self, params, options=None):
         key, params = self._request(params, options)
         assert params.pop("allowed_payment_method_types") == ["card"]
         self._require_chargeable(params.get("amount"), params.get("currency"))
+        confirm = bool(params.get("confirm", False))
+        if params.get("return_url") is not None and not confirm:
+            raise _invalid("return_url can only be used with confirm=true", "return_url", "parameter_invalid")
+        if params.get("confirmation_token") is not None and not confirm:
+            raise _invalid(
+                "confirmation_token can only be used with confirm=true",
+                "confirmation_token",
+                "parameter_invalid",
+            )
+        if confirm and not params.get("payment_method") and not params.get("confirmation_token"):
+            raise _invalid(
+                "You cannot confirm this PaymentIntent because it's missing a payment method",
+                None,
+                "payment_intent_unexpected_state",
+            )
 
         def execute():
+            pm = params.get("payment_method")
+            ct = params.get("confirmation_token")
+            if pm is None and ct is not None:
+                pm = "pm_card_" + ct.removeprefix("ctoken_card_") if ct.startswith("ctoken_card_") else ct
             intent_id = f"pi_{uuid.uuid4().hex[:24]}"
             intent = {
                 "id": intent_id, "object": "payment_intent",
                 "amount": params["amount"], "amount_received": 0,
                 "currency": params["currency"].lower(),
-                "status": ("requires_confirmation" if params.get("payment_method")
-                           else "requires_payment_method"),
+                "status": ("requires_confirmation" if pm else "requires_payment_method"),
                 "client_secret": f"{intent_id}_secret_{uuid.uuid4().hex[:24]}",
-                "payment_method": params.get("payment_method"),
+                "payment_method": pm,
                 "metadata": dict(params.get("metadata") or {}),
                 "last_payment_error": None, "next_action": None,
             }
             self.intents[intent_id] = intent
+            if confirm:
+                return self._confirm_intent_dict(intent, params.get("return_url"))
             return intent
 
         return self._idempotent("payment_intents.create", key, params, execute)
@@ -241,25 +295,7 @@ class FakeStripeAPI:
             if intent["status"] == "requires_action":
                 # The customer has not authenticated yet: still waiting.
                 return intent
-            token = intent["payment_method"]
-            if token is None:
-                raise _invalid("You cannot confirm this PaymentIntent because it's "
-                               "missing a payment method", None,
-                               "payment_intent_unexpected_state")
-            if token in DECLINES:
-                self._decline(intent, *DECLINES[token])
-            if token in AUTHENTICATION_REQUIRED:
-                intent["status"] = "requires_action"
-                intent["next_action"] = {
-                    "type": "redirect_to_url",
-                    "redirect_to_url": {
-                        "url": f"https://hooks.stripe.test/authenticate/{intent['id']}",
-                        "return_url": params["return_url"],
-                    },
-                }
-                return intent
-            self._succeed(intent)
-            return intent
+            return self._confirm_intent_dict(intent, params["return_url"])
 
         return self._idempotent(f"payment_intents.confirm:{intent_id}", key, params, execute)
 
@@ -303,7 +339,7 @@ class FakeStripeAPI:
         intent["status"] = "requires_payment_method"
         intent["last_payment_error"] = {"type": "card_error", "code": code,
                                         "decline_code": decline_code}
-        raise _card_error(code, decline_code)
+        raise _card_error(code, decline_code, payment_intent=intent)
 
     # -- Refund --------------------------------------------------------------
 

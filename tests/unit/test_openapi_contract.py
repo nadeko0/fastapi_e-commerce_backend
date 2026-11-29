@@ -97,11 +97,18 @@ def test_a_request_field_with_a_default_stays_optional(document):
 
 
 def test_the_pay_body_holds_only_what_the_route_reads(document):
-    # The order is the path's and the provider is always Stripe; Stripe
-    # cannot confirm a payment without a payment method.
+    # The order is the path's and the provider is always Stripe; the body
+    # carries amount, optional currency, and one of payment_method_token or
+    # confirmation_token (enforced by model validation, so both are optional in
+    # the JSON schema).
     pay = document["components"]["schemas"]["PaymentCreate"]
-    assert set(pay["properties"]) == {"amount", "currency", "payment_method_token"}
-    assert set(pay["required"]) == {"amount", "payment_method_token"}
+    assert set(pay["properties"]) == {
+        "amount",
+        "currency",
+        "payment_method_token",
+        "confirmation_token",
+    }
+    assert set(pay["required"]) == {"amount"}
     assert pay["additionalProperties"] is False
 
 

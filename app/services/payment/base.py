@@ -51,9 +51,21 @@ class PaymentProvider(ABC):
         currency: str,
         idempotency_key: str,
         payment_method: str | None = None,
+        confirmation_token: str | None = None,
+        confirm: bool = False,
+        return_url: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> PaymentIntent:
-        """Mirrors stripe.PaymentIntent.create(...)."""
+        """Mirrors stripe.PaymentIntent.create(...).
+
+        When confirm=True (Stripe's recommended server-side flow:
+        https://docs.stripe.com/payments/finalize-payments-on-the-server and
+        https://docs.stripe.com/api/payment_intents/create), creates and confirms
+        the PaymentIntent in one call using either payment_method or
+        confirmation_token (https://docs.stripe.com/api/confirmation_tokens).
+        return_url is sent when confirm=True so redirect-based 3D Secure
+        next_action can return the customer.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -65,6 +77,9 @@ class PaymentProvider(ABC):
         return_url: str,
     ) -> PaymentIntent:
         """Mirrors stripe.PaymentIntent.confirm(id, ...).
+
+        Used on /pay only when retrying an unresolved two-call attempt created
+        before 7.1.0 (where an unconfirmed PaymentIntent already exists).
 
         return_url is required by Stripe whenever a confirmation could
         produce a redirect-based next_action (e.g. 3D Secure), even for a

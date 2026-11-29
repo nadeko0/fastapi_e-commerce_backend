@@ -239,6 +239,15 @@ def test_redaction_is_idempotent_and_skips_pending_placeholders(db_session):
     assert stripe_event_redaction.redact_event_payload(first) == first
 
 
+def test_redaction_skips_pending_1c_placeholders(db_session):
+    user = _user(db_session, "p1c@example.com", idle_days=1)
+    order = _order_with_payment(db_session, user, "pending-1c-abc")
+    row = _event(db_session, "evt_1c", {"id": "pi_1c", "metadata": {"order_id": str(order.id)}})
+
+    assert stripe_event_redaction.redact_users_events(db_session, [user.id]) == 1
+    assert '"pi_1c"' in db_session.get(WebhookEvent, row.id).payload
+
+
 def test_redaction_without_payments_or_users_does_nothing(db_session):
     user = _user(db_session, "n@example.com", idle_days=1)
     _event(db_session, "evt_n", {"id": "pi_n"})

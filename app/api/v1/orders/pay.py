@@ -47,6 +47,7 @@ from app.schemas.order import (
 )
 from app.services.payment.attempts import (
     _PENDING_INTENT_ID_PREFIX,
+    _PENDING_ONE_CALL_ID_PREFIX,
     _decimal_to_cents,
     _is_checkout_attempt,
     _provider_idempotency_key,
@@ -115,19 +116,26 @@ async def process_payment(
         description=PAYMENT_KEY_HEADER_DESCRIPTION,
     )],
 ):
-    """Charge an order's total via the payment provider, creating a PaymentIntent.
+    """Charge an order's total via the payment provider, creating and confirming a PaymentIntent.
 
     Requires an `Idempotency-Key` header. Repeating a request with a key
     already used for this order returns the first attempt's outcome; a key
     already used with a different request body is answered 422.
 
-    Body (changed in 6.0.0): `{"amount": "<order total>", "currency":
+    Body (updated in 7.1.0): `{"amount": "<order total>", "currency":
+    "<optional, the order's>", "confirmation_token": "<ctoken_... from
+    Stripe.js>"}` or legacy `{"amount": "<order total>", "currency":
     "<optional, the order's>", "payment_method_token": "<pm_... from
-    Stripe.js>"}`. `payment_method_token` is required; `order_id` (the order
-    is the one in the path) and `payment_method` (always Stripe) are no
-    longer accepted, and a body that still sends them is a 422
-    (`extra_forbidden`). The response still carries `order_id` and
-    `payment_method` ("stripe").
+    Stripe.js>"}`. Send exactly one of `confirmation_token` or
+    `payment_method_token` (422 otherwise); `order_id` (the order is the one
+    in the path) and `payment_method` (always Stripe) are no longer accepted,
+    and a body that still sends them is a 422 (`extra_forbidden`). The
+    response still carries `order_id` and `payment_method` ("stripe").
+
+    Creates and confirms the PaymentIntent in a single provider request
+    (`confirm=True`) using the attempt's provider idempotency key (retries of
+    unresolved pre-7.1.0 attempts that already hold an unconfirmed
+    PaymentIntent id still complete via `:confirm`).
 
     Payment window: a new attempt (a new key, on this route or on
     /checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES
@@ -179,10 +187,15 @@ async def process_payment(
     # guard exists for, and must not be rejected as a duplicate payment.
     existing_payment = await _payment_by_key(db, order.id, idempotency_key)
     # What defines the request is the whole validated body (amount, currency,
-    # token), so a retry that changes any of it is not a replay. The
+    # token), so a retry that changes any of it is not a replay. Exclude
+    # confirmation_token when unset so pre-7.1.0 attempts (whose stored
+    # fingerprint predates that optional field) still replay and retry. The
     # order is fixed by the path and the key is scoped to it.
+    body_for_fingerprint = payment.model_dump(mode="json", exclude={"confirmation_token"})
+    if payment.confirmation_token is not None:
+        body_for_fingerprint["confirmation_token"] = payment.confirmation_token
     fingerprint = request_fingerprint(
-        operation="pay", body=payment.model_dump(mode="json")
+        operation="pay", body=body_for_fingerprint
     )
     _ensure_same_request_in_flow(existing_payment, fingerprint, checkout=False)
     #
@@ -235,7 +248,7 @@ async def process_payment(
         payment_row = Payment(
             order_id=order.id,
             provider="stripe",
-            payment_intent_id=f"{_PENDING_INTENT_ID_PREFIX}{uuid.uuid4().hex[:24]}",
+            payment_intent_id=f"{_PENDING_ONE_CALL_ID_PREFIX}{uuid.uuid4().hex[:24]}",
             idempotency_key=idempotency_key,
             idempotency_fingerprint=fingerprint,
             amount=amount_cents,
@@ -288,19 +301,36 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
     _guard_currency_matches_order(payment.currency, order)
 
 
-async def _charge(
-    db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
+async def _dispatch_provider_charge(
+    db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key, return_url
 ):
-    """Create and confirm the payment intent with the provider."""
-    # Every provider call in this module goes through run_in_threadpool.
-    # The provider is synchronous (the Stripe SDK makes blocking HTTP calls:
-    # measured 0.4 s for a create and 0.7 s for a confirm against Stripe's
-    # test mode), and these handlers run on the event loop, so a direct call
-    # stopped the whole worker for the duration of every payment - no other
-    # request was served for about a second. Each call is made with no
-    # database transaction open (the commit just above it), so no pooled
-    # connection is held while waiting on Stripe.
-    try:
+    """Run the provider call(s) appropriate to this attempt's placeholder or state."""
+    if payment_row.payment_intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX):
+        # Current 7.1.0+ single-call flow
+        # (https://docs.stripe.com/payments/finalize-payments-on-the-server,
+        # https://docs.stripe.com/api/payment_intents/create,
+        # https://docs.stripe.com/api/confirmation_tokens): create and
+        # confirm in one request using the attempt's provider idempotency key.
+        intent = await run_in_threadpool(
+            provider.create_payment_intent,
+            amount=amount_cents,
+            currency=order.currency,
+            idempotency_key=provider_idempotency_key,
+            payment_method=payment.payment_method_token,
+            confirmation_token=payment.confirmation_token,
+            confirm=True,
+            return_url=return_url,
+            metadata={"order_id": str(order.id)},
+        )
+        payment_row.payment_intent_id = intent.id
+        payment_row.client_secret = intent.client_secret
+        return intent
+
+    if payment_row.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX):
+        # Legacy pre-7.1.0 two-call attempt whose create response was lost:
+        # its provider idempotency key was first sent with confirm=False and no
+        # return_url, so retrying with confirm=True would fail with
+        # IdempotencyError. Replay the two-call sequence as before.
         intent = await run_in_threadpool(
             provider.create_payment_intent,
             amount=amount_cents,
@@ -312,25 +342,52 @@ async def _charge(
         payment_row.payment_intent_id = intent.id
         payment_row.client_secret = intent.client_secret
         await db.commit()
-
-        # A different key from the create call above, derived from it.
-        # Stripe scopes an idempotency key to one request: reusing the
-        # create call's key on the confirm endpoint is rejected with
-        # "Keys for idempotent requests can only be used with the same
-        # parameters they were first used with". With one shared key, as
-        # this used to be, every /pay against real Stripe failed with 409 -
-        # found by an end-to-end run against Stripe's test mode
-        # (docs/reports/load-testing-3x.md); the in-process mock accepted it,
-        # so the test suite never saw it. The mock now rejects it too.
-        #
-        # return_url is where 3D Secure sends the customer back after
-        # authenticating: the frontend's checkout page for this order, built
-        # on FRONTEND_URL like the Checkout Session pages. Stripe adds the
-        # PaymentIntent's id and client secret to it as query parameters.
-        intent = await run_in_threadpool(
+        return await run_in_threadpool(
             provider.confirm_payment_intent,
-            intent.id, idempotency_key=f"{provider_idempotency_key}:confirm",
-            return_url=f"{settings.FRONTEND_URL}/checkout/return?order_id={order.id}",
+            intent.id,
+            idempotency_key=f"{provider_idempotency_key}:confirm",
+            return_url=return_url,
+        )
+
+    # Attempt already holds a real `pi_...` id (either a pre-7.1.0 attempt
+    # between create and confirm, or a 7.1.0+ one-call attempt that returned
+    # `processing` and went stale). Retrieve first so we only confirm with
+    # `:confirm` when the PaymentIntent is genuinely unconfirmed.
+    intent = await run_in_threadpool(
+        provider.retrieve_payment_intent,
+        payment_row.payment_intent_id,
+    )
+    if intent.status == PaymentIntentStatus.REQUIRES_CONFIRMATION:
+        return await run_in_threadpool(
+            provider.confirm_payment_intent,
+            payment_row.payment_intent_id,
+            idempotency_key=f"{provider_idempotency_key}:confirm",
+            return_url=return_url,
+        )
+    return intent
+
+
+async def _charge(
+    db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
+):
+    """Create and confirm the payment intent with the provider (or settle a retry)."""
+    # Every provider call in this module goes through run_in_threadpool.
+    # The provider is synchronous (the Stripe SDK makes blocking HTTP calls),
+    # and these handlers run on the event loop, so a direct call stopped the
+    # whole worker for the duration of every payment. Each call is made with
+    # no database transaction open (the commit just above it), so no pooled
+    # connection is held while waiting on Stripe.
+    #
+    # return_url is where 3D Secure sends the customer back after
+    # authenticating: the frontend's checkout page for this order, built
+    # on FRONTEND_URL like the Checkout Session pages. Stripe adds the
+    # PaymentIntent's id and client secret to it as query parameters
+    # (https://docs.stripe.com/payments/3d-secure/authentication-flow).
+    return_url = f"{settings.FRONTEND_URL}/checkout/return?order_id={order.id}"
+    try:
+        intent = await _dispatch_provider_charge(
+            db, provider, order, payment_row, payment, amount_cents,
+            provider_idempotency_key, return_url,
         )
     except PaymentProviderTimeoutError as e:
         # Provider unreachable/timed out: we do not know whether Stripe
@@ -383,11 +440,18 @@ async def _charge(
             detail="The payment details were not accepted: check the payment method and try again",
         ) from e
     except CardError as e:
-        # The provider *did* respond - with a decline. This is a terminal
-        # outcome for this attempt (not a transport failure), so the order
-        # is marked failed (not left pending) and the customer can retry
-        # with a new attempt/new Idempotency-Key. Through the shared helper:
-        # the order may have been paid by another attempt (a Checkout
+        # The provider *did* respond - with a decline. On create(confirm=True)
+        # Stripe still created a PaymentIntent (in requires_payment_method) and
+        # returns its id on error.payment_intent; persist it so reconciliation
+        # and payment_intent.payment_failed webhooks see the attempt's real id.
+        if e.payment_intent_id:
+            payment_row.payment_intent_id = e.payment_intent_id
+        if e.client_secret:
+            payment_row.client_secret = e.client_secret
+        # This is a terminal outcome for this attempt (not a transport failure),
+        # so the order is marked failed (not left pending) and the customer can
+        # retry with a new attempt/new Idempotency-Key. Through the shared
+        # helper: the order may have been paid by another attempt (a Checkout
         # Session completing) since the guard above read it.
         await db.run_sync(_apply_payment_failure, order, payment_row)
         raise Problem(
@@ -435,6 +499,7 @@ async def _answer(
         # webhook, as for 3D Secure above. This branch and the one below
         # used to be missing - everything other than requires_action was
         # applied as a success, and the order marked paid and confirmed.
+        await db.commit()
         return _payment_row_to_response(payment_row, order)
 
     if intent.status != PaymentIntentStatus.SUCCEEDED:

@@ -250,15 +250,16 @@ def test_pay_whose_provider_key_is_refused_as_reused_answers_409(shop, outbox, m
     assert outbox.take() == []
 
 
-def _confirm_reports(monkeypatch, status):
-    real_confirm = StripePaymentProvider.confirm_payment_intent
+def _create_reports(monkeypatch, status):
+    real_create = StripePaymentProvider.create_payment_intent
 
-    def _confirm(self, payment_intent_id, **kwargs):
-        intent = real_confirm(self, payment_intent_id, **kwargs)
+    def _create(self, **kwargs):
+        assert kwargs.get("confirm") is True
+        intent = real_create(self, **kwargs)
         intent.status = status
         return intent
 
-    monkeypatch.setattr(StripePaymentProvider, "confirm_payment_intent", _confirm)
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _create)
 
 
 def test_pay_whose_intent_is_still_processing_is_not_marked_paid(shop, outbox, monkeypatch):
@@ -271,7 +272,7 @@ def test_pay_whose_intent_is_still_processing_is_not_marked_paid(shop, outbox, m
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
     outbox.take()
-    _confirm_reports(monkeypatch, PaymentIntentStatus.PROCESSING)
+    _create_reports(monkeypatch, PaymentIntentStatus.PROCESSING)
 
     response = shop.pay(buyer, order["id"])
 
@@ -298,7 +299,7 @@ def test_pay_whose_intent_ends_unpaid_without_an_error_fails_the_attempt(
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
     outbox.take()
-    _confirm_reports(monkeypatch, status)
+    _create_reports(monkeypatch, status)
 
     response = shop.pay(buyer, order["id"])
 
@@ -839,29 +840,67 @@ def _lose_the_response(monkeypatch, name):
 def test_pay_retried_with_its_key_after_a_lost_confirm_response_reaches_the_same_intent(
     shop, monkeypatch
 ):
-    # Stripe confirmed (and charged) but the answer was lost: the attempt's
-    # outcome is unknown, not failed. Same key -> the same Stripe requests
-    # again (Stripe replays the original result); no second PaymentIntent.
+    # Legacy pre-7.1.0 two-call attempt: create succeeded (and saved `pi_...`)
+    # and confirm succeeded at Stripe, but confirm's answer was lost so the
+    # attempt is `unknown`. Retrying with the same key retrieves the existing
+    # PaymentIntent, sees it already succeeded, and completes without a second
+    # create or confirm call.
+    from app.core.config import settings
+    from app.core.idempotency import request_fingerprint
+    from app.services.payment.attempts import _provider_idempotency_key
+
     product = shop.product(price="19.99")
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
+    order_row = shop.order(order["id"])
     key = new_key()
-    with monkeypatch.context() as patched:
-        _lose_the_response(patched, "confirm_payment_intent")
-        assert shop.pay(buyer, order["id"], key=key).status_code == 503
+    provider_key = _provider_idempotency_key("pay", order_row, key)
+    provider = StripePaymentProvider()
+    intent = provider.create_payment_intent(
+        amount=1999,
+        currency="USD",
+        idempotency_key=provider_key,
+        payment_method="pm_card_visa",
+        metadata={"order_id": str(order["id"])},
+    )
+    provider.confirm_payment_intent(
+        intent.id,
+        idempotency_key=f"{provider_key}:confirm",
+        return_url=f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}",
+    )
+    shop.db.add(Payment(
+        order_id=order["id"],
+        provider="stripe",
+        payment_intent_id=intent.id,
+        idempotency_key=key,
+        idempotency_fingerprint=request_fingerprint(
+            operation="pay",
+            body={
+                "amount": str(order_row.total_amount),
+                "currency": None,
+                "payment_method_token": "pm_card_visa",
+            },
+        ),
+        amount=1999,
+        currency="USD",
+        status="unknown",
+        client_secret=intent.client_secret,
+    ))
+    shop.db.commit()
     assert [p.status for p in shop.payments(order["id"])] == ["unknown"]
     created = _provider_calls(monkeypatch, "create_payment_intent")
     confirmed = _provider_calls(monkeypatch, "confirm_payment_intent")
-    first_intent_id = shop.payments(order["id"])[0].payment_intent_id
+    retrieved = _provider_calls(monkeypatch, "retrieve_payment_intent")
+    first_intent_id = intent.id
 
     response = shop.pay(buyer, order["id"], key=key)
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "paid"
     assert response.json()["transaction_id"] == first_intent_id
-    assert len(created) == 1 and len(confirmed) == 1
-    assert created[0]["idempotency_key"].endswith(key)
-    assert confirmed[0]["idempotency_key"] == created[0]["idempotency_key"] + ":confirm"
+    assert created == []
+    assert confirmed == []
+    assert len(retrieved) == 1
     assert len(StripePaymentProvider._intents_by_id) == 1
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
@@ -893,7 +932,7 @@ def test_pay_with_a_new_key_while_an_attempt_is_unknown_answers_409_and_charges_
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
     with monkeypatch.context() as patched:
-        _lose_the_response(patched, "confirm_payment_intent")
+        _lose_the_response(patched, "create_payment_intent")
         assert shop.pay(buyer, order["id"]).status_code == 503
 
     response = shop.pay(buyer, order["id"])
@@ -901,6 +940,8 @@ def test_pay_with_a_new_key_while_an_attempt_is_unknown_answers_409_and_charges_
     assert response.status_code == 409
     assert "same Idempotency-Key" in response.json()["detail"]
     assert len(StripePaymentProvider._intents_by_id) == 1
+    assert [c["confirm"] for c in StripePaymentProvider._create_calls] == [True]
+    assert StripePaymentProvider._confirm_calls == []
     assert [p.status for p in shop.payments(order["id"])] == ["unknown"]
 
 
@@ -1041,7 +1082,9 @@ def test_pay_unknown_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_
             resp_22h = shop.pay(buyer, order_22h["id"], key=key_22h)
             assert resp_22h.status_code == 200, resp_22h.text
             assert resp_22h.json()["status"] == "paid"
-            assert len(created_22h) == 1 and len(confirmed_22h) == 1
+            assert len(created_22h) == 1
+            assert created_22h[0]["confirm"] is True
+            assert confirmed_22h == []
 
             # At 24 hours (past the 23 h cutoff), retry must NOT call the provider.
             clock.move_to(start + timedelta(hours=24))
@@ -1061,3 +1104,177 @@ def test_pay_unknown_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_
             assert [p.status for p in shop.payments(order_24h["id"])] == ["unknown"]
     finally:
         event.remove(Session, "before_flush", stamp)
+
+
+def test_one_call_processing_attempt_retried_after_stale_window_retrieves_without_confirm(
+    shop, outbox, monkeypatch
+):
+    from app.core.config import settings
+
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    outbox.take()
+    key = new_key()
+    with monkeypatch.context() as patched:
+        _create_reports(patched, PaymentIntentStatus.PROCESSING)
+        first = shop.pay(buyer, order["id"], key=key)
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "pending"
+    [attempt] = shop.payments(order["id"])
+    assert attempt.payment_intent_id.startswith("pi_")
+    assert attempt.status == "processing"
+
+    # While processing within the stale window, a new attempt with another key is 409.
+    blocked = shop.pay(buyer, order["id"], key=new_key())
+    assert blocked.status_code == 409
+
+    # Move past PAYMENT_ATTEMPT_STALE_AFTER_MINUTES so retrying `key` triggers
+    # is_stale_processing and checks the PaymentIntent state at the provider.
+    attempt.created_at = utc_now() - timedelta(
+        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1
+    )
+    shop.db.commit()
+
+    # Provider still reports PROCESSING: retrieve runs, NO confirm/create call.
+    StripePaymentProvider._intents_by_id[attempt.payment_intent_id].status = (
+        PaymentIntentStatus.PROCESSING
+    )
+    StripePaymentProvider._create_calls.clear()
+    StripePaymentProvider._confirm_calls.clear()
+    still_processing = shop.pay(buyer, order["id"], key=key)
+    assert still_processing.status_code == 200, still_processing.text
+    assert still_processing.json()["status"] == "pending"
+    assert StripePaymentProvider._create_calls == []
+    assert StripePaymentProvider._confirm_calls == []
+    assert payment_rows(shop, order["id"]) == [("processing", 1999, 0, "USD", False)]
+    assert order_state(shop, order["id"]) == ("new", "pending")
+
+    # Provider now reports SUCCEEDED: retrieve settles the order, NO confirm call.
+    StripePaymentProvider._intents_by_id[attempt.payment_intent_id].status = (
+        PaymentIntentStatus.SUCCEEDED
+    )
+    settled = shop.pay(buyer, order["id"], key=key)
+    assert settled.status_code == 200, settled.text
+    assert settled.json()["status"] == "paid"
+    assert StripePaymentProvider._create_calls == []
+    assert StripePaymentProvider._confirm_calls == []
+    assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
+    assert order_state(shop, order["id"]) == ("confirmed", "paid")
+
+
+def test_one_call_processing_attempt_retried_after_stale_window_fails_when_retrieved_unpaid(
+    shop, outbox, monkeypatch
+):
+    from app.core.config import settings
+
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    outbox.take()
+    key = new_key()
+    with monkeypatch.context() as patched:
+        _create_reports(patched, PaymentIntentStatus.PROCESSING)
+        assert shop.pay(buyer, order["id"], key=key).status_code == 200
+    [attempt] = shop.payments(order["id"])
+    attempt.created_at = utc_now() - timedelta(
+        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1
+    )
+    shop.db.commit()
+
+    StripePaymentProvider._intents_by_id[attempt.payment_intent_id].status = (
+        PaymentIntentStatus.REQUIRES_PAYMENT_METHOD
+    )
+    StripePaymentProvider._create_calls.clear()
+    StripePaymentProvider._confirm_calls.clear()
+    retried = shop.pay(buyer, order["id"], key=key)
+
+    assert retried.status_code == 422, retried.text
+    assert retried.json()["type"] == ProblemType.PAYMENT_DECLINED
+    assert StripePaymentProvider._create_calls == []
+    assert StripePaymentProvider._confirm_calls == []
+    assert payment_rows(shop, order["id"]) == [("failed", 1999, 0, "USD", False)]
+    assert order_state(shop, order["id"]) == ("new", "failed")
+
+
+def test_legacy_pending_row_completes_with_confirm_false_then_confirm(shop):
+    from app.core.config import settings
+    from app.core.idempotency import request_fingerprint
+    from app.services.payment.attempts import _provider_idempotency_key
+
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    order_row = shop.order(order["id"])
+    key = new_key()
+    provider_key = _provider_idempotency_key("pay", order_row, key)
+
+    # Pre-7.1.0 create(confirm=False, return_url=None) succeeded at Stripe under
+    # provider_key while the response was lost (DB holds plain "pending-...").
+    intent = StripePaymentProvider().create_payment_intent(
+        amount=1999,
+        currency="USD",
+        idempotency_key=provider_key,
+        payment_method="pm_card_visa",
+        metadata={"order_id": str(order["id"])},
+    )
+    shop.db.add(Payment(
+        order_id=order["id"],
+        provider="stripe",
+        payment_intent_id="pending-legacy0001",
+        idempotency_key=key,
+        idempotency_fingerprint=request_fingerprint(
+            operation="pay",
+            body={
+                "amount": str(order_row.total_amount),
+                "currency": None,
+                "payment_method_token": "pm_card_visa",
+            },
+        ),
+        amount=1999,
+        currency="USD",
+        status="unknown",
+    ))
+    shop.db.commit()
+    StripePaymentProvider._create_calls.clear()
+    StripePaymentProvider._confirm_calls.clear()
+
+    retried = shop.pay(buyer, order["id"], key=key)
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "paid"
+    assert retried.json()["transaction_id"] == intent.id
+    assert len(StripePaymentProvider._create_calls) == 1
+    assert StripePaymentProvider._create_calls[0]["confirm"] is False
+    assert StripePaymentProvider._create_calls[0]["return_url"] is None
+    assert len(StripePaymentProvider._confirm_calls) == 1
+    assert StripePaymentProvider._confirm_calls[0]["idempotency_key"] == f"{provider_key}:confirm"
+    assert StripePaymentProvider._confirm_calls[0]["return_url"] == (
+        f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
+    )
+    assert len(StripePaymentProvider._intents_by_id) == 1
+
+
+def test_new_one_call_pending_row_uses_pending_1c_prefix_and_retries_with_confirm_true(
+    shop, monkeypatch
+):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    key = new_key()
+    with monkeypatch.context() as patched:
+        _provider_raises(patched, "create_payment_intent", PaymentProviderTimeoutError())
+        assert shop.pay(buyer, order["id"], key=key).status_code == 503
+    [attempt] = shop.payments(order["id"])
+    assert attempt.payment_intent_id.startswith("pending-1c-")
+    assert attempt.status == "unknown"
+
+    StripePaymentProvider._create_calls.clear()
+    StripePaymentProvider._confirm_calls.clear()
+    retried = shop.pay(buyer, order["id"], key=key)
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "paid"
+    assert len(StripePaymentProvider._create_calls) == 1
+    assert StripePaymentProvider._create_calls[0]["confirm"] is True
+    assert StripePaymentProvider._confirm_calls == []

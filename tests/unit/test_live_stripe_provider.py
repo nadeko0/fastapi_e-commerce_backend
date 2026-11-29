@@ -132,6 +132,35 @@ def test_create_payment_intent_leaves_out_unset_optionals(provider, sdk):
     provider.create_payment_intent(amount=100, currency="usd", idempotency_key="k")
     params = create.calls[0][1]["params"]
     assert "payment_method" not in params and "metadata" not in params
+    assert "confirmation_token" not in params and "confirm" not in params and "return_url" not in params
+
+
+def test_create_payment_intent_with_confirm_and_confirmation_token(provider, sdk):
+    create = sdk(stripe.PaymentIntentService, "create", result=_intent(status="succeeded"))
+
+    intent = provider.create_payment_intent(
+        amount=1999,
+        currency="usd",
+        idempotency_key="pay-order-7:k",
+        confirmation_token="ctoken_card_visa",
+        confirm=True,
+        return_url=RETURN_URL,
+        metadata={"order_id": "7"},
+    )
+
+    assert create.calls[0] == ((), {
+        "params": {
+            "amount": 1999,
+            "currency": "usd",
+            "allowed_payment_method_types": ["card"],
+            "confirmation_token": "ctoken_card_visa",
+            "confirm": True,
+            "return_url": RETURN_URL,
+            "metadata": {"order_id": "7"},
+        },
+        "options": {"idempotency_key": "pay-order-7:k"},
+    })
+    assert intent.status == PaymentIntentStatus.SUCCEEDED
 
 
 @pytest.mark.parametrize(
@@ -584,7 +613,26 @@ def test_translate_card_error_missing_decline_code_attr():
 
     res = LiveStripePaymentProvider._translate_card_error(card_err)
     assert res.decline_code is None
+    assert res.payment_intent_id is None
+    assert res.client_secret is None
     assert str(res) == "declined"
+
+
+def test_translate_card_error_extracts_payment_intent_from_error():
+    card_err = stripe.CardError(
+        "Your card was declined.",
+        None,
+        "card_declined",
+        json_body={
+            "error": {
+                "code": "card_declined",
+                "decline_code": "generic_decline",
+                "payment_intent": {"id": "pi_declined_1", "client_secret": "pi_declined_1_sec"},
+            }
+        },
+    )
+    res = LiveStripePaymentProvider._translate_card_error(card_err)
+    assert (res.payment_intent_id, res.client_secret) == ("pi_declined_1", "pi_declined_1_sec")
 
 
 def test_construct_webhook_event_enforces_custom_tolerance(provider):

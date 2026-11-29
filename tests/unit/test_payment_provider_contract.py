@@ -633,3 +633,102 @@ def test_every_provider_method_has_a_caller_or_an_allowed_reason():
         assert method in all_attrs, (
             f"PaymentProvider method '{method}' has no caller in app/ and is not allowlisted with a reason"
         )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"payment_method": "pm_card_visa"},
+        {"confirmation_token": "ctoken_card_visa"},
+    ],
+)
+def test_create_with_confirm_true_succeeds_in_one_call(stripe, kwargs):
+    key = _key()
+    intent = stripe.provider.create_payment_intent(
+        amount=2500,
+        currency="USD",
+        idempotency_key=key,
+        confirm=True,
+        return_url=RETURN_URL,
+        **kwargs,
+    )
+    assert intent.status == PaymentIntentStatus.SUCCEEDED
+    assert intent.amount_received == 2500
+    assert stripe.provider.create_payment_intent(
+        amount=2500,
+        currency="USD",
+        idempotency_key=key,
+        confirm=True,
+        return_url=RETURN_URL,
+        **kwargs,
+    ).id == intent.id
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"payment_method": "pm_card_visa_chargeDeclined"},
+        {"confirmation_token": "ctoken_card_visa_chargeDeclined"},
+    ],
+)
+def test_create_with_confirm_true_declines_with_card_error(stripe, kwargs):
+    key = _key()
+    for _ in range(2):
+        with pytest.raises(CardError) as declined:
+            stripe.provider.create_payment_intent(
+                amount=2500,
+                currency="USD",
+                idempotency_key=key,
+                confirm=True,
+                return_url=RETURN_URL,
+                **kwargs,
+            )
+        assert (declined.value.code, declined.value.decline_code) == (
+            "card_declined",
+            "generic_decline",
+        )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"payment_method": "pm_card_authenticationRequired"},
+        {"confirmation_token": "ctoken_card_authenticationRequired"},
+    ],
+)
+def test_create_with_confirm_true_requires_action_and_authenticates(stripe, kwargs):
+    intent = stripe.provider.create_payment_intent(
+        amount=2500,
+        currency="USD",
+        idempotency_key=_key(),
+        confirm=True,
+        return_url=RETURN_URL,
+        **kwargs,
+    )
+    assert intent.status == PaymentIntentStatus.REQUIRES_ACTION
+    assert intent.next_action["redirect_to_url"]["return_url"] == RETURN_URL
+    stripe.authenticate(intent.id)
+    assert stripe.provider.retrieve_payment_intent(intent.id).status == PaymentIntentStatus.SUCCEEDED
+
+
+def test_create_with_confirm_validation_errors(stripe):
+    with pytest.raises(InvalidRequestError):
+        stripe.provider.create_payment_intent(
+            amount=2500, currency="USD", idempotency_key=_key(),
+            payment_method="pm_card_visa", confirm=False, return_url=RETURN_URL,
+        )
+    with pytest.raises(InvalidRequestError):
+        stripe.provider.create_payment_intent(
+            amount=2500, currency="USD", idempotency_key=_key(),
+            confirmation_token="ctoken_card_visa", confirm=False,
+        )
+    with pytest.raises(InvalidRequestError):
+        stripe.provider.create_payment_intent(
+            amount=2500, currency="USD", idempotency_key=_key(),
+            confirm=True, return_url=RETURN_URL,
+        )
+    with pytest.raises(InvalidRequestError):
+        stripe.provider.create_payment_intent(
+            amount=2500, currency="USD", idempotency_key=_key(),
+            confirmation_token="ctoken_card_authenticationRequired", confirm=True,
+        )

@@ -48,6 +48,12 @@ def _cents_to_decimal(cents: int) -> Decimal:
 # PaymentIntent's id when it is created, and a Checkout Session attempt
 # when its session completes.
 _PENDING_INTENT_ID_PREFIX = "pending-"
+# Placeholder of a 7.1.0+ single-call /pay attempt (created with confirm=True).
+# Still begins with _PENDING_INTENT_ID_PREFIX ("pending-") so reconciliation,
+# expiry sweep, redaction, and webhook retries treat it as a placeholder, while
+# distinguishing it from pre-7.1.0 two-call /pay rows ("pending-<hex>") whose
+# create call used confirm=False and no return_url.
+_PENDING_ONE_CALL_ID_PREFIX = f"{_PENDING_INTENT_ID_PREFIX}1c-"
 # The placeholder of a Checkout Session attempt (still starts with the
 # prefix above, so everything that looks for "pending-" sees it). It tells
 # the two flows apart while an attempt has no session id: a key whose

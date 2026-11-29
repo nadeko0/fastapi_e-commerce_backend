@@ -526,6 +526,20 @@ def test_a_checkout_attempt_without_a_payment_intent_yet_is_skipped(shop, provid
     assert (result.checked, result.skipped, result.errors) == (1, 0, 0)
 
 
+def test_a_one_call_pending_placeholder_is_skipped_by_reconciliation(shop, provider):
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, shop.product())
+    shop.db.add(Payment(
+        order_id=order["id"], provider="stripe", payment_intent_id="pending-1c-placeholder",
+        amount=int(shop.order(order["id"]).total_amount * 100), currency="USD", status="unknown",
+    ))
+    shop.db.commit()
+
+    result = run(shop.db, provider)
+
+    assert (result.checked, result.skipped, result.errors) == (0, 0, 0)
+
+
 def test_the_run_is_capped_and_takes_the_least_recently_compared_first(shop, monkeypatch):
     # The window used to be read newest first, so above the cap the older
     # payments were never compared again (audit C-03). Now each run takes

@@ -69,12 +69,9 @@ sequenceDiagram
     DB-->>API: Commit successful
     API-->>Customer: 201 Created (OrderResponse, Location: /api/v1/orders/{id})
 
-    Customer->>API: POST /api/v1/orders/{id}/pay (Idempotency-Key, amount, currency, payment_method_token)
+    Customer->>API: POST /api/v1/orders/{id}/pay (Idempotency-Key, amount, currency, confirmation_token or payment_method_token)
     API->>DB: Commit Payment row (placeholder intent id, status: processing)
-    API->>Stripe: Create PaymentIntent (amount, currency, payment method), no transaction open
-    Stripe-->>API: PaymentIntent id
-    API->>DB: Commit payment_intent_id
-    API->>Stripe: Confirm PaymentIntent (own idempotency key derived from the first)
+    API->>Stripe: Create & confirm PaymentIntent (confirm=true, one idempotency key), no transaction open
     Stripe-->>API: PaymentIntent (status: succeeded, requires_action or processing)
     API->>DB: On succeeded mark the payment paid and confirm the order
     API-->>Customer: 200 OK (PaymentResponse)

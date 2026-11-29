@@ -44,6 +44,7 @@ def test_a_session_is_expired_and_an_intent_cancelled(provider):
 
 def test_an_attempt_that_never_reached_the_provider_needs_nothing(provider):
     assert close_attempts_at_provider(provider, [(None, "pending-abc")]) is True
+    assert close_attempts_at_provider(provider, [(None, "pending-1c-abc")]) is True
 
 
 def test_an_attempt_already_closed_at_the_provider_counts_as_closed(provider):

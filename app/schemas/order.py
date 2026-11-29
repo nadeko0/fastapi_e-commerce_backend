@@ -266,7 +266,8 @@ class OrderListResponse(BaseModel):
 class PaymentCreate(RequestBody):
     """The body of POST /orders/{order_id}/pay. It names neither the order
     (the path does) nor a payment method type (every charge goes through
-    the Stripe provider)."""
+    the Stripe provider). Send exactly one of payment_method_token or
+    confirmation_token."""
     amount: Money = Field(
         description="Must equal the order's total_amount, else 400 (the order is not charged)."
     )
@@ -279,13 +280,35 @@ class PaymentCreate(RequestBody):
         None, pattern="^[A-Z]{3}$",
         description="Optional; if sent it must be the order's currency (STORE_CURRENCY), else 400.",
     )
-    # Required: Stripe cannot confirm a PaymentIntent without a payment
-    # method. While it was optional, the mock charged a default card and
-    # live Stripe refused the confirm (a failed attempt and a generic 400).
-    payment_method_token: str = Field(
+    # Exactly one of payment_method_token (legacy pm_...) or
+    # confirmation_token (ctoken_... from stripe.createConfirmationToken())
+    # is required: Stripe cannot confirm a PaymentIntent without a payment
+    # method or confirmation token.
+    payment_method_token: str | None = Field(
+        None,
         min_length=1,
-        description="Stripe PaymentMethod id collected by Stripe.js or Elements, for example pm_card_visa.",
+        description=(
+            "Legacy Stripe PaymentMethod id (pm_...) collected by Stripe.js or Elements; "
+            "send either this or confirmation_token, not both."
+        ),
     )
+    confirmation_token: str | None = Field(
+        None,
+        min_length=1,
+        description=(
+            "Stripe ConfirmationToken id (ctoken_...) collected by Stripe.js "
+            "(stripe.createConfirmationToken) for single-call create and confirm; "
+            "send either this or payment_method_token, not both."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _require_exactly_one_token(self) -> "PaymentCreate":
+        if (self.payment_method_token is None) == (self.confirmation_token is None):
+            raise ValueError(
+                "Provide exactly one of payment_method_token or confirmation_token"
+            )
+        return self
 
 class PaymentResponse(ResponseBody):
     order_id: Int32 = Field(description="The order paid: the one in the path.")
@@ -297,8 +320,8 @@ class PaymentResponse(ResponseBody):
     payment_method_token: str | None = Field(
         None,
         description=(
-            "The PaymentMethod id sent with this request; null when status is pending "
-            "or when the answer repeats an earlier attempt (same Idempotency-Key)."
+            "The PaymentMethod id sent with this request; null when confirmation_token was used, "
+            "when status is pending, or when the answer repeats an earlier attempt (same Idempotency-Key)."
         ),
     )
     id: int

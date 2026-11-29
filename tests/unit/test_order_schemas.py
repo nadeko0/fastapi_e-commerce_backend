@@ -107,13 +107,44 @@ def test_amounts_are_normalised_to_cents():
     assert PaymentCreate(payment_method_token="pm_card_visa", amount="5").amount == Decimal("5.00")
 
 
-@pytest.mark.parametrize("body", [{"amount": "5"}, {"amount": "5", "payment_method_token": ""},
-                                  {"amount": "5", "payment_method_token": None}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"amount": "5"},
+        {"amount": "5", "payment_method_token": None},
+        {"amount": "5", "confirmation_token": None},
+        {"amount": "5", "payment_method_token": None, "confirmation_token": None},
+        {
+            "amount": "5",
+            "payment_method_token": "pm_card_visa",
+            "confirmation_token": "ctoken_card_visa",
+        },
+    ],
+)
 def test_a_payment_needs_a_payment_method_token(body):
-    # Stripe cannot confirm a payment without one.
-    with pytest.raises(ValidationError) as refused:
+    # Exactly one of payment_method_token or confirmation_token must be sent.
+    with pytest.raises(ValidationError):
         PaymentCreate.model_validate(body)
-    assert refused.value.errors()[0]["loc"] == ("payment_method_token",)
+
+
+@pytest.mark.parametrize("field", ["payment_method_token", "confirmation_token"])
+def test_a_payment_token_cannot_be_empty(field):
+    with pytest.raises(ValidationError) as refused:
+        PaymentCreate.model_validate({"amount": "5", field: ""})
+    assert refused.value.errors()[0]["loc"] == (field,)
+
+
+def test_a_payment_accepts_only_confirmation_token_or_only_payment_method_token():
+    pm_only = PaymentCreate.model_validate(
+        {"amount": "5", "payment_method_token": "pm_card_visa"}
+    )
+    ct_only = PaymentCreate.model_validate(
+        {"amount": "5", "confirmation_token": "ctoken_card_visa"}
+    )
+    assert pm_only.payment_method_token == "pm_card_visa"
+    assert pm_only.confirmation_token is None
+    assert ct_only.confirmation_token == "ctoken_card_visa"
+    assert ct_only.payment_method_token is None
 
 
 @pytest.mark.parametrize("field,value", [("order_id", 1), ("payment_method", "stripe")])

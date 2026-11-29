@@ -24,9 +24,13 @@ class CardError(PaymentProviderError):
         *,
         code: str = "card_declined",
         decline_code: str | None = None,
+        payment_intent_id: str | None = None,
+        client_secret: str | None = None,
     ):
         super().__init__(message, code=code)
         self.decline_code = decline_code
+        self.payment_intent_id = payment_intent_id
+        self.client_secret = client_secret
 
 
 class SignatureVerificationError(PaymentProviderError):

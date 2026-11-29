@@ -273,3 +273,36 @@ def test_reset_forgets_refunds():
     StripePaymentProvider.reset_mock_state()
     with pytest.raises(CardError):
         StripePaymentProvider.settle_refund(refund.id)
+
+
+# -- ConfirmationToken aliases (ctoken_card_* and arbitrary ctoken_...) --------
+
+def test_confirmation_token_succeeds_and_arbitrary_ctoken_succeeds():
+    provider = StripePaymentProvider()
+    known = provider.create_payment_intent(
+        amount=5000, currency="USD", idempotency_key="ct-1",
+        confirmation_token="ctoken_card_visa", confirm=True, return_url=RETURN_URL,
+    )
+    arbitrary = provider.create_payment_intent(
+        amount=5000, currency="USD", idempotency_key="ct-2",
+        confirmation_token="ctoken_1QAbCdEfGhIjKlMn", confirm=True, return_url=RETURN_URL,
+    )
+    assert known.status == PaymentIntentStatus.SUCCEEDED
+    assert arbitrary.status == PaymentIntentStatus.SUCCEEDED
+
+
+def test_confirmation_token_declines_and_requires_action_mirror_pm_cards():
+    provider = StripePaymentProvider()
+    with pytest.raises(CardError) as declined:
+        provider.create_payment_intent(
+            amount=5000, currency="USD", idempotency_key="ct-dec",
+            confirmation_token="ctoken_card_visa_chargeDeclined", confirm=True, return_url=RETURN_URL,
+        )
+    assert (declined.value.code, declined.value.decline_code) == ("card_declined", "generic_decline")
+
+    action = provider.create_payment_intent(
+        amount=5000, currency="USD", idempotency_key="ct-3ds",
+        confirmation_token="ctoken_card_authenticationRequired", confirm=True, return_url=RETURN_URL,
+    )
+    assert action.status == PaymentIntentStatus.REQUIRES_ACTION
+    assert action.next_action["redirect_to_url"]["return_url"] == RETURN_URL

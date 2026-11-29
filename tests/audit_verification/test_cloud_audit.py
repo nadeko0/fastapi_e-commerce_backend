@@ -494,18 +494,20 @@ def test_2A06_pay_does_not_answer_paid_when_success_not_applied(client, db_sessi
     payment success was not applied.
     """
     shop, _product, buyer, order = _placed_order(client, db_session)
-    real_confirm = StripePaymentProvider.confirm_payment_intent
+    real_create = StripePaymentProvider.create_payment_intent
 
-    def confirm_then_cancel(self, *args, **kwargs):
-        intent = real_confirm(self, *args, **kwargs)
+    def create_then_cancel(self, *args, **kwargs):
+        assert kwargs.get("confirm") is True
+        intent = real_create(self, *args, **kwargs)
         with TestingSessionLocal() as other:
             other.get(Order, order["id"]).status = "cancelled"
             other.commit()
         return intent
 
-    monkeypatch.setattr(StripePaymentProvider, "confirm_payment_intent", confirm_then_cancel)
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", create_then_cancel)
     paid = shop.pay(buyer, order["id"], token=PAY_OK)
     assert paid.status_code in (400, 409) or paid.json()["status"] != "paid"
+    assert StripePaymentProvider._confirm_calls == []
 
 
 def test_2A07_orphaned_processing_attempt_can_be_retried(client, db_session, monkeypatch):

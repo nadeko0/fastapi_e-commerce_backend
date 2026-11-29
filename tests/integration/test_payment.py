@@ -35,6 +35,7 @@ from hypothesis import strategies as st
 from stripe_event_support import deliver
 
 from app.core.config import settings
+from app.core.errors import ProblemType
 from app.core.security import create_access_token, get_password_hash
 from app.models.address import Address
 from app.models.category import Category
@@ -51,6 +52,9 @@ from app.services.payment.exceptions import (
     SignatureVerificationError,
 )
 from app.services.payment.stripe_provider import (
+    CTOKEN_DECLINE,
+    CTOKEN_REQUIRES_ACTION,
+    CTOKEN_SUCCESS_DEFAULT,
     MAX_AMOUNT,
     TOKEN_DECLINE,
     TOKEN_REQUIRES_ACTION,
@@ -770,18 +774,17 @@ def test_requires_action_is_a_distinct_non_terminal_state(client, db_session):
 
 def test_pay_confirms_with_a_return_url_on_the_frontend(client, db_session, monkeypatch):
     # Where 3D Secure sends the customer back after authenticating. /pay
-    # sent none, and the live provider then fell back to a placeholder,
-    # https://example.com/checkout/return: real customers would have been
-    # sent to example.com. Built on FRONTEND_URL like the Checkout Session
-    # pages, and naming the order the customer returns to.
+    # sends return_url directly on the single create(..., confirm=True) call.
+    # Built on FRONTEND_URL like the Checkout Session pages, and naming the
+    # order the customer returns to.
     calls = []
-    real_confirm = StripePaymentProvider.confirm_payment_intent
+    real_create = StripePaymentProvider.create_payment_intent
 
-    def _spy(self, payment_intent_id, **kwargs):
+    def _spy(self, **kwargs):
         calls.append(kwargs)
-        return real_confirm(self, payment_intent_id, **kwargs)
+        return real_create(self, **kwargs)
 
-    monkeypatch.setattr(StripePaymentProvider, "confirm_payment_intent", _spy)
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _spy)
     monkeypatch.setattr(settings, "FRONTEND_URL", "https://shop.test")
     setup = _create_verified_buyer_with_order(client, db_session)
     order = setup["order"]
@@ -793,6 +796,7 @@ def test_pay_confirms_with_a_return_url_on_the_frontend(client, db_session, monk
     )
 
     assert response.status_code == 200, response.text
+    assert [c.get("confirm") for c in calls] == [True]
     assert [c.get("return_url") for c in calls] == [
         f"https://shop.test/checkout/return?order_id={order['id']}"
     ]
@@ -1662,25 +1666,53 @@ def test_concurrent_identical_webhook_deliveries_do_not_double_apply(client, db_
 def test_provider_failure_between_create_and_confirm_leaves_well_defined_state(
     client, db_session, monkeypatch
 ):
-    # Regression test for a "connection drop mid-confirmation" failure
-    # boundary distinct from test_provider_timeout_leaves_order_state_unchanged
-    # above (which fails on the *first* provider call, before any intent
-    # exists). Here create_payment_intent succeeds (Stripe has a real
-    # PaymentIntent, and process_payment has already persisted its id/
-    # client_secret and committed - see app/api/v1/orders.py's process_payment,
-    # the `payment_row.payment_intent_id = intent.id; ... db.commit()` lines
-    # between the create and confirm calls) and only the *second* provider
-    # call (confirm_payment_intent) drops. The order/payment record must be
-    # left well-defined: the real PaymentIntent id must be persisted (not
-    # the "pending-..." placeholder, and not silently discarded), the
-    # Payment row marked failed (a dead attempt, distinguishable from a
-    # fresh one), and the order's own status/payment_status untouched -
-    # exactly like a total transport failure, not a half-applied state.
+    # Legacy pre-7.1.0 two-call attempt: create_payment_intent succeeded and
+    # persisted a real PaymentIntent id (`pi_...`) before the confirm call
+    # dropped. Retrying with the same Idempotency-Key must still confirm that
+    # existing PaymentIntent with the old `:confirm` key rather than creating
+    # a second one, and if confirm drops again, the attempt stays `unknown`
+    # with the `pi_...` id preserved.
+    from app.core.idempotency import request_fingerprint
+    from app.services.payment.attempts import _decimal_to_cents, _provider_idempotency_key
+
     setup = _create_verified_buyer_with_order(client, db_session)
     order = setup["order"]
+    db_order = _get_order(db_session, order["id"])
+    key = "confirm-drop"
+    provider_key = _provider_idempotency_key("pay", db_order, key)
+    amount_cents = _decimal_to_cents(db_order.total_amount)
+    intent = StripePaymentProvider().create_payment_intent(
+        amount=amount_cents,
+        currency=db_order.currency,
+        idempotency_key=provider_key,
+        payment_method=TOKEN_SUCCESS_DEFAULT,
+        metadata={"order_id": str(db_order.id)},
+    )
+    legacy_fingerprint = request_fingerprint(
+        operation="pay",
+        body={
+            "amount": str(db_order.total_amount),
+            "currency": "USD",
+            "payment_method_token": TOKEN_SUCCESS_DEFAULT,
+        },
+    )
+    db_session.add(Payment(
+        order_id=db_order.id,
+        provider="stripe",
+        payment_intent_id=intent.id,
+        idempotency_key=key,
+        idempotency_fingerprint=legacy_fingerprint,
+        amount=amount_cents,
+        currency=db_order.currency,
+        status="unknown",
+        client_secret=intent.client_secret,
+    ))
+    db_session.commit()
 
     real_confirm = StripePaymentProvider.confirm_payment_intent
     call_count = {"n": 0}
+    confirm_keys = []
+    StripePaymentProvider._create_calls.clear()
 
     def _flaky_confirm(self, payment_intent_id, *, idempotency_key=None, return_url):
         call_count["n"] += 1
@@ -1694,42 +1726,92 @@ def test_provider_failure_between_create_and_confirm_leaves_well_defined_state(
     response = client.post(
         f"{ORDERS_PREFIX}/{order['id']}/pay",
         json=_payment_payload(order),
-        headers={**setup["headers"], "Idempotency-Key": "confirm-drop"},
+        headers={**setup["headers"], "Idempotency-Key": key},
     )
 
     assert response.status_code == 503
     assert response.headers["Retry-After"]
     assert call_count["n"] == 1
+    assert StripePaymentProvider._create_calls == []
 
     db_order = _get_order(db_session, order["id"])
-    # The order itself must be exactly as before the attempt.
     assert db_order.payment_status == "pending"
     assert db_order.status == "new"
 
     payments = _get_payments(db_session, order["id"])
     assert len(payments) == 1
-    # The real PaymentIntent id from the successful create() call must be
-    # persisted, not lost/overwritten - it identifies a real (if orphaned,
-    # never-confirmed) PaymentIntent on the provider's side for
-    # reconciliation, distinguishing this failure from one where create()
-    # itself never ran.
-    assert payments[0].payment_intent_id.startswith("pi_")
-    assert not payments[0].payment_intent_id.startswith("pending-")
+    assert payments[0].payment_intent_id == intent.id
     assert payments[0].status == "unknown"
 
-    # A retry with the same Idempotency-Key must still be able to succeed:
-    # the confirm is sent again, with the same Stripe key.
+    def _spy_confirm(self, payment_intent_id, *, idempotency_key=None, return_url):
+        confirm_keys.append(idempotency_key)
+        return real_confirm(
+            self, payment_intent_id, idempotency_key=idempotency_key, return_url=return_url
+        )
+
     monkeypatch.setattr(
         "app.services.payment.stripe_provider.StripePaymentProvider.confirm_payment_intent",
-        real_confirm,
+        _spy_confirm,
     )
     retry = client.post(
         f"{ORDERS_PREFIX}/{order['id']}/pay",
         json=_payment_payload(order),
-        headers={**setup["headers"], "Idempotency-Key": "confirm-drop"},
+        headers={**setup["headers"], "Idempotency-Key": key},
     )
     assert retry.status_code == 200
     assert retry.json()["status"] == "paid"
+    assert retry.json()["transaction_id"] == intent.id
+    assert confirm_keys == [f"{provider_key}:confirm"]
+    assert StripePaymentProvider._create_calls == []
+    assert len(StripePaymentProvider._intents_by_id) == 1
+
+
+def test_provider_failure_on_single_call_create_confirm_leaves_well_defined_state(
+    client, db_session, monkeypatch
+):
+    # New one-call flow: create_payment_intent(..., confirm=True) drops.
+    # The attempt stays `unknown` with its `pending-1c-...` id and order state
+    # untouched, answers 503 + Retry-After, and completes on retry with the
+    # same Idempotency-Key in one create(..., confirm=True) call.
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+    real_create = StripePaymentProvider.create_payment_intent
+    create_calls = []
+
+    def _flaky_create(self, **kwargs):
+        create_calls.append(kwargs)
+        raise PaymentProviderTimeoutError("simulated drop during create+confirm")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(StripePaymentProvider, "create_payment_intent", _flaky_create)
+        response = client.post(
+            f"{ORDERS_PREFIX}/{order['id']}/pay",
+            json=_payment_payload(order),
+            headers={**setup["headers"], "Idempotency-Key": "one-call-drop"},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"]
+    assert [c.get("confirm") for c in create_calls] == [True]
+    assert StripePaymentProvider._confirm_calls == []
+    db_order = _get_order(db_session, order["id"])
+    assert (db_order.payment_status, db_order.status) == ("pending", "new")
+    payments = _get_payments(db_session, order["id"])
+    assert len(payments) == 1
+    assert payments[0].payment_intent_id.startswith("pending-1c-")
+    assert payments[0].status == "unknown"
+
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", real_create)
+    retry = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json=_payment_payload(order),
+        headers={**setup["headers"], "Idempotency-Key": "one-call-drop"},
+    )
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "paid"
+    assert [c["confirm"] for c in StripePaymentProvider._create_calls] == [True]
+    assert StripePaymentProvider._confirm_calls == []
+    assert len(StripePaymentProvider._intents_by_id) == 1
 
 
 def test_webhook_for_unknown_payment_intent_is_acknowledged_but_not_applied(client, db_session):
@@ -1764,7 +1846,6 @@ def test_payment_provider_calls_run_off_the_event_loop(client, db_session, monke
 
     threads = {}
     real_create = StripePaymentProvider.create_payment_intent
-    real_confirm = StripePaymentProvider.confirm_payment_intent
     real_refund = StripePaymentProvider.create_refund
 
     def in_loop_thread():
@@ -1781,9 +1862,6 @@ def test_payment_provider_calls_run_off_the_event_loop(client, db_session, monke
         return wrapper
 
     monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", spy("create", real_create))
-    monkeypatch.setattr(
-        StripePaymentProvider, "confirm_payment_intent", spy("confirm", real_confirm)
-    )
     monkeypatch.setattr(StripePaymentProvider, "create_refund", spy("refund", real_refund))
     monkeypatch.setattr(orders_module, "send_order_status_update_email", lambda *a, **k: True)
 
@@ -1800,6 +1878,179 @@ def test_payment_provider_calls_run_off_the_event_loop(client, db_session, monke
     )
     assert refunded.status_code == 200, refunded.text
 
-    assert set(threads) == {"create", "confirm", "refund"}
+    assert set(threads) == {"create", "refund"}
+    assert [c["confirm"] for c in StripePaymentProvider._create_calls] == [True]
+    assert StripePaymentProvider._confirm_calls == []
     for name, (thread_name, on_loop) in threads.items():
         assert not on_loop, f"{name} ran on the event loop thread ({thread_name})"
+
+
+# -- Single-call confirm and confirmation_token --------------------------------
+
+
+def test_pay_with_payment_method_token_makes_single_create_call_with_confirm_true(
+    client, db_session
+):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+
+    response = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json=_payment_payload(order, token=TOKEN_SUCCESS_DEFAULT),
+        headers=_with_idempotency_key(setup["headers"]),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "paid"
+    assert len(StripePaymentProvider._create_calls) == 1
+    call = StripePaymentProvider._create_calls[0]
+    assert call["confirm"] is True
+    assert call["payment_method"] == TOKEN_SUCCESS_DEFAULT
+    assert call["confirmation_token"] is None
+    assert call["return_url"] == f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
+    assert StripePaymentProvider._confirm_calls == []
+
+
+def test_pay_with_confirmation_token_succeeds_in_one_create_confirm_call(client, db_session):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+
+    response = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={
+            "amount": order["total_amount"],
+            "currency": "USD",
+            "confirmation_token": CTOKEN_SUCCESS_DEFAULT,
+        },
+        headers=_with_idempotency_key(setup["headers"]),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "paid"
+    assert body["payment_method_token"] is None
+    assert body["transaction_id"].startswith("pi_")
+    assert body["requires_action"] is False
+
+    db_order = _get_order(db_session, order["id"])
+    assert (db_order.status, db_order.payment_status) == ("confirmed", "paid")
+    assert len(StripePaymentProvider._create_calls) == 1
+    call = StripePaymentProvider._create_calls[0]
+    assert call["confirm"] is True
+    assert call["confirmation_token"] == CTOKEN_SUCCESS_DEFAULT
+    assert call["payment_method"] is None
+    assert call["return_url"] == f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
+    assert StripePaymentProvider._confirm_calls == []
+
+
+def test_pay_with_confirmation_token_declined_returns_422(client, db_session):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+
+    response = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={
+            "amount": order["total_amount"],
+            "confirmation_token": CTOKEN_DECLINE,
+        },
+        headers=_with_idempotency_key(setup["headers"]),
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["type"] == ProblemType.PAYMENT_DECLINED
+    db_order = _get_order(db_session, order["id"])
+    assert (db_order.status, db_order.payment_status) == ("new", "failed")
+    assert [p.status for p in _get_payments(db_session, order["id"])] == ["failed"]
+    assert len(StripePaymentProvider._create_calls) == 1
+    assert StripePaymentProvider._create_calls[0]["confirm"] is True
+    assert StripePaymentProvider._confirm_calls == []
+
+
+def test_pay_with_confirmation_token_requires_action_returns_client_secret(client, db_session):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+
+    response = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={
+            "amount": order["total_amount"],
+            "confirmation_token": CTOKEN_REQUIRES_ACTION,
+        },
+        headers=_with_idempotency_key(setup["headers"]),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "requires_action"
+    assert body["requires_action"] is True
+    assert body["client_secret"]
+    assert body["payment_method_token"] is None
+    assert body["next_action"]["redirect_to_url"]["return_url"] == (
+        f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
+    )
+    db_order = _get_order(db_session, order["id"])
+    assert (db_order.status, db_order.payment_status) == ("new", "pending")
+    assert [p.status for p in _get_payments(db_session, order["id"])] == ["requires_action"]
+    assert len(StripePaymentProvider._create_calls) == 1
+    assert StripePaymentProvider._create_calls[0]["confirm"] is True
+    assert StripePaymentProvider._confirm_calls == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {
+            "payment_method_token": TOKEN_SUCCESS_DEFAULT,
+            "confirmation_token": CTOKEN_SUCCESS_DEFAULT,
+        },
+    ],
+)
+def test_pay_with_neither_or_both_tokens_returns_422(client, db_session, extra):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+
+    response = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={"amount": order["total_amount"], **extra},
+        headers=_with_idempotency_key(setup["headers"]),
+    )
+
+    assert response.status_code == 422, response.text
+    assert _get_payments(db_session, order["id"]) == []
+    assert _get_order(db_session, order["id"]).payment_status == "pending"
+    assert StripePaymentProvider._create_calls == []
+    assert StripePaymentProvider._confirm_calls == []
+
+
+def test_pay_with_confirmation_token_replays_same_key_and_rejects_mismatch(client, db_session):
+    setup = _create_verified_buyer_with_order(client, db_session)
+    order = setup["order"]
+    headers = {**setup["headers"], "Idempotency-Key": "ctoken-replay-key"}
+    payload = {
+        "amount": order["total_amount"],
+        "confirmation_token": CTOKEN_SUCCESS_DEFAULT,
+    }
+
+    first = client.post(f"{ORDERS_PREFIX}/{order['id']}/pay", json=payload, headers=headers)
+    replay = client.post(f"{ORDERS_PREFIX}/{order['id']}/pay", json=payload, headers=headers)
+    different_ct = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={"amount": order["total_amount"], "confirmation_token": "ctoken_card_mastercard"},
+        headers=headers,
+    )
+    different_kind = client.post(
+        f"{ORDERS_PREFIX}/{order['id']}/pay",
+        json={"amount": order["total_amount"], "payment_method_token": TOKEN_SUCCESS_DEFAULT},
+        headers=headers,
+    )
+
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["transaction_id"] == first.json()["transaction_id"]
+    assert len(StripePaymentProvider._create_calls) == 1
+    assert different_ct.status_code == 422
+    assert different_ct.json()["type"] == ProblemType.IDEMPOTENCY_KEY_REUSED
+    assert different_kind.status_code == 422
+    assert different_kind.json()["type"] == ProblemType.IDEMPOTENCY_KEY_REUSED

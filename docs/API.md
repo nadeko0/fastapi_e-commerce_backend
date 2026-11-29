@@ -227,9 +227,8 @@ sequenceDiagram
     Customer->>API: POST /orders (Idempotency-Key: k1)
     API->>DB: Deduct inventory & persist Order (status: new)
     API-->>Customer: 201 Created (Location: /orders/42)
-    Customer->>API: POST /orders/42/pay (Idempotency-Key: k2, amount, payment_method_token)
-    API->>Stripe: Create PaymentIntent (pay-order-42:k2)
-    API->>Stripe: Confirm PaymentIntent (pay-order-42:k2:confirm)
+    Customer->>API: POST /orders/42/pay (Idempotency-Key: k2, amount, confirmation_token or payment_method_token)
+    API->>Stripe: Create & confirm PaymentIntent (pay-order-42:k2, confirm=true)
     Stripe-->>API: Status: requires_action, processing or succeeded
     API-->>Customer: 200 OK: Payment details & client_secret
     Stripe->>API: POST /orders/webhooks/stripe (HMAC Signature)
@@ -246,7 +245,7 @@ The handled event types are `payment_intent.succeeded`, `payment_intent.payment_
 
 ### Paying with a PaymentIntent
 
-`POST /orders/{id}/pay` takes `amount` (the order total), an optional `currency` (the order's) and a required `payment_method_token`, the PaymentMethod id collected by Stripe.js or Elements. The order is the one in the path and every charge goes through Stripe, so the body names neither: a body without the token, or one that still sends `order_id` or `payment_method`, is a 422.
+`POST /orders/{id}/pay` takes `amount` (the order total), an optional `currency` (the order's) and **either** `confirmation_token` (`ctoken_...`, from `stripe.createConfirmationToken()`, recommended) **or** `payment_method_token` (`pm_...`, legacy PaymentMethod id from Stripe.js or Elements). New attempts create and confirm the PaymentIntent in a single Stripe request (`confirm=true`) using the attempt's provider idempotency key; unresolved attempts created before 7.1.0 that already hold an unconfirmed PaymentIntent id still complete via `:confirm` on retry. The order is the one in the path and every charge goes through Stripe, so the body names neither: sending both tokens or neither, or sending `order_id` or `payment_method`, is a 422.
 
 ### Checkout payments
 

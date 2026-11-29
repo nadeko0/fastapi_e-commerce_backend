@@ -2591,7 +2591,7 @@
       },
       "PaymentCreate": {
         "additionalProperties": false,
-        "description": "The body of POST /orders/{order_id}/pay. It names neither the order\n(the path does) nor a payment method type (every charge goes through\nthe Stripe provider).",
+        "description": "The body of POST /orders/{order_id}/pay. It names neither the order\n(the path does) nor a payment method type (every charge goes through\nthe Stripe provider). Send exactly one of payment_method_token or\nconfirmation_token.",
         "properties": {
           "amount": {
             "description": "Must equal the order's total_amount, else 400 (the order is not charged).",
@@ -2601,6 +2601,19 @@
             "pattern": "^-?0*[0-9]{1,8}(?:\\.[0-9]{1,2}0*)?$",
             "title": "Amount",
             "type": "string"
+          },
+          "confirmation_token": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stripe ConfirmationToken id (ctoken_...) collected by Stripe.js (stripe.createConfirmationToken) for single-call create and confirm; send either this or payment_method_token, not both.",
+            "title": "Confirmation Token"
           },
           "currency": {
             "anyOf": [
@@ -2616,15 +2629,21 @@
             "title": "Currency"
           },
           "payment_method_token": {
-            "description": "Stripe PaymentMethod id collected by Stripe.js or Elements, for example pm_card_visa.",
-            "minLength": 1,
-            "title": "Payment Method Token",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Legacy Stripe PaymentMethod id (pm_...) collected by Stripe.js or Elements; send either this or confirmation_token, not both.",
+            "title": "Payment Method Token"
           }
         },
         "required": [
-          "amount",
-          "payment_method_token"
+          "amount"
         ],
         "title": "PaymentCreate",
         "type": "object"
@@ -2709,7 +2728,7 @@
                 "type": "null"
               }
             ],
-            "description": "The PaymentMethod id sent with this request; null when status is pending or when the answer repeats an earlier attempt (same Idempotency-Key).",
+            "description": "The PaymentMethod id sent with this request; null when confirmation_token was used, when status is pending, or when the answer repeats an earlier attempt (same Idempotency-Key).",
             "title": "Payment Method Token"
           },
           "requires_action": {
@@ -14441,7 +14460,7 @@
     },
     "/api/v1/orders/{order_id}/pay": {
       "post": {
-        "description": "Charge an order's total via the payment provider, creating a PaymentIntent.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used for this order returns the first attempt's outcome; a key\nalready used with a different request body is answered 422.\n\nBody (changed in 6.0.0): `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"payment_method_token\": \"<pm_... from\nStripe.js>\"}`. `payment_method_token` is required; `order_id` (the order\nis the one in the path) and `payment_method` (always Stripe) are no\nlonger accepted, and a body that still sends them is a 422\n(`extra_forbidden`). The response still carries `order_id` and\n`payment_method` (\"stripe\").\n\nPayment window: a new attempt (a new key, on this route or on\n/checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES\n(30 by default) of the order's `created_at`; after that it is a 409 and\nthe unpaid order is cancelled by the expiry task. A retry with the key of\nan attempt started in time is still served; one whose outcome is still\nunknown is retried at the provider only for 23 hours, then it is a 409\n(payment-attempt-unresolved). A card declined after the\nwindow cannot be retried with a new key: the customer places a new order.\n\nOnly one attempt per order can be in progress: another one is a 409\nuntil the first settles, or PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by\ndefault) have passed. `amount` must equal the order's total, and\n`currency`, if sent, its currency. The 200 answer is not always a paid\norder: `status` is `paid`, `requires_action` (3D Secure: finish it with\n`client_secret` and `next_action`; the outcome then arrives by webhook)\nor `pending` (accepted, not settled yet). A declined attempt is a 422;\nrepeating its key answers 200 with status `failed`. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
+        "description": "Charge an order's total via the payment provider, creating and confirming a PaymentIntent.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used for this order returns the first attempt's outcome; a key\nalready used with a different request body is answered 422.\n\nBody (updated in 7.1.0): `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"confirmation_token\": \"<ctoken_... from\nStripe.js>\"}` or legacy `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"payment_method_token\": \"<pm_... from\nStripe.js>\"}`. Send exactly one of `confirmation_token` or\n`payment_method_token` (422 otherwise); `order_id` (the order is the one\nin the path) and `payment_method` (always Stripe) are no longer accepted,\nand a body that still sends them is a 422 (`extra_forbidden`). The\nresponse still carries `order_id` and `payment_method` (\"stripe\").\n\nCreates and confirms the PaymentIntent in a single provider request\n(`confirm=True`) using the attempt's provider idempotency key (retries of\nunresolved pre-7.1.0 attempts that already hold an unconfirmed\nPaymentIntent id still complete via `:confirm`).\n\nPayment window: a new attempt (a new key, on this route or on\n/checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES\n(30 by default) of the order's `created_at`; after that it is a 409 and\nthe unpaid order is cancelled by the expiry task. A retry with the key of\nan attempt started in time is still served; one whose outcome is still\nunknown is retried at the provider only for 23 hours, then it is a 409\n(payment-attempt-unresolved). A card declined after the\nwindow cannot be retried with a new key: the customer places a new order.\n\nOnly one attempt per order can be in progress: another one is a 409\nuntil the first settles, or PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by\ndefault) have passed. `amount` must equal the order's total, and\n`currency`, if sent, its currency. The 200 answer is not always a paid\norder: `status` is `paid`, `requires_action` (3D Secure: finish it with\n`client_secret` and `next_action`; the outcome then arrives by webhook)\nor `pending` (accepted, not settled yet). A declined attempt is a 422;\nrepeating its key answers 200 with status `failed`. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
         "operationId": "process_payment",
         "parameters": [
           {

@@ -194,10 +194,13 @@ To integrate with Stripe test mode:
    ```
 4. Restart the API and Celery worker so they read the updated secrets.
 
-Standard Stripe test payment method tokens (send these `pm_card_*` ids to the API, never raw card numbers):
-- `pm_card_visa`: Generates an immediately successful charge (`PaymentStatus.PAID`).
-- `pm_card_visa_chargeDeclined`: Simulates a declined card (`card_declined / generic_decline`).
-- `pm_card_createDispute`: Triggers a chargeback dispute webhook (`charge.dispute.created`), placing the associated order on hold for administrative review.
+Standard Stripe test payment tokens (send these `ctoken_card_*` confirmation tokens or `pm_card_*` payment method ids to the API, never raw card numbers):
+- `ctoken_card_visa` / `pm_card_visa`: Generates an immediately successful charge (`PaymentStatus.PAID`).
+- `ctoken_card_visa_chargeDeclined` / `pm_card_visa_chargeDeclined`: Simulates a declined card (`card_declined / generic_decline`).
+- `ctoken_card_authenticationRequired` / `pm_card_authenticationRequired`: Simulates a 3D Secure challenge (`PaymentStatus.REQUIRES_ACTION` with `client_secret` and `next_action`).
+- `ctoken_card_createDispute` / `pm_card_createDispute`: Triggers a chargeback dispute webhook (`charge.dispute.created`), placing the associated order on hold for administrative review.
+
+Note: `ctoken_card_*` tokens are provided by the in-process `mock` provider to mirror Stripe's `pm_card_*` test cards. Against real Stripe test mode (`PAYMENT_PROVIDER=stripe`), generate `ctoken_...` tokens via `stripe.createConfirmationToken()` in Stripe.js or Stripe's `POST /v1/test_helpers/confirmation_tokens` endpoint.
 
 ## Running Tests
 

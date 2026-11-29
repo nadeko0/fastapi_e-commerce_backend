@@ -237,6 +237,9 @@ class LiveStripePaymentProvider(PaymentProvider):
         currency: str,
         idempotency_key: str,
         payment_method: str | None = None,
+        confirmation_token: str | None = None,
+        confirm: bool = False,
+        return_url: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> PaymentIntent:
         params: dict[str, Any] = {
@@ -247,9 +250,7 @@ class LiveStripePaymentProvider(PaymentProvider):
             # decline_code, etc). allowed_payment_method_types=["card"]
             # avoids Stripe's default "automatic_payment_methods" behavior,
             # which pulls in whatever redirect-based methods are enabled on
-            # the connected Dashboard account and then requires a
-            # `return_url` at confirm time - irrelevant/unwanted for a
-            # server-only, no-redirect integration like this one.
+            # the connected Dashboard account.
             #
             # This used to be payment_method_types=["card"]. API version
             # 2026-09-30.endive (pinned by stripe-python 16) removed that as
@@ -263,6 +264,19 @@ class LiveStripePaymentProvider(PaymentProvider):
         }
         if payment_method is not None:
             params["payment_method"] = payment_method
+        if confirmation_token is not None:
+            # https://docs.stripe.com/api/confirmation_tokens
+            params["confirmation_token"] = confirmation_token
+        if confirm:
+            # Single-call create+confirm per
+            # https://docs.stripe.com/payments/finalize-payments-on-the-server
+            # and https://docs.stripe.com/api/payment_intents/create.
+            params["confirm"] = True
+        if return_url is not None:
+            # Required with confirm=True when confirmation may produce a
+            # redirect-based 3DS next_action
+            # (https://docs.stripe.com/payments/3d-secure/authentication-flow).
+            params["return_url"] = return_url
         if metadata:
             params["metadata"] = metadata
         try:
@@ -557,10 +571,18 @@ class LiveStripePaymentProvider(PaymentProvider):
     @staticmethod
     def _translate_card_error(e: "stripe.CardError") -> CardError:
         decline_code = None
+        payment_intent_id = None
+        client_secret = None
         if e.error is not None:
             decline_code = getattr(e.error, "decline_code", None)
+            pi = getattr(e.error, "payment_intent", None)
+            if pi is not None:
+                payment_intent_id = getattr(pi, "id", None)
+                client_secret = getattr(pi, "client_secret", None)
         return CardError(
             str(e.user_message or e),
             code=e.code or "card_declined",
             decline_code=decline_code,
+            payment_intent_id=payment_intent_id,
+            client_secret=client_secret,
         )

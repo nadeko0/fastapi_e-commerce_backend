@@ -276,14 +276,15 @@ def test_pay_whose_order_is_paid_while_the_provider_call_is_in_flight_is_flagged
     # success it is and flagged; the order is not applied a second time.
     setup = _create_verified_buyer_with_order(client, db_session)
     order = setup["order"]
-    real_confirm = StripePaymentProvider.confirm_payment_intent
+    real_create = StripePaymentProvider.create_payment_intent
 
-    def _confirm_after_another_attempt_paid(self, payment_intent_id, **kwargs):
+    def _create_after_another_attempt_paid(self, **kwargs):
+        assert kwargs.get("confirm") is True
         _mark_paid_from_another_session(order["id"])
-        return real_confirm(self, payment_intent_id, **kwargs)
+        return real_create(self, **kwargs)
 
     monkeypatch.setattr(
-        StripePaymentProvider, "confirm_payment_intent", _confirm_after_another_attempt_paid
+        StripePaymentProvider, "create_payment_intent", _create_after_another_attempt_paid
     )
 
     response = client.post(
@@ -295,6 +296,7 @@ def test_pay_whose_order_is_paid_while_the_provider_call_is_in_flight_is_flagged
     payments = _get_payments(db_session, order["id"])
     assert [(p.status, p.requires_manual_review) for p in payments] == [("succeeded", True)]
     assert status_emails == []
+    assert StripePaymentProvider._confirm_calls == []
 
 
 def test_decline_whose_order_is_paid_while_the_provider_call_is_in_flight_keeps_it_paid(
@@ -305,12 +307,13 @@ def test_decline_whose_order_is_paid_while_the_provider_call_is_in_flight_keeps_
     setup = _create_verified_buyer_with_order(client, db_session)
     order = setup["order"]
 
-    def _decline_after_another_attempt_paid(self, payment_intent_id, **kwargs):
+    def _decline_after_another_attempt_paid(self, **kwargs):
+        assert kwargs.get("confirm") is True
         _mark_paid_from_another_session(order["id"])
         raise CardError("Your card was declined.", code="card_declined")
 
     monkeypatch.setattr(
-        StripePaymentProvider, "confirm_payment_intent", _decline_after_another_attempt_paid
+        StripePaymentProvider, "create_payment_intent", _decline_after_another_attempt_paid
     )
 
     response = client.post(

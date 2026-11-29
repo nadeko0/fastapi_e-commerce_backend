@@ -335,17 +335,18 @@ def test_payment_completing_after_the_order_expired_is_flagged_not_applied(
     # turn the cancelled order into a paid one; it is recorded and flagged
     # for a refund, the same as a late webhook for a cancelled order.
     token, order, product, _ = _place(client, db_session)
-    real_confirm = StripePaymentProvider.confirm_payment_intent
+    real_create = StripePaymentProvider.create_payment_intent
 
-    def _confirm_after_expiry(self, payment_intent_id, **kwargs):
+    def _create_after_expiry(self, **kwargs):
+        assert kwargs.get("confirm") is True
         _age(db_session, order["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
         payment = db_session.query(Payment).filter(Payment.order_id == order["id"]).one()
         payment.created_at = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES + 1)
         db_session.commit()
         assert tasks.cancel_expired_unpaid_orders() == 1
-        return real_confirm(self, payment_intent_id, **kwargs)
+        return real_create(self, **kwargs)
 
-    monkeypatch.setattr(StripePaymentProvider, "confirm_payment_intent", _confirm_after_expiry)
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _create_after_expiry)
 
     response = _pay(client, token, order)
 
