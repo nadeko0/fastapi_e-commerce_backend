@@ -15,13 +15,26 @@ API = settings.API_V1_STR
 
 
 @pytest.fixture
-def access_lines(caplog):
-    caplog.set_level(logging.INFO, logger="app.access")
+def access_lines():
+    # A handler on the logger itself, not caplog's root handler: starting the
+    # app now calls setup_logging(), which replaces the root handlers. The
+    # app.access logger and its own handlers are left alone, as in production.
+    records = []
 
-    def lines():
-        return [record for record in caplog.records if record.name == "app.access"]
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
 
-    return lines
+    handler = Capture()
+    access = logging.getLogger("app.access")
+    saved_level = access.level
+    access.addHandler(handler)
+    access.setLevel(logging.INFO)
+    try:
+        yield lambda: [record for record in records if record.name == "app.access"]
+    finally:
+        access.removeHandler(handler)
+        access.setLevel(saved_level)
 
 
 def test_a_request_writes_one_access_record(client, access_lines):
