@@ -185,6 +185,9 @@ def test_cors_origins_must_be_urls():
         ("http://localhost:3000/", ["http://localhost:3000"]),
         ('["http://localhost:3000/", "https://b.example:8443"]',
          ["http://localhost:3000", "https://b.example:8443"]),
+        # An IPv6 host keeps exactly one pair of brackets, as in the Origin header.
+        ("http://[::1]:3000/", ["http://[::1]:3000"]),
+        ("https://[2001:db8::1]", ["https://[2001:db8::1]"]),
     ],
 )
 def test_cors_origins_are_normalized_to_the_origin_form(value, expected):
@@ -196,6 +199,17 @@ def test_cors_origins_are_normalized_to_the_origin_form(value, expected):
     ["https://a.example/app", "https://a.example?x=1", "https://a.example/#f"],
 )
 def test_cors_origin_with_a_path_query_or_fragment_is_refused(value):
+    with pytest.raises(ValidationError, match="origin"):
+        _settings(BACKEND_CORS_ORIGINS=value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["http://user@a.example", "http://:secret@a.example"],
+)
+def test_cors_origin_with_a_lone_username_or_password_is_refused(value):
+    # A browser's Origin header never carries userinfo; an origin that does is
+    # a configuration mistake, not something to normalise by dropping it.
     with pytest.raises(ValidationError, match="origin"):
         _settings(BACKEND_CORS_ORIGINS=value)
 

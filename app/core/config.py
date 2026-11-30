@@ -58,7 +58,8 @@ def _to_origin(value: str) -> str:
         raise ValueError(
             f"{value!r} is not an origin: use scheme://host[:port] with no path, query, fragment or credentials"
         )
-    host = f"[{url.host}]" if ":" in (url.host or "") else url.host
+    # Pydantic already gives an IPv6 host in brackets ("[::1]").
+    host = url.host
     port = "" if url.port in (None, _DEFAULT_PORTS[url.scheme]) else f":{url.port}"
     return f"{url.scheme}://{host}{port}"
 
