@@ -17,9 +17,12 @@ semantics, mapped onto this app's order model:
 """
 import logging
 import uuid
+from datetime import timedelta
 
 import pytest
 from payment_support import (
+    PAY_3DS,
+    PAY_DECLINED,
     Outbox,
     Shop,
     order_state,
@@ -560,3 +563,148 @@ def test_disputed_payment_refused_by_provider_returns_409(shop, paid):
         assert "disput" in refund.json()["detail"].lower()
     finally:
         StripePaymentProvider.close_dispute(payment_intent_id)
+
+
+def test_disputed_payment_blocks_refund_when_order_and_payment_ids_differ(shop):
+    product = shop.product(price="19.99", stock=4)
+    buyer = shop.buyer()
+    admin = shop.admin()
+    order = shop.order_of(buyer, product)
+    assert shop.pay(buyer, order["id"], token=PAY_DECLINED).status_code == 422
+    assert shop.pay(buyer, order["id"]).status_code == 200
+    _declined, succeeded = shop.payments(order["id"])
+    assert succeeded.id != order["id"]
+
+    shop.webhook("charge.dispute.created", _dispute(succeeded, "needs_response"))
+
+    refund = shop.refund(admin, order["id"])
+
+    assert refund.status_code == 409, refund.text
+    assert "disput" in refund.json()["detail"].lower()
+
+
+def test_dispute_landing_during_refund_flags_refund_when_order_and_payment_ids_differ(
+    shop, monkeypatch
+):
+    product = shop.product(price="19.99", stock=4)
+    buyer = shop.buyer()
+    admin = shop.admin()
+    order = shop.order_of(buyer, product)
+    assert shop.pay(buyer, order["id"], token=PAY_DECLINED).status_code == 422
+    assert shop.pay(buyer, order["id"]).status_code == 200
+    _declined, succeeded = shop.payments(order["id"])
+    assert succeeded.id != order["id"]
+
+    real_create_refund = StripePaymentProvider.create_refund
+
+    def _dispute_while_refunding(self, *args, **kwargs):
+        shop.webhook("charge.dispute.created", _dispute(succeeded, "needs_response"))
+        return real_create_refund(self, *args, **kwargs)
+
+    monkeypatch.setattr(StripePaymentProvider, "create_refund", _dispute_while_refunding)
+
+    refund = shop.refund(admin, order["id"], amount="5.00")
+
+    assert refund.status_code == 200, refund.text
+    shop.db.expire_all()
+    (refund_row,) = shop.db.query(PaymentRefund).filter_by(payment_id=succeeded.id).all()
+    assert refund_row.requires_manual_review is True
+
+
+def test_dispute_on_flagged_second_charge_does_not_block_or_flag_refund_of_paying_charge(shop):
+    product = shop.product(price="19.99", stock=4)
+    buyer = shop.buyer()
+    admin = shop.admin()
+    order = shop.order_of(buyer, product)
+    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
+    for payment in shop.payments(order["id"]):
+        payment.created_at -= timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
+    shop.db.commit()
+    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
+    first, second = shop.payments(order["id"])
+    for payment in (first, second):
+        StripePaymentProvider().confirm_payment_intent(
+            payment.payment_intent_id, return_url="https://shop.test/return"
+        )
+    assert shop.intent_event("payment_intent.succeeded", first).status_code == 200
+    assert shop.intent_event("payment_intent.succeeded", second).status_code == 200
+
+    # Dispute lands on the flagged second charge, not the charge that paid the order.
+    shop.webhook("charge.dispute.created", _dispute(second, "needs_response"))
+
+    refund = shop.refund(admin, order["id"])
+
+    assert refund.status_code == 200, refund.text
+    assert order_state(shop, order["id"]) == ("confirmed", "refunded")
+    assert payment_rows(shop, order["id"]) == [
+        ("succeeded", 1999, 1999, "USD", False),
+        ("succeeded", 1999, 0, "USD", True),
+    ]
+    shop.db.expire_all()
+    (refund_row,) = shop.db.query(PaymentRefund).filter_by(payment_id=first.id).all()
+    assert refund_row.requires_manual_review is False
+
+
+def test_a_dispute_updated_to_zero_amount_overwrites_the_previous_amount(shop, paid):
+    order_id = paid["order"]["id"]
+    shop.webhook("charge.dispute.created", _dispute(paid["payment"], "needs_response", amount=1999))
+
+    updated = shop.webhook(
+        "charge.dispute.updated", _dispute(paid["payment"], "under_review", amount=0)
+    )
+    assert updated.json() == {"status": "processed", "applied": True, "requires_manual_review": True}
+
+    closed = shop.webhook("charge.dispute.closed", _dispute(paid["payment"], "lost", amount=0))
+    assert closed.json() == {"status": "processed", "applied": True}
+
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    shop.db.expire_all()
+    assert shop.db.query(PaymentDispute).filter_by(dispute_id="du_test_1").one().amount == 0
+    assert shop.refund(paid["admin"], order_id).status_code == 200
+
+
+def test_a_dispute_moving_from_an_unranked_status_to_an_inquiry_status_is_applied(shop, paid):
+    shop.webhook("charge.dispute.created", _dispute(paid["payment"], "new_open_status"))
+
+    response = shop.webhook(
+        "charge.dispute.updated", _dispute(paid["payment"], "warning_needs_response")
+    )
+
+    assert response.json() == {"status": "processed", "applied": True, "requires_manual_review": True}
+    assert _disputes(shop) == [("du_test_1", "warning_needs_response", False)]
+
+
+def test_a_dispute_update_with_the_same_status_updates_amount_and_evidence(shop, paid):
+    order_id = paid["order"]["id"]
+    initial = _dispute(paid["payment"], "needs_response", amount=1000)
+    initial["evidence_details"] = {
+        "due_by": 1_795_000_000,
+        "has_evidence": False,
+        "past_due": False,
+        "submission_count": 0,
+        "submission_method": "not_submitted",
+    }
+    shop.webhook("charge.dispute.created", initial)
+
+    updated = _dispute(paid["payment"], "needs_response", amount=1500)
+    updated["evidence_details"] = {
+        "due_by": 1_795_100_000,
+        "has_evidence": True,
+        "past_due": False,
+        "submission_count": 1,
+        "submission_method": "manual",
+    }
+    response = shop.webhook("charge.dispute.updated", updated)
+
+    assert response.json() == {"status": "processed", "applied": True, "requires_manual_review": True}
+    payments = shop.client.get(f"/api/v1/orders/{order_id}/payments", headers=paid["admin"])
+    assert payments.status_code == 200
+    (dispute_view,) = payments.json()["items"][0]["disputes"]
+    assert dispute_view["amount"] == "15.00"
+    assert dispute_view["evidence"] == {
+        "due_by": "2026-11-19T14:53:20Z",
+        "has_evidence": True,
+        "past_due": False,
+        "submission_count": 1,
+        "submission_method": "manual",
+    }

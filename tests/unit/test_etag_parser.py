@@ -87,3 +87,24 @@ def test_a_hostile_header_far_over_the_server_limit_is_refused_quickly(header):
     started = time.perf_counter()
     _parse(header)
     assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        '\x0b"a"',
+        '"a"\x0b',
+        '\xa0"a"',
+        '"a"\xa0',
+        "\x0b*",
+        "\xa0*",
+        'X"a"',
+        '"a"X',
+        "X*",
+        "*X",
+    ],
+    ids=["vt-before", "vt-after", "nbsp-before", "nbsp-after", "vt-star", "nbsp-star",
+         "X-before", "X-after", "X-star", "star-X"],
+)
+def test_only_space_and_tab_are_trimmed_around_the_header(header):
+    assert _parse(header) == []

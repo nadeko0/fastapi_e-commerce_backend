@@ -277,3 +277,16 @@ def test_list_products_with_min_price_above_max_price_is_a_422_not_a_500(client)
     (error,) = response.json()["errors"]
     assert error["loc"] == ["query", "max_price"]
     assert "max_price must be greater than min_price" in error["msg"]
+
+
+def test_the_422_for_a_bad_price_range_carries_no_pydantic_url(client):
+    # errors.py strips `input` and `ctx`; a `url` from pydantic's own error
+    # would reach the client and point at pydantic's documentation.
+    response = client.get(
+        f"{CATALOG_PREFIX}/products", params={"min_price": "5", "max_price": "4.99"}
+    )
+
+    assert response.status_code == 422
+    (error,) = response.json()["errors"]
+    assert "url" not in error
+    assert set(error) <= {"type", "loc", "msg", "ctx"}

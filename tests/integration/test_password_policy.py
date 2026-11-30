@@ -57,8 +57,19 @@ def test_email_local_part_is_refused(client, password):
     assert BLOCKED_MESSAGE in str(response.json())
 
 
-def test_service_name_is_refused(client):
-    assert client.post(f"{USERS}/register", json=_payload("E-commerce Backend!")).status_code == 422
+@pytest.mark.parametrize("password", ["E-commerce Backend!", "ecommercebackend123", "E-commerce_Backend!"])
+def test_service_name_is_refused(client, password):
+    assert client.post(f"{USERS}/register", json=_payload(password)).status_code == 422
+
+
+def test_four_char_email_local_part_is_refused(client):
+    """Context words at _MIN_CONTEXT_WORD (4 chars) are blocked, while shorter ones are not."""
+    refused = client.post(f"{USERS}/register", json=_payload("my-john-pass", email="john@example.com"))
+    assert refused.status_code == 422
+    assert BLOCKED_MESSAGE in str(refused.json())
+
+    accepted = client.post(f"{USERS}/register", json=_payload("my-bob-pass", email="bob@example.com"))
+    assert accepted.status_code == 202
 
 
 def test_blocklist_is_whole_password_not_substring():

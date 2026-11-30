@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
-from stripe_event_support import published_ids, retries, run_event
+from stripe_event_support import deliver, published_ids, retries, run_event
 
 import app.services.stripe_events as stripe_events
 from app import tasks
@@ -44,6 +44,7 @@ from app.core.clock import utc_now
 from app.core.config import settings
 from app.main import app
 from app.models.payment import WebhookEvent
+from app.services.payment.exceptions import PaymentProviderTimeoutError
 from app.services.payment.stripe_provider import StripePaymentProvider
 
 
@@ -771,3 +772,131 @@ def test_a_sweep_with_nothing_stuck_publishes_nothing(shop):
     assert tasks.sweep_stripe_events() == 0
 
     assert len(published_ids()) == before
+
+
+def test_marking_one_event_not_enqueued_leaves_other_received_events_unmarked(shop, monkeypatch):
+    waiting_id = _new_id()
+    shop.webhook_raw("payment_intent.created", {"id": "pi_waiting"}, event_id=waiting_id)
+    real_publish = tasks.process_stripe_event.apply_async
+
+    def _broker_down(*args, **kwargs):
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(tasks.process_stripe_event, "apply_async", _broker_down)
+    failed_id = _new_id()
+    shop.webhook_raw("payment_intent.created", {"id": "pi_failed"}, event_id=failed_id)
+    monkeypatch.setattr(tasks.process_stripe_event, "apply_async", real_publish)
+
+    assert _last_error(shop, waiting_id) is None
+    assert _last_error(shop, failed_id) == stripe_events.NOT_ENQUEUED
+    assert tasks.sweep_stripe_events() == 1
+    assert failed_id in published_ids()
+    assert published_ids().count(waiting_id) == 1
+
+
+def test_mark_not_enqueued_does_not_overwrite_non_received_event(shop):
+    processed_id = _stored(shop, "processed", 1, last_error="earlier")
+
+    stripe_events.mark_not_enqueued(shop.db, processed_id)
+
+    assert _last_error(shop, processed_id) == "earlier"
+
+
+def test_the_sweeper_ignores_processed_events_still_carrying_not_enqueued_mark(shop):
+    done_marked = _stored(shop, "processed", 1, last_error=stripe_events.NOT_ENQUEUED)
+
+    assert tasks.sweep_stripe_events() == 0
+    assert done_marked not in published_ids()
+
+
+def test_the_sweeper_preserves_last_error_on_stuck_retrying_events(shop):
+    retrying_id = _stored(
+        shop,
+        "retrying",
+        settings.STRIPE_EVENT_SWEEP_AFTER_MINUTES + 5,
+        last_error="OperationalError: lost",
+    )
+
+    assert tasks.sweep_stripe_events() == 1
+    assert retrying_id in published_ids()
+    assert _last_error(shop, retrying_id) == "OperationalError: lost"
+
+
+def test_the_sweeper_does_not_clear_mark_if_worker_processes_event_during_publish(
+    shop, monkeypatch
+):
+    """If a worker finishes the event while the sweeper is publishing it, the
+    sweeper's post-publish update must not touch the processed row."""
+    event_id = _stored(shop, "received", 0, last_error=stripe_events.NOT_ENQUEUED)
+    real_publish = tasks.process_stripe_event.apply_async
+
+    def _publish_and_finish_immediately(args=None, kwargs=None, **options):
+        real_publish(args=args, kwargs=kwargs, **options)
+        if args and args[0] == event_id:
+            run_event(event_id)
+
+    monkeypatch.setattr(tasks.process_stripe_event, "apply_async", _publish_and_finish_immediately)
+
+    assert tasks.sweep_stripe_events() == 1
+    assert _event_row(shop, event_id).status == "processed"
+    assert _last_error(shop, event_id) == stripe_events.NOT_ENQUEUED
+
+
+def test_an_event_for_an_unknown_timed_out_attempt_is_retried_not_dropped(shop, monkeypatch):
+    product = shop.product(price="19.99", stock=3)
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+
+    def _timeout(self):
+        raise PaymentProviderTimeoutError("timed out")
+
+    monkeypatch.setattr(StripePaymentProvider, "_simulate_network_call", _timeout)
+    assert shop.pay(buyer, order["id"]).status_code == 503
+    assert payment_rows(shop, order["id"]) == [("unknown", 1999, 0, "USD", False)]
+
+    event_id = _new_id()
+    response = shop.webhook(
+        "payment_intent.succeeded",
+        {
+            "id": "pi_timed_out_1",
+            "object": "payment_intent",
+            "amount": 1999,
+            "amount_received": 1999,
+            "currency": "usd",
+            "metadata": {"order_id": str(order["id"])},
+        },
+        event_id=event_id,
+    )
+
+    assert response.json() == {"status": "retrying"}
+    assert _event_row(shop, event_id).status == "retrying"
+
+
+@pytest.mark.parametrize("data_value", [None, "not-a-dict", {}])
+def test_an_event_with_non_dict_data_or_missing_object_is_acknowledged_not_retried(
+    shop, data_value
+):
+    event_id = _new_id()
+    body = json.dumps(
+        {
+            "id": event_id,
+            "object": "event",
+            "type": "payment_intent.succeeded",
+            "created": int(utc_now().timestamp()),
+            "data": data_value,
+        }
+    ).encode()
+    signature = StripePaymentProvider.sign_payload(
+        body, settings.STRIPE_WEBHOOK_SECRET.get_secret_value()
+    )
+
+    raw_response = shop.client.post(
+        "/api/v1/orders/webhooks/stripe",
+        content=body,
+        headers={"Stripe-Signature": signature, "Content-Type": "application/json"},
+    )
+    response = deliver(raw_response, body)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "processed", "applied": False}
+    assert _event_row(shop, event_id).status == "processed"

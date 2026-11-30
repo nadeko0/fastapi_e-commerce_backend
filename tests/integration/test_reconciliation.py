@@ -937,3 +937,191 @@ def test_an_open_dispute_past_its_evidence_due_date_is_reported_and_resolved_whe
     third = run(shop.db, provider, now=utc_now() + timedelta(hours=2))
     assert (third.checked, third.resolved) == (1, 1)
     assert found(shop.db) == []
+
+
+# -- dispute window extensions and multi-dispute snapshots -------------------------------
+
+def _outside_window(now: datetime) -> datetime:
+    """A payment creation timestamp older than RECONCILIATION_WINDOW_DAYS."""
+    return now - timedelta(days=settings.RECONCILIATION_WINDOW_DAYS + 10)
+
+
+def _inside_window(now: datetime) -> datetime:
+    """A payment creation timestamp comfortably inside the reconciliation window."""
+    return now - timedelta(minutes=settings.RECONCILIATION_MIN_AGE_MINUTES + 10)
+
+
+def test_an_open_dispute_due_at_exactly_now_does_not_extend_the_window(shop, provider):
+    now = utc_now()
+    _, payment = paid(shop)
+    payment.created_at = _outside_window(now)
+    shop.db.add(PaymentDispute(
+        payment_id=payment.id, dispute_id="du_due_exact_out", amount=payment.amount,
+        currency=payment.currency, status="needs_response", reason="fraudulent",
+        evidence_due_by=now,
+    ))
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert result.checked == 0
+    shop.db.expire_all()
+    assert shop.db.get(Payment, payment.id).reconciled_at is None
+
+
+def test_an_open_dispute_due_at_exactly_now_is_not_past_due(shop, provider):
+    now = utc_now()
+    _, payment = paid(shop)
+    payment.created_at = _inside_window(now)
+    shop.db.add(PaymentDispute(
+        payment_id=payment.id, dispute_id="du_due_exact_in", amount=payment.amount,
+        currency=payment.currency, status="needs_response", reason="fraudulent",
+        evidence_due_by=now,
+    ))
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert (result.checked, result.opened) == (1, 0)
+    assert found(shop.db) == []
+
+
+def test_an_overdue_dispute_only_extends_the_window_for_its_own_payment(shop, provider):
+    now = utc_now()
+    _, disputed = paid(shop)
+    _, clean = paid(shop)
+    disputed.created_at = _outside_window(now)
+    clean.created_at = _outside_window(now)
+    shop.db.add(PaymentDispute(
+        payment_id=disputed.id, dispute_id="du_own_only", amount=disputed.amount,
+        currency=disputed.currency, status="needs_response", reason="fraudulent",
+        evidence_due_by=now - timedelta(hours=1),
+    ))
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert result.checked == 1
+    shop.db.expire_all()
+    assert shop.db.get(Payment, disputed.id).reconciled_at == now
+    assert shop.db.get(Payment, clean.id).reconciled_at is None
+
+
+def test_disputes_that_are_closed_or_not_yet_due_do_not_extend_the_window(shop, provider):
+    now = utc_now()
+    _, closed_past = paid(shop)
+    _, open_future = paid(shop)
+    closed_past.created_at = _outside_window(now)
+    open_future.created_at = _outside_window(now)
+    shop.db.add_all([
+        PaymentDispute(
+            payment_id=closed_past.id, dispute_id="du_closed_past", amount=closed_past.amount,
+            currency=closed_past.currency, status="won", reason="fraudulent",
+            evidence_due_by=now - timedelta(hours=2), closed_at=now - timedelta(hours=3),
+        ),
+        PaymentDispute(
+            payment_id=open_future.id, dispute_id="du_open_future", amount=open_future.amount,
+            currency=open_future.currency, status="needs_response", reason="fraudulent",
+            evidence_due_by=now + timedelta(hours=2),
+        ),
+    ])
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert result.checked == 0
+
+
+def test_an_unresolved_past_due_discrepancy_only_extends_the_window_for_its_own_payment(
+    shop, provider
+):
+    now = utc_now()
+    _, target = paid(shop)
+    _, unrelated = paid(shop)
+    target.created_at = _outside_window(now)
+    unrelated.created_at = _outside_window(now)
+    shop.db.add(PaymentDispute(
+        payment_id=target.id, dispute_id="du_resolved_target", amount=target.amount,
+        currency=target.currency, status="won", reason="fraudulent",
+        evidence_due_by=now - timedelta(hours=3), closed_at=now - timedelta(hours=1),
+    ))
+    shop.db.add(PaymentDiscrepancy(
+        payment_id=target.id, kind=KIND_DISPUTE_PAST_DUE, subject="du_resolved_target",
+        ours="needs_response", theirs=None,
+        detected_at=now - timedelta(hours=2), last_seen_at=now - timedelta(hours=2),
+    ))
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert (result.checked, result.resolved) == (1, 1)
+    shop.db.expire_all()
+    assert shop.db.get(Payment, target.id).reconciled_at == now
+    assert shop.db.get(Payment, unrelated.id).reconciled_at is None
+
+
+def test_other_or_resolved_discrepancies_do_not_extend_the_window(shop, provider):
+    now = utc_now()
+    _, other_kind = paid(shop)
+    _, already_resolved = paid(shop)
+    other_kind.created_at = _outside_window(now)
+    already_resolved.created_at = _outside_window(now)
+    shop.db.add_all([
+        PaymentDiscrepancy(
+            payment_id=other_kind.id, kind=KIND_AMOUNT, subject="",
+            ours="2600", theirs="2500",
+            detected_at=now - timedelta(hours=2), last_seen_at=now - timedelta(hours=2),
+        ),
+        PaymentDiscrepancy(
+            payment_id=already_resolved.id, kind=KIND_DISPUTE_PAST_DUE, subject="du_done",
+            ours="needs_response", theirs=None,
+            detected_at=now - timedelta(hours=3), last_seen_at=now - timedelta(hours=2),
+            resolved_at=now - timedelta(hours=1),
+        ),
+    ])
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert result.checked == 0
+
+
+def test_reconciling_a_payment_with_multiple_disputes_reports_each_past_due_dispute(
+    shop, provider
+):
+    now = utc_now()
+    _, payment = paid(shop)
+    payment.created_at = _inside_window(now)
+    due_one = now - timedelta(hours=3)
+    due_two = now - timedelta(hours=1)
+    shop.db.add_all([
+        PaymentDispute(
+            payment_id=payment.id, dispute_id="du_multi_1", amount=1000,
+            currency=payment.currency, status="needs_response", reason="fraudulent",
+            evidence_due_by=due_one,
+        ),
+        PaymentDispute(
+            payment_id=payment.id, dispute_id="du_multi_2", amount=1500,
+            currency=payment.currency, status="under_review", reason="duplicate",
+            evidence_due_by=due_two,
+        ),
+    ])
+    shop.db.commit()
+
+    result = run(shop.db, provider, now=now)
+
+    assert (result.checked, result.opened) == (1, 2)
+    assert found(shop.db) == [
+        (
+            KIND_DISPUTE_PAST_DUE,
+            "du_multi_1",
+            f"needs_response due {due_one.isoformat().replace('+00:00', 'Z')}",
+            None,
+        ),
+        (
+            KIND_DISPUTE_PAST_DUE,
+            "du_multi_2",
+            f"under_review due {due_two.isoformat().replace('+00:00', 'Z')}",
+            None,
+        ),
+    ]

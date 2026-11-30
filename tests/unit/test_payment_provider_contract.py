@@ -36,15 +36,18 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from fake_stripe_api import FakeStripeAPI
+from freezegun import freeze_time
 from hypothesis import HealthCheck, given
 from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 
+from app.services.payment.attempts import STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import (
     CardError,
@@ -732,3 +735,104 @@ def test_create_with_confirm_validation_errors(stripe):
             amount=2500, currency="USD", idempotency_key=_key(),
             confirmation_token="ctoken_card_authenticationRequired", confirm=True,
         )
+
+
+def test_reusing_a_create_confirm_key_with_another_payment_method_is_refused(stripe):
+    key = _key()
+    stripe.provider.create_payment_intent(
+        amount=2500, currency="USD", idempotency_key=key,
+        payment_method="pm_card_visa", confirm=True, return_url=RETURN_URL,
+    )
+    with pytest.raises(IdempotencyError):
+        stripe.provider.create_payment_intent(
+            amount=2500, currency="USD", idempotency_key=key,
+            payment_method="pm_card_mastercard", confirm=True, return_url=RETURN_URL,
+        )
+
+
+def test_confirm_replay_with_same_key_and_params_returns_saved_outcome(stripe):
+    intent = _intent(stripe, token="pm_card_authenticationRequired")
+    key = _key()
+    first = stripe.provider.confirm_payment_intent(
+        intent.id, idempotency_key=key, return_url=RETURN_URL,
+    )
+    assert first.status == PaymentIntentStatus.REQUIRES_ACTION
+
+    replayed = stripe.provider.confirm_payment_intent(
+        intent.id, idempotency_key=key, return_url=RETURN_URL,
+    )
+    assert replayed.status == PaymentIntentStatus.REQUIRES_ACTION
+
+
+def test_confirm_key_reused_with_other_params_after_success_or_decline_is_refused(stripe):
+    succeeded = _intent(stripe, token="pm_card_visa")
+    other = _intent(stripe, token="pm_card_visa")
+    ok_key = _key()
+    assert stripe.provider.confirm_payment_intent(
+        succeeded.id, idempotency_key=ok_key, return_url=RETURN_URL,
+    ).status == PaymentIntentStatus.SUCCEEDED
+
+    with pytest.raises(IdempotencyError):
+        stripe.provider.confirm_payment_intent(
+            succeeded.id, idempotency_key=ok_key, return_url=f"{RETURN_URL}&extra=1",
+        )
+    with pytest.raises(IdempotencyError):
+        stripe.provider.confirm_payment_intent(
+            other.id, idempotency_key=ok_key, return_url=RETURN_URL,
+        )
+
+    declined = _intent(stripe, token="pm_card_visa_chargeDeclined")
+    decline_key = _key()
+    with pytest.raises(CardError):
+        stripe.provider.confirm_payment_intent(
+            declined.id, idempotency_key=decline_key, return_url=RETURN_URL,
+        )
+    with pytest.raises(IdempotencyError):
+        stripe.provider.confirm_payment_intent(
+            declined.id, idempotency_key=decline_key, return_url=f"{RETURN_URL}&extra=1",
+        )
+
+
+def test_confirming_without_an_idempotency_key_never_collides(stripe):
+    first = _intent(stripe, token="pm_card_visa")
+    second = _intent(stripe, token="pm_card_visa_chargeDeclined")
+    third = _intent(stripe, token="pm_card_visa")
+
+    assert stripe.provider.confirm_payment_intent(
+        first.id, idempotency_key=None, return_url=RETURN_URL,
+    ).status == PaymentIntentStatus.SUCCEEDED
+    with pytest.raises(CardError):
+        stripe.provider.confirm_payment_intent(
+            second.id, idempotency_key=None, return_url=RETURN_URL,
+        )
+    assert stripe.provider.confirm_payment_intent(
+        third.id, idempotency_key=None, return_url=f"{RETURN_URL}&other=1",
+    ).status == PaymentIntentStatus.SUCCEEDED
+
+
+def test_idempotency_key_at_stripes_max_length_is_accepted(stripe):
+    max_key = "k" * STRIPE_MAX_IDEMPOTENCY_KEY_LENGTH
+    intent = _intent(stripe, key=max_key)
+    assert intent.id
+
+
+def test_checkout_session_expires_at_accepts_exact_bounds_and_rejects_outside(stripe):
+    moment = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+    with freeze_time(moment):
+        now = int(time.time())
+        min_session = stripe.provider.create_checkout_session(
+            amount=2500, currency="EUR", idempotency_key=_key(),
+            success_url=SUCCESS_URL, cancel_url=CANCEL_URL, expires_at=now + 1800,
+        )
+        max_session = stripe.provider.create_checkout_session(
+            amount=2500, currency="EUR", idempotency_key=_key(),
+            success_url=SUCCESS_URL, cancel_url=CANCEL_URL, expires_at=now + 86400,
+        )
+        assert min_session.id and max_session.id
+
+        for bad_expires_at in (now + 1799, now + 86401):
+            with pytest.raises(InvalidRequestError):
+                stripe.provider.create_checkout_session(
+                    amount=2500, currency="EUR", idempotency_key=_key(),
+                    success_url=SUCCESS_URL, cancel_url=CANCEL_URL, expires_at=bad_expires_at,
+                )

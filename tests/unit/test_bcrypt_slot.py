@@ -4,6 +4,7 @@ answered 503 with Retry-After instead of queueing without end."""
 
 import asyncio
 import logging
+import os
 
 import pytest
 
@@ -71,3 +72,31 @@ def test_a_timed_out_wait_does_not_keep_a_slot(one_slot):
 def test_a_free_slot_is_used_without_waiting(one_slot):
     hashed = asyncio.run(security.get_password_hash_async("Str0ngPass1"))
     assert asyncio.run(security.verify_password_async("Str0ngPass1", hashed)) is True
+
+
+def test_default_concurrency_is_four_times_cpu_count(monkeypatch):
+    monkeypatch.setattr(settings, "BCRYPT_MAX_CONCURRENCY", None)
+    monkeypatch.setattr(settings, "BCRYPT_WAIT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    expected_slots = 2 * 4
+
+    async def scenario():
+        semaphore = security._get_bcrypt_semaphore()
+        acquired = 0
+        try:
+            for _ in range(expected_slots - 1):
+                await asyncio.wait_for(semaphore.acquire(), timeout=0.05)
+                acquired += 1
+            hashed = await security.get_password_hash_async("Str0ngPass1")
+            assert security.verify_password("Str0ngPass1", hashed)
+
+            await asyncio.wait_for(semaphore.acquire(), timeout=0.05)
+            acquired += 1
+            with pytest.raises(Problem) as raised:
+                await security.get_password_hash_async("Str0ngPass1")
+            assert raised.value.status_code == 503
+        finally:
+            for _ in range(acquired):
+                semaphore.release()
+
+    asyncio.run(scenario())

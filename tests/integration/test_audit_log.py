@@ -87,6 +87,7 @@ def test_a_customer_on_an_admin_route_is_admin_denied(client, audit_log, valid_r
 
     assert response.status_code == 403
     [event] = _events(audit_log, "admin.denied")
+    assert event.levelno == logging.WARNING
     assert (event.user_id, event.method, event.path) == (user.id, "POST", f"{ADMIN}/categories")
 
 

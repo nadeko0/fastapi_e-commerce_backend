@@ -222,6 +222,26 @@ def test_readyz_counts_a_hung_dependency_as_down(client, monkeypatch):
     assert response.json()["checks"] == {"database": "ok", "redis": "fail"}
 
 
+def test_database_check_answers_down_when_the_database_hangs(monkeypatch):
+    # The database check is bounded too: without the timeout a hung database
+    # keeps /readyz (and /health) waiting instead of answering 503.
+    class _HungSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+        async def execute(self, *args, **kwargs):
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(database_module, "AsyncSessionLocal", _HungSession)
+
+    assert asyncio.run(
+        asyncio.wait_for(probes_module.database_is_up(0.05), timeout=1.0)
+    ) is False
+
+
 def test_probes_are_not_rate_limited(client, monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
     monkeypatch.setattr(settings, "RATE_LIMIT_DEFAULT", "1/minute")

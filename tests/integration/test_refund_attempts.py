@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
 from app.core.errors import ProblemType
+from app.core.idempotency import PROVIDER_IDEMPOTENCY_WINDOW_HOURS
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.payment_ledger import PaymentDispute, RefundAttempt
@@ -605,3 +606,69 @@ def test_admin_flagged_refund_provider_idempotency_error_on_same_key_across_orde
     second = _admin_refund_flagged(client, admin, flagged.id, key)
     assert second.status_code == 409, second.text
     assert second.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
+
+
+def test_order_refund_timeout_retried_at_exact_window_cutoff_returns_409(shop, monkeypatch):
+    stamp = _freeze_db_clocks(monkeypatch)
+    start = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+    try:
+        with freeze_time(start) as clock:
+            order, payment = _paid_order(shop, price="20.00")
+            admin = shop.admin()
+            key = new_key()
+
+            def _timeout(self, **kwargs):
+                raise PaymentProviderTimeoutError("timed out")
+
+            with monkeypatch.context() as patched:
+                patched.setattr(StripePaymentProvider, "create_refund", _timeout)
+                assert shop.refund(admin, order["id"], amount="5.00", key=key).status_code == 503
+
+            clock.move_to(start + timedelta(hours=PROVIDER_IDEMPOTENCY_WINDOW_HOURS))
+            admin = shop.admin()
+
+            def _no_provider_call(*args, **kwargs):
+                raise AssertionError("stale unresolved refund must not reach provider at cutoff")
+
+            with monkeypatch.context() as patched:
+                patched.setattr(StripePaymentProvider, "create_refund", _no_provider_call)
+                resp = shop.refund(admin, order["id"], amount="5.00", key=key)
+
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["type"] == ProblemType.PAYMENT_ATTEMPT_UNRESOLVED
+            shop.db.expire_all()
+            attempt = (
+                shop.db.query(RefundAttempt)
+                .filter(RefundAttempt.payment_id == payment.id, RefundAttempt.idempotency_key == key)
+                .one()
+            )
+            assert attempt.refund_id is None
+    finally:
+        event.remove(Session, "before_flush", stamp)
+
+
+def test_reusing_same_idempotency_key_across_different_orders_with_different_amounts_succeeds(
+    shop,
+):
+    order_one, payment_one = _paid_order(shop, price="20.00")
+    order_two, payment_two = _paid_order(shop, price="20.00")
+    admin = shop.admin()
+    key = new_key()
+
+    first = shop.refund(admin, order_one["id"], amount="5.00", key=key)
+    second = shop.refund(admin, order_two["id"], amount="10.00", key=key)
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["id"] != second.json()["id"]
+    shop.db.expire_all()
+    attempts = (
+        shop.db.query(RefundAttempt)
+        .filter(RefundAttempt.idempotency_key == key)
+        .order_by(RefundAttempt.payment_id)
+        .all()
+    )
+    assert [(a.payment_id, a.amount, a.refund_id) for a in attempts] == [
+        (payment_one.id, 500, first.json()["id"]),
+        (payment_two.id, 1000, second.json()["id"]),
+    ]

@@ -108,3 +108,27 @@ def test_a_refusal_without_a_code_is_still_checked_at_the_provider(provider, mon
 
     monkeypatch.setattr(StripePaymentProvider, "cancel_payment_intent", refused)
     assert close_attempts_at_provider(provider, [(None, intent.id)]) is False
+
+
+def test_an_attempt_unknown_to_the_provider_does_not_skip_later_attempts(provider):
+    session = _session(provider)
+
+    assert close_attempts_at_provider(
+        provider, [("cs_test_missing", "pending-cs-1"), (session.id, "pending-cs-2")]
+    ) is True
+    assert provider.retrieve_checkout_session(session.id).status == CheckoutSessionStatus.EXPIRED
+
+
+def test_an_unreadable_attempt_does_not_skip_later_attempts(provider, monkeypatch):
+    session, intent = _session(provider), _intent(provider)
+    provider.expire_checkout_session(session.id)
+
+    def unreachable(self, session_id):
+        raise PaymentProviderTimeoutError("timeout")
+
+    monkeypatch.setattr(StripePaymentProvider, "retrieve_checkout_session", unreachable)
+
+    assert close_attempts_at_provider(
+        provider, [(session.id, "pending-cs-1"), (None, intent.id)]
+    ) is False
+    assert provider.retrieve_payment_intent(intent.id).status == PaymentIntentStatus.CANCELED

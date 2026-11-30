@@ -881,6 +881,35 @@ def test_admin_update_variant_with_a_free_sku_and_another_integrity_error_is_not
     assert db_session.get(ProductVariant, variant["id"]).sku == "VARIANT-Y"
 
 
+def test_admin_update_variant_keeping_its_own_sku_and_another_failed_constraint_is_not_409(
+    client, db_session
+):
+    # The variant keeps its own SKU (no SKU conflict at all) while another
+    # constraint fails: the answer is 422, not a 409 naming a SKU that is its
+    # own.
+    admin = _make_admin(db_session)
+    admin_token = _login_as(client, admin.email, "AdminPass1")
+    category = _make_category(db_session)
+    product = _create_product(client, admin_token, category.id)
+    variant = client.post(
+        f"{ADMIN_PREFIX}/products/{product['id']}/variants",
+        json={"sku": "VARIANT-W", "stock_quantity": 1},
+        headers=_auth_headers(admin_token),
+    ).json()
+    _add_variant_constraint(db_session, "UPDATE")
+
+    etag = _variant_etag(client, admin_token, product["id"], variant["id"])
+    response = client.put(
+        f"{ADMIN_PREFIX}/products/{product['id']}/variants/{variant['id']}",
+        json={"sku": "VARIANT-W", "stock_quantity": 5000},
+        headers={**_auth_headers(admin_token), "If-Match": etag},
+    )
+
+    assert response.status_code == 422, response.text
+    db_session.expire_all()
+    assert db_session.get(ProductVariant, variant["id"]).stock_quantity == 1
+
+
 def test_admin_create_variant_other_integrity_error_is_not_reported_as_sku_conflict(
     client, db_session
 ):

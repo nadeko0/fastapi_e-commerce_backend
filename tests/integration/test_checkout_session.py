@@ -42,6 +42,7 @@ from app.core.clock import utc_now
 from app.core.config import settings
 from app.core.errors import ProblemType
 from app.core.security import create_access_token
+from app.models.payment import Payment
 from app.services.payment.exceptions import (
     CardError,
     IdempotencyError,
@@ -542,6 +543,102 @@ class TestCreateCheckoutSessionEndpoint:
                 assert [p.status for p in _get_payments(db_session, order_24h["id"])] == ["unknown"]
         finally:
             event.remove(Session, "before_flush", _stamp)
+
+    def test_sends_order_description_and_attempt_metadata_to_provider(
+        self, client, db_session, monkeypatch
+    ):
+        """Session creation sends Order #id description and {order_id, payment_id} metadata so payment_intent events match."""
+        calls = []
+        real_create = StripePaymentProvider.create_checkout_session
+
+        def _spy(self, **kwargs):
+            calls.append(kwargs)
+            return real_create(self, **kwargs)
+
+        monkeypatch.setattr(StripePaymentProvider, "create_checkout_session", _spy)
+        setup = _create_verified_buyer_with_order(client, db_session)
+        order = setup["order"]
+        # An earlier failed attempt makes the new payment's id differ from the
+        # order's id, so swapped metadata fields would be caught.
+        db_session.add(Payment(
+            order_id=order["id"], provider="stripe", payment_intent_id="pi_earlier_failed",
+            amount=ORDER_AMOUNT_CENTS, currency="USD", status="failed",
+        ))
+        db_session.commit()
+
+        response = client.post(
+            CHECKOUT_SESSION_URL(order["id"]),
+            headers=_with_idempotency_key(setup["headers"]),
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(calls) == 1
+        assert calls[0]["description"] == f"Order #{order['id']}"
+        assert order["id"] != body["payment_id"]
+        expected_metadata = {"order_id": str(order["id"]), "payment_id": str(body["payment_id"])}
+        provider_session = StripePaymentProvider._sessions_by_id[body["checkout_session_id"]]
+        assert provider_session.metadata == expected_metadata
+
+        webhook_body = json.dumps({
+            "id": f"evt_{uuid.uuid4().hex[:24]}",
+            "type": "payment_intent.succeeded",
+            "created": int(time.time()),
+            "data": {
+                "object": {
+                    "id": f"pi_{uuid.uuid4().hex[:24]}",
+                    "object": "payment_intent",
+                    "amount": ORDER_AMOUNT_CENTS,
+                    "amount_received": ORDER_AMOUNT_CENTS,
+                    "currency": ORDER_CURRENCY_REPORTED,
+                    "metadata": provider_session.metadata,
+                }
+            },
+        }).encode()
+        webhook_resp = _post_webhook(client, webhook_body, _sign(webhook_body))
+        assert webhook_resp.status_code == 200, webhook_resp.text
+        assert webhook_resp.json()["applied"] is True
+        assert _get_order(db_session, order["id"]).payment_status == "paid"
+
+    def test_replay_of_completed_checkout_session_reports_paid_status(self, client, db_session):
+        setup = _create_verified_buyer_with_order(client, db_session)
+        order = setup["order"]
+        headers = {**setup["headers"], "Idempotency-Key": f"cs-replay-{uuid.uuid4().hex[:12]}"}
+
+        first = client.post(CHECKOUT_SESSION_URL(order["id"]), headers=headers)
+        assert first.status_code == 200, first.text
+        session_id = first.json()["checkout_session_id"]
+
+        webhook_body = _checkout_webhook_body(
+            "checkout.session.completed",
+            session_id,
+            payment_intent_id=f"pi_{uuid.uuid4().hex[:24]}",
+        )
+        assert _post_webhook(client, webhook_body, _sign(webhook_body)).status_code == 200
+
+        replay = client.post(CHECKOUT_SESSION_URL(order["id"]), headers=headers)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["checkout_session_id"] == session_id
+        assert replay.json()["status"] == "paid"
+
+    def test_provider_idempotency_error_returns_idempotency_key_in_use_problem(
+        self, client, db_session, monkeypatch
+    ):
+        setup = _create_verified_buyer_with_order(client, db_session)
+        order = setup["order"]
+
+        def _raise_idempotency(self, **kwargs):
+            raise IdempotencyError("Keys for idempotent requests can only be used once")
+
+        monkeypatch.setattr(StripePaymentProvider, "create_checkout_session", _raise_idempotency)
+
+        response = client.post(
+            CHECKOUT_SESSION_URL(order["id"]),
+            headers=_with_idempotency_key(setup["headers"]),
+        )
+
+        assert response.status_code == 409
+        assert response.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
 
 
 # -- Webhook: checkout.session.* ----------------------------------------------

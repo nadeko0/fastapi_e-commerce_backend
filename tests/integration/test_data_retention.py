@@ -10,7 +10,10 @@ days are anonymised; nobody else is touched.
 import json
 import logging
 import pathlib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+
+from freezegun import freeze_time
+from sqlalchemy import event
 
 from app import tasks
 from app.core.clock import utc_now
@@ -420,3 +423,44 @@ def test_redact_users_events_counts_multiple_redactions(db_session):
     db_session.commit()
     assert _payload(db_session, e1)["redacted"] is True
     assert _payload(db_session, e2)["redacted"] is True
+
+
+def test_retention_skips_already_anonymised_accounts_even_after_another_retention_period(
+    db_session, monkeypatch
+):
+    """_anonymise_account updates last_activity_date via ORM onupdate, so a
+    second run must still skip already-anonymised rows once RETENTION days
+    pass again."""
+    t0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+    with freeze_time(t0):
+        account = _user(db_session, "repeat-ret@example.com", idle_days=RETENTION + 5)
+        assert tasks.purge_expired_retention(db_session) == 1
+        assert _is_anonymised(db_session, account)
+
+    hashed = []
+    monkeypatch.setattr("app.tasks.get_password_hash", lambda pw: hashed.append(pw) or "x")
+    with freeze_time(t0 + timedelta(days=RETENTION + 5)):
+        assert tasks.purge_expired_retention(db_session) == 0
+    assert hashed == []
+
+
+def test_retention_batch_pagination_advances_past_undue_accounts(db_session):
+    undue = _user(db_session, "undue-first@example.com", idle_days=1)
+    due = _user(db_session, "due-second@example.com", idle_days=RETENTION + 5)
+    assert undue.id < due.id
+
+    queries = []
+
+    def _guard(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+        if len(queries) > 20:
+            raise AssertionError("retention batch pagination looped on undue row")
+
+    event.listen(db_session.bind, "before_cursor_execute", _guard)
+    try:
+        assert tasks.purge_expired_retention(db_session, batch_size=1) == 1
+    finally:
+        event.remove(db_session.bind, "before_cursor_execute", _guard)
+
+    assert _is_anonymised(db_session, due)
+    assert not _is_anonymised(db_session, undue)

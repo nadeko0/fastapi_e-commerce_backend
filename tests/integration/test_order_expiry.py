@@ -37,6 +37,7 @@ from app.models.order import Order
 from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.services.orders import cancel_order_and_restock
+from app.services.payment.exceptions import PaymentProviderError
 from app.services.payment.stripe_provider import TOKEN_SUCCESS_DEFAULT, StripePaymentProvider
 
 
@@ -358,3 +359,114 @@ def test_payment_completing_after_the_order_expired_is_flagged_not_applied(
     payment = db_session.query(Payment).filter(Payment.order_id == order["id"]).one()
     assert (payment.status, payment.requires_manual_review) == ("succeeded", True)
     assert _stock(db_session, product) == 10
+
+
+def test_expiry_continues_past_an_order_paid_after_listing(
+    client, db_session, tasks_db, monkeypatch
+):
+    _, order1, product1, _ = _place(client, db_session, email="paid-race@example.com")
+    _, order2, product2, _ = _place(client, db_session, email="still-unpaid@example.com")
+    _age(db_session, order1["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+    _age(db_session, order2["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+
+    class _PaidFirstAfterListing(Session):
+        paid = False
+
+        def commit(self):
+            super().commit()
+            if not _PaidFirstAfterListing.paid:
+                _PaidFirstAfterListing.paid = True
+                other = TestingSessionLocal()
+                try:
+                    db_order = other.get(Order, order1["id"])
+                    db_order.payment_status = "paid"
+                    db_order.status = "confirmed"
+                    other.commit()
+                finally:
+                    other.close()
+
+    monkeypatch.setattr(
+        tasks,
+        "SessionLocal",
+        sessionmaker(class_=_PaidFirstAfterListing, autoflush=False, bind=engine),
+    )
+
+    assert tasks.cancel_expired_unpaid_orders() == 1
+    assert _order(db_session, order1["id"]).status == "confirmed"
+    assert _stock(db_session, product1) == 7
+    assert _order(db_session, order2["id"]).status == "cancelled"
+    assert _stock(db_session, product2) == 10
+
+
+def test_expiry_continues_past_an_order_whose_attempt_could_not_be_closed(
+    client, db_session, tasks_db, monkeypatch
+):
+    from payment_support import PAY_3DS
+
+    token1, order1, product1, _ = _place(client, db_session, email="unclosable@example.com")
+    pay_res = client.post(
+        f"{ORDERS_PREFIX}/{order1['id']}/pay",
+        json={"amount": order1["total_amount"], "payment_method_token": PAY_3DS},
+        headers=_with_idempotency_key(_auth_headers(token1)),
+    )
+    assert pay_res.status_code == 200
+    payment = db_session.query(Payment).filter(Payment.order_id == order1["id"]).one()
+    payment.created_at = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES + 5)
+    db_session.commit()
+    _age(db_session, order1["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+
+    _, order2, product2, _ = _place(client, db_session, email="later-unpaid@example.com")
+    _age(db_session, order2["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+
+    def _fail_cancel(self, intent_id):
+        raise PaymentProviderError("provider unavailable")
+
+    monkeypatch.setattr(StripePaymentProvider, "cancel_payment_intent", _fail_cancel)
+
+    assert tasks.cancel_expired_unpaid_orders() == 1
+    assert _order(db_session, order1["id"]).status == "new"
+    assert _stock(db_session, product1) == 7
+    assert _order(db_session, order2["id"]).status == "cancelled"
+    assert _stock(db_session, product2) == 10
+
+
+def test_expiry_continues_past_an_order_paid_while_closing_its_attempt(
+    client, db_session, tasks_db, monkeypatch
+):
+    from payment_support import PAY_3DS
+
+    token1, order1, product1, _ = _place(client, db_session, email="paid-during-close@example.com")
+    pay_res = client.post(
+        f"{ORDERS_PREFIX}/{order1['id']}/pay",
+        json={"amount": order1["total_amount"], "payment_method_token": PAY_3DS},
+        headers=_with_idempotency_key(_auth_headers(token1)),
+    )
+    assert pay_res.status_code == 200
+    payment = db_session.query(Payment).filter(Payment.order_id == order1["id"]).one()
+    payment.created_at = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES + 5)
+    db_session.commit()
+    _age(db_session, order1["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+
+    _, order2, product2, _ = _place(client, db_session, email="after-paid-close@example.com")
+    _age(db_session, order2["id"], settings.UNPAID_ORDER_EXPIRE_MINUTES + 1)
+
+    real_cancel = StripePaymentProvider.cancel_payment_intent
+
+    def _pay_during_close(self, intent_id):
+        other = TestingSessionLocal()
+        try:
+            db_order = other.get(Order, order1["id"])
+            db_order.payment_status = "paid"
+            db_order.status = "confirmed"
+            other.commit()
+        finally:
+            other.close()
+        return real_cancel(self, intent_id)
+
+    monkeypatch.setattr(StripePaymentProvider, "cancel_payment_intent", _pay_during_close)
+
+    assert tasks.cancel_expired_unpaid_orders() == 1
+    assert _order(db_session, order1["id"]).status == "confirmed"
+    assert _stock(db_session, product1) == 7
+    assert _order(db_session, order2["id"]).status == "cancelled"
+    assert _stock(db_session, product2) == 10

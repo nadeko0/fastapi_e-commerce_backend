@@ -19,9 +19,12 @@ from app.core import database as database_module
 from app.core.config import settings
 from app.core.rate_limit import user_id_from_token
 from app.core.security import (
+    ACCESS_TOKEN_REQUIRED_CLAIMS,
+    REFRESH_TOKEN_REQUIRED_CLAIMS,
     RefreshTokenError,
     create_access_token,
     create_refresh_token,
+    decode_token,
     generate_email_verification_token,
     generate_password_reset_token,
     get_password_hash,
@@ -145,6 +148,41 @@ def test_a_verification_token_missing_a_claim_is_refused(claim):
 def test_untouched_reset_and_verification_tokens_are_accepted():
     assert verify_password_reset_token(generate_password_reset_token("jane@example.com", "hash"))
     assert verify_email_token(generate_email_verification_token("jane@example.com")) == "jane@example.com"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"sub": "jane@example.com", "type": "reset", "pwd": 123},
+        {"sub": "jane@example.com", "type": "verify_email", "pwd": "some-fingerprint"},
+    ],
+    ids=["non-string-pwd", "wrong-type-with-pwd"],
+)
+def test_a_reset_token_with_non_string_pwd_or_wrong_type_is_refused(claims):
+    token = jwt.encode(
+        {"exp": int(time.time()) + 600, **claims},
+        settings.JWT_SECRET_KEY.get_secret_value(),
+        algorithm=settings.JWT_ALGORITHM,
+    )
+    assert verify_password_reset_token(token) is None
+
+
+@pytest.mark.parametrize("algorithm", ["HS384", "HS512"])
+def test_token_generators_use_configured_jwt_algorithm(monkeypatch, algorithm):
+    monkeypatch.setattr(settings, "JWT_ALGORITHM", algorithm)
+
+    access = create_access_token(1)
+    refresh = create_refresh_token(1)
+    verify = generate_email_verification_token("jane@example.com")
+    reset = generate_password_reset_token("jane@example.com", "hash")
+
+    for token in (access, refresh, verify, reset):
+        assert jwt.get_unverified_header(token)["alg"] == algorithm
+
+    assert decode_token(access, options={"require": ACCESS_TOKEN_REQUIRED_CLAIMS})["sub"] == "1"
+    assert decode_token(refresh, options={"require": REFRESH_TOKEN_REQUIRED_CLAIMS})["sub"] == "1"
+    assert verify_email_token(verify) == "jane@example.com"
+    assert verify_password_reset_token(reset) is not None
 
 
 def test_logout_revocation_of_a_refresh_token_missing_exp_revokes_nothing(fake_redis):

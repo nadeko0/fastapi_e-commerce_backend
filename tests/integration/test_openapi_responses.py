@@ -5,6 +5,8 @@ document describes is checked next to it where the document changed a
 declaration (the webhook header, the admin filters, GET /products).
 """
 
+from typing import Annotated
+
 import pytest
 from payment_support import Shop, reset_provider
 from route_support import probe_routes
@@ -272,3 +274,28 @@ def test_a_document_rebuilt_after_the_routes_changed_still_says_problem_json(cli
             for code, response in operation["responses"].items():
                 if int(code) >= 400 and "application/json" in response.get("content", {}):
                     pytest.fail(f"{code} still documents application/json")
+
+
+def test_a_route_with_only_a_header_parameter_documents_422():
+    # A header is a parameter too: a missing required one is a 422, so the
+    # operation lists it even when there is no path, query or cookie. The body
+    # is the API's problem schema, not FastAPI's generic HTTPValidationError
+    # (which no route sends).
+    from fastapi import APIRouter, Header
+
+    from app.core.openapi import DocumentedRoute
+    from app.main import app
+
+    router = APIRouter(route_class=DocumentedRoute)
+
+    @router.get(f"{API}/_header_only_probe")
+    def probe(x_token: Annotated[str, Header()]):
+        return {}
+
+    with probe_routes():
+        app.include_router(router)
+        operation = app.openapi()["paths"][f"{API}/_header_only_probe"]["get"]
+
+    schema = operation["responses"]["422"]["content"]["application/problem+json"]["schema"]
+    refs = {option.get("$ref") for option in schema.get("anyOf", [schema])}
+    assert "#/components/schemas/ValidationProblem" in refs

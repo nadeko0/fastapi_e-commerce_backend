@@ -73,3 +73,18 @@ def test_main_runs_uvicorn_with_this_protocol_and_without_its_server_header_and_
     assert kwargs["server_header"] is False
     # The application writes the access line (app/core/access_log.py).
     assert kwargs["access_log"] is False
+
+
+def test_a_transport_without_a_socket_is_accepted():
+    class NoSocketTransport:
+        def get_extra_info(self, name, default=None):
+            return default
+
+    config = uvicorn.Config(_app, lifespan="off")
+    loop = asyncio.new_event_loop()
+    protocol = NoDelayH11Protocol(config, uvicorn.server.ServerState(), {}, _loop=loop)
+
+    protocol.connection_made(NoSocketTransport())  # type: ignore[arg-type]
+
+    loop.close()
+    assert protocol in protocol.connections

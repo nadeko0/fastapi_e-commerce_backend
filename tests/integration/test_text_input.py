@@ -21,6 +21,7 @@ from payment_support import Shop
 from route_support import probe_routes
 
 from app.core.errors import PROBLEM_MEDIA_TYPE, ProblemType
+from app.core.text_input import MAX_JSON_DEPTH
 
 API = "/api/v1"
 NUL = "\x00"
@@ -181,6 +182,51 @@ def test_json_query_parameter_with_a_nul_escape_is_a_422(world):
 def test_repeated_query_parameter_names_the_bad_value(world):
     response = world.client.get(f"{API}/categories", params={"tag": ["fine", NUL]})
     _assert_refused(response, ("query", "tag", 1), NUL_MSG, NUL)
+
+
+def test_unusable_text_error_carries_its_type_not_the_message(world):
+    # Each error's `type` names the rule that was broken, in a value, in a
+    # member name, and for a lone surrogate; it is not the message text.
+    value = _raw(world.client, "POST", "/admin/categories",
+                 {"name": f"{MARK}{NUL}{MARK}"}, world.admin)
+    assert value.status_code == 422, value.text
+    assert value.json()["errors"][0]["type"] == "nul_character"
+
+    member = _raw(world.client, "POST", "/admin/products",
+                  _product(world, characteristics={
+                      f"{MARK}{NUL}{MARK}": {"name": "Color", "value": "red"}}),
+                  world.admin)
+    assert member.status_code == 422, member.text
+    assert member.json()["errors"][0]["type"] == "nul_character"
+
+    surrogate = _raw(world.client, "POST", "/admin/categories",
+                     {"name": f"{MARK}{SURROGATE}{MARK}"}, world.admin)
+    assert surrogate.status_code == 422, surrogate.text
+    assert surrogate.json()["errors"][0]["type"] == "invalid_unicode"
+
+
+def _nested_dict(levels: int):
+    value = "red"
+    for _ in range(levels):
+        value = {"k": value}
+    return value
+
+
+def test_json_nested_up_to_the_depth_limit_is_accepted(world):
+    # The deepest container of a value nested MAX_JSON_DEPTH times sits at
+    # depth MAX_JSON_DEPTH; one level more is a 422 of type too_deep.
+    at_limit = world.client.get(
+        f"{API}/products",
+        params={"characteristics": json.dumps(_nested_dict(MAX_JSON_DEPTH + 1))},
+    )
+    assert at_limit.status_code == 200, at_limit.text
+
+    too_deep = world.client.get(
+        f"{API}/products",
+        params={"characteristics": json.dumps(_nested_dict(MAX_JSON_DEPTH + 2))},
+    )
+    assert too_deep.status_code == 422, too_deep.text
+    assert too_deep.json()["errors"][0]["type"] == "too_deep"
 
 
 def test_string_path_parameter_with_nul_is_a_422(client):

@@ -17,11 +17,13 @@ from itertools import product as pairs
 import pytest
 from freezegun import freeze_time
 
+from app.core.config import settings
 from app.models.address import Address
 from app.models.category import Category
 from app.models.enums import PaymentStatus as StoredPaymentStatus
 from app.models.order import Order
 from app.models.order_items import OrderItem
+from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.models.user import User
 from app.schemas.order import OrderStatus, PaymentStatus
@@ -29,8 +31,10 @@ from app.services.orders import (
     ORDER_STATUS_TRANSITIONS,
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
+    has_live_payment_attempt,
     is_unpaid_and_new,
     is_valid_status_transition,
+    open_payment_attempts,
 )
 
 N, C, P, S, D, X = (OrderStatus.NEW, OrderStatus.CONFIRMED, OrderStatus.PROCESSING,
@@ -234,3 +238,59 @@ def test_an_order_without_lines_is_cancelled_with_nothing_to_return(db_session):
     assert _stock(db_session, product, variant, other) == (
         PRODUCT_STOCK, VARIANT_STOCK, OTHER_STOCK
     )
+
+
+def test_open_payment_attempts_filters_by_order_status_and_excluded_payment(db_session):
+    order_a, _, _, _ = _order(db_session, N)
+    order_b, _, _, _ = _order(db_session, N)
+    p_proc = Payment(
+        order_id=order_a.id, provider="stripe", payment_intent_id="pi_proc",
+        checkout_session_id="cs_proc", amount=1250, currency="USD", status="processing",
+    )
+    p_act = Payment(
+        order_id=order_a.id, provider="stripe", payment_intent_id="pi_act",
+        amount=1250, currency="USD", status="requires_action",
+    )
+    p_unk = Payment(
+        order_id=order_a.id, provider="stripe", payment_intent_id="pi_unk",
+        amount=1250, currency="USD", status="unknown",
+    )
+    p_ok = Payment(
+        order_id=order_a.id, provider="stripe", payment_intent_id="pi_ok",
+        amount=1250, currency="USD", status="succeeded",
+    )
+    p_fail = Payment(
+        order_id=order_a.id, provider="stripe", payment_intent_id="pi_fail",
+        amount=1250, currency="USD", status="failed",
+    )
+    p_other = Payment(
+        order_id=order_b.id, provider="stripe", payment_intent_id="pi_other",
+        checkout_session_id="cs_other", amount=1250, currency="USD", status="processing",
+    )
+    db_session.add_all([p_proc, p_act, p_unk, p_ok, p_fail, p_other])
+    db_session.commit()
+
+    assert set(open_payment_attempts(db_session, order_a.id)) == {
+        ("cs_proc", "pi_proc"), (None, "pi_act"), (None, "pi_unk"),
+    }
+    assert set(open_payment_attempts(db_session, order_a.id, except_payment_id=p_proc.id)) == {
+        (None, "pi_act"), (None, "pi_unk"),
+    }
+
+
+def test_has_live_payment_attempt_at_exact_expiry_cutoff(db_session):
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    cutoff = now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
+    order, _, _, _ = _order(db_session, N)
+    payment = Payment(
+        order_id=order.id, provider="stripe", payment_intent_id="pi_cutoff",
+        amount=1250, currency="USD", status="requires_action", created_at=cutoff,
+    )
+    db_session.add(payment)
+    db_session.commit()
+
+    with freeze_time(now):
+        assert has_live_payment_attempt(db_session, order) is False
+        payment.created_at = cutoff + timedelta(seconds=1)
+        db_session.commit()
+        assert has_live_payment_attempt(db_session, order) is True

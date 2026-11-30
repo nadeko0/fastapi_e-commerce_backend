@@ -72,6 +72,117 @@ def test_rendered_terms_and_privacy_reflect_legal_corrections():
     assert "GDPR Chapter V" in privacy.content
 
 
+def _operator_document(tmp_path, monkeypatch, raw: str, name: str = "terms") -> str:
+    """Write `raw` as `name`.md in an operator's LEGAL_DOCS_DIR, byte for byte."""
+    (tmp_path / f"{name}.md").write_bytes(raw.encode("utf-8"))
+    monkeypatch.setattr(settings, "LEGAL_DOCS_DIR", str(tmp_path))
+    return name
+
+
+def test_a_document_without_an_opening_front_matter_marker_is_refused(tmp_path, monkeypatch):
+    # No opening "---": the first line is front matter, and the "---" further
+    # down must not be taken as the closing one.
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        'title\nversion: "1.0"\neffective: 2026-12-01\n---\nBody\n',
+    )
+
+    with pytest.raises(ValueError, match="missing front matter"):
+        load_legal_document(name)
+
+
+def test_unterminated_front_matter_is_refused(tmp_path, monkeypatch):
+    name = _operator_document(
+        tmp_path, monkeypatch, '---\nversion: "1.0"\neffective: 2026-12-01\n\nBody\n'
+    )
+
+    with pytest.raises(ValueError, match="unterminated front matter"):
+        load_legal_document(name)
+
+
+def test_blank_and_comment_lines_in_front_matter_are_skipped(tmp_path, monkeypatch):
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        "---\n"
+        "\n"
+        "# the text the operator agreed to\n"
+        'version: "3.0"\n'
+        "effective: 2026-12-01\n"
+        "---\n"
+        "\nBody\n",
+    )
+
+    doc = load_legal_document(name)
+
+    assert doc.version == "3.0"
+    assert doc.effective_date == datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def test_a_front_matter_value_may_contain_a_colon(tmp_path, monkeypatch):
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        '---\nversion: "1.0:beta"\neffective: 2026-12-01\n---\n\nBody\n',
+    )
+
+    assert load_legal_document(name).version == "1.0:beta"
+
+
+def test_a_document_without_a_version_is_refused(tmp_path, monkeypatch):
+    # The version is written into consent records (GDPR Art. 7(1)): a
+    # document without one must not be served under an invented version.
+    name = _operator_document(
+        tmp_path, monkeypatch, "---\neffective: 2026-12-01\n---\n\nBody\n"
+    )
+
+    with pytest.raises(ValueError, match="missing 'version'"):
+        load_legal_document(name)
+
+
+def test_a_document_without_an_effective_date_is_refused(tmp_path, monkeypatch):
+    name = _operator_document(tmp_path, monkeypatch, '---\nversion: "1.0"\n---\n\nBody\n')
+
+    with pytest.raises(ValueError, match="missing 'effective'"):
+        load_legal_document(name)
+
+
+@pytest.mark.parametrize("version_line", ['version: ""', "version:"])
+def test_a_document_with_an_empty_version_is_refused(tmp_path, monkeypatch, version_line):
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        f"---\n{version_line}\neffective: 2026-12-01\n---\n\nBody\n",
+    )
+
+    with pytest.raises(ValueError, match="missing 'version'"):
+        load_legal_document(name)
+
+
+def test_a_single_quoted_value_is_unquoted(tmp_path, monkeypatch):
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        "---\nversion: '2.5'\neffective: 2026-12-01\n---\n\nBody\n",
+    )
+
+    assert load_legal_document(name).version == "2.5"
+
+
+def test_empty_front_matter_is_reported_as_missing_the_version(tmp_path, monkeypatch):
+    # `---` immediately followed by the closing `---`: empty front matter, not
+    # unterminated front matter.
+    name = _operator_document(tmp_path, monkeypatch, "---\n---\n\nBody\n")
+
+    with pytest.raises(ValueError, match="missing 'version'"):
+        load_legal_document(name)
+
+
+def test_the_body_may_start_on_the_line_after_the_closing_marker(tmp_path, monkeypatch):
+    name = _operator_document(
+        tmp_path, monkeypatch,
+        '---\nversion: "1.0"\neffective: 2026-12-01\n---\nFirst paragraph\nSecond paragraph\n',
+    )
+
+    assert load_legal_document(name).text == "First paragraph\nSecond paragraph"
+
+
 def test_rendered_cookie_policy_names_only_guest_cart_cookie():
     policy = get_cookie_policy()
     lowered = policy.content.lower()

@@ -233,13 +233,16 @@ def test_merged_line_takes_what_the_other_cart_recorded_and_keeps_the_earlier_ad
     mine = _cart((7, None, 2, "9.99"))
     theirs = _cart((7, None, 1, "12.50"))
     theirs.items["7"].name_snapshot = "Seen as a guest"
+    theirs.items["7"].image_snapshot = "seen-as-a-guest.png"
     earlier = mine.items["7"].added_at - timedelta(days=3)
     theirs.items["7"].added_at = earlier
 
     mine.merge(theirs, max_lines=100)
 
     line = mine.items["7"]
-    assert (line.quantity, line.price_snapshot, line.name_snapshot) == (3, Decimal("12.50"), "Seen as a guest")
+    assert (line.quantity, line.price_snapshot, line.name_snapshot, line.image_snapshot) == (
+        3, Decimal("12.50"), "Seen as a guest", "seen-as-a-guest.png",
+    )
     assert line.added_at == earlier
 
 

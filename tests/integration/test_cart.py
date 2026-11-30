@@ -903,6 +903,51 @@ def test_remove_variant_line_leaves_plain_product_line_untouched(client, db_sess
     assert body["items"][0]["variant_id"] is None
 
 
+def test_remove_variant_line_when_only_variant_is_in_cart(client, db_session):
+    token = _register_and_login(client, _valid_registration_payload())
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=10, price="9.99")
+    variant = _make_variant(db_session, product.id, stock=5)
+    client.post(
+        f"{CART_PREFIX}/items",
+        json={"product_id": product.id, "variant_id": variant.id, "quantity": 1},
+        headers=_auth_headers(token),
+    )
+
+    response = client.delete(
+        f"{CART_PREFIX}/items/{product.id}",
+        params={"variant_id": variant.id},
+        headers=_auth_headers(token),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+
+
+def test_remove_variant_line_when_only_plain_line_is_in_cart_returns_404(client, db_session):
+    token = _register_and_login(client, _valid_registration_payload())
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=10, price="9.99")
+    added = client.post(
+        f"{CART_PREFIX}/items",
+        json={"product_id": product.id, "quantity": 1},
+        headers=_auth_headers(token),
+    )
+    assert added.status_code == 200
+    variant = _make_variant(db_session, product.id, stock=5)
+
+    response = client.delete(
+        f"{CART_PREFIX}/items/{product.id}",
+        params={"variant_id": variant.id},
+        headers=_auth_headers(token),
+    )
+
+    assert response.status_code == 404
+    cart = client.get(CART_PREFIX, headers=_auth_headers(token)).json()
+    assert len(cart["items"]) == 1
+    assert cart["items"][0]["variant_id"] is None
+
+
 # ---------------------------------------------------------------------------
 # Regression tests for the cart review findings
 # (scripts/loadtest/results/cart-review.md, findings A-H)

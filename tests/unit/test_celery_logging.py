@@ -54,3 +54,12 @@ def test_without_a_loglevel_celery_keeps_the_root_level(production_logging):
 
     assert not celery_get_logger("celery.beat").isEnabledFor(logging.INFO)
     assert celery_get_logger("celery.beat").isEnabledFor(logging.WARNING)
+
+
+def test_celery_loglevel_does_not_lower_root_or_third_party_loggers(production_logging):
+    celery_setup_logging.send(
+        sender=None, loglevel=logging.INFO, logfile=None, format="", colorize=False
+    )
+
+    assert logging.getLogger().level == logging.WARNING
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)

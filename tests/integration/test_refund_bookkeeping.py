@@ -5,6 +5,7 @@ that paid the order, never a second charge flagged for manual review, and
 added to what is recorded at the time of writing, not to what was read
 before the provider was called.
 """
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -20,6 +21,7 @@ from payment_support import (
 from app.core.config import settings
 from app.models.payment import Payment
 from app.services.payment.stripe_provider import StripePaymentProvider
+from app.services.payment.types import PaymentIntent, PaymentIntentStatus
 
 
 @pytest.fixture(autouse=True)
@@ -159,3 +161,39 @@ def test_refund_is_reported_in_the_orders_currency_code(shop, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["currency"] == "USD"
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 100, "USD", False)]
+
+
+def test_refund_picks_the_newest_unflagged_succeeded_charge(shop):
+    """If an order ever holds two unflagged succeeded charges, /refund must pick the newest."""
+    product = shop.product(price="19.99", stock=4)
+    buyer = shop.buyer()
+    admin = shop.admin()
+    order = shop.order_of(buyer, product)
+    assert shop.pay(buyer, order["id"]).status_code == 200
+    second = Payment(
+        order_id=order["id"],
+        provider="stripe",
+        payment_intent_id="pi_second_unflagged",
+        idempotency_key=uuid.uuid4().hex,
+        amount=1999,
+        currency="USD",
+        status="succeeded",
+        requires_manual_review=False,
+    )
+    shop.db.add(second)
+    shop.db.commit()
+    StripePaymentProvider._intents_by_id["pi_second_unflagged"] = PaymentIntent(
+        id="pi_second_unflagged",
+        amount=1999,
+        currency="USD",
+        status=PaymentIntentStatus.SUCCEEDED,
+        client_secret="pi_second_unflagged_secret",
+    )
+
+    response = shop.refund(admin, order["id"])
+
+    assert response.status_code == 200, response.text
+    assert payment_rows(shop, order["id"]) == [
+        ("succeeded", 1999, 0, "USD", False),
+        ("succeeded", 1999, 1999, "USD", False),
+    ]

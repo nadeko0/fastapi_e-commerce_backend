@@ -225,6 +225,24 @@ def test_list_addresses_returns_created_address(client, valid_registration_paylo
     assert len(body["items"]) == 1
 
 
+def test_create_address_accepts_a_country_of_exactly_100_characters(
+    client, valid_registration_payload
+):
+    # The rule is "at most 100": title-casing a 100-character country keeps it
+    # at 100, so the value is accepted (max_length has already run).
+    access_token = _register_and_login(client, valid_registration_payload)
+    country = "a" * 100
+
+    response = client.post(
+        f"{API_PREFIX}/addresses",
+        json={**_valid_address(), "country": country},
+        headers=_auth_headers(access_token),
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["country"] == country.title()
+
+
 def test_update_address_changes_city(client, valid_registration_payload):
     access_token = _register_and_login(client, valid_registration_payload)
     create_response = client.post(

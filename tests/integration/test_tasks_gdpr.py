@@ -7,11 +7,16 @@ from hypothesis import settings as settings_hypothesis
 from hypothesis import strategies as st
 from sqlalchemy import event
 
+from app import tasks
 from app.core.clock import utc_now
 from app.core.config import settings
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, verify_password
 from app.models.address import Address
+from app.models.order import Order
+from app.models.payment import Payment
+from app.models.payment_ledger import PaymentDispute
 from app.models.user import User
+from app.schemas.order import OrderStatus, PaymentStatus
 from app.tasks import cleanup_inactive_accounts, purge_expired_deletion_requests
 
 
@@ -524,3 +529,219 @@ def test_is_anonymised_email_filters_dummy_addresses():
     assert is_anonymised_email("alice@deleted.invalid") is True
     assert is_anonymised_email("normal@example.com") is False
     assert is_anonymised_email(None) is False
+
+
+def _make_order_for_user(
+    db_session,
+    user,
+    *,
+    status=OrderStatus.DELIVERED,
+    created_at=None,
+    street="10 Claim Way",
+    delivery_phone=None,
+    delivery_instructions=None,
+):
+    address = Address(
+        user_id=user.id,
+        street=street,
+        city="Town",
+        state="NY",
+        postal_code="10001",
+        country="US",
+        is_active=True,
+        address_type="home",
+    )
+    db_session.add(address)
+    db_session.commit()
+
+    order = Order(
+        user_id=user.id,
+        shipping_address_id=address.id,
+        total_amount=50,
+        currency="USD",
+        status=status,
+        payment_status=PaymentStatus.PAID,
+        ship_to_street=street,
+        ship_to_city="Town",
+        ship_to_state="NY",
+        ship_to_postal_code="10001",
+        ship_to_country="US",
+        ship_to_address_type="home",
+        ship_to_delivery_phone=delivery_phone,
+        ship_to_delivery_instructions=delivery_instructions,
+        **({"created_at": created_at} if created_at is not None else {}),
+    )
+    db_session.add(order)
+    db_session.commit()
+    return order
+
+
+def test_purge_clears_marketing_consent_and_sets_unusable_random_password(db_session):
+    account = _make_deletion_requested_user(
+        db_session,
+        "consent@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    account.marketing_consent = True
+    db_session.commit()
+
+    assert purge_expired_deletion_requests(db_session) == 1
+
+    db_session.expire_all()
+    scrubbed = db_session.get(User, account.id)
+    assert scrubbed.marketing_consent is False
+    assert not verify_password("None", scrubbed.hashed_password)
+
+
+def test_purge_emails_retained_record_categories_in_completion_notice(db_session, monkeypatch):
+    outbox = []
+
+    class DummyEmailProvider:
+        def send(self, to_email, subject, html_content):
+            outbox.append((to_email, subject, html_content))
+            return True
+
+    monkeypatch.setattr("app.services.email.get_email_provider", DummyEmailProvider)
+    _make_deletion_requested_user(
+        db_session,
+        "notice@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+
+    assert purge_expired_deletion_requests(db_session) == 1
+    assert len(outbox) == 1
+    to_email, _, html_content = outbox[0]
+    assert to_email == "notice@example.com"
+    assert "Accounting and invoice records required by statutory retention obligations" in html_content
+    assert "Shipping address snapshots of active orders or open disputes" in html_content
+
+
+def test_open_dispute_on_one_order_does_not_block_scrubbing_other_orders(db_session):
+    disputed_user = _make_deletion_requested_user(
+        db_session,
+        "disputed-owner@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    clear_user = _make_deletion_requested_user(
+        db_session,
+        "clear-owner@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    disputed_order = _make_order_for_user(db_session, disputed_user, street="1 Dispute Rd")
+    clear_order = _make_order_for_user(db_session, clear_user, street="2 Clear Rd")
+    payment = Payment(
+        order_id=disputed_order.id,
+        amount=5000,
+        currency="usd",
+        status="succeeded",
+        payment_intent_id="pi_disp_isolated",
+    )
+    db_session.add(payment)
+    db_session.commit()
+    db_session.add(
+        PaymentDispute(
+            payment_id=payment.id,
+            dispute_id="dp_isolated",
+            amount=5000,
+            currency="usd",
+            status="needs_response",
+        )
+    )
+    db_session.commit()
+
+    purge_expired_deletion_requests(db_session)
+
+    db_session.expire_all()
+    assert db_session.get(Order, disputed_order.id).ship_to_street == "1 Dispute Rd"
+    assert db_session.get(Order, clear_order.id).ship_to_street == "REDACTED"
+
+
+def test_scrub_leaves_non_erased_customers_delivered_orders_untouched(db_session):
+    active_user = User(
+        email="still-here@example.com",
+        hashed_password=get_password_hash("Str0ngPass1"),
+        gdpr_consent=True,
+        privacy_policy_accepted=True,
+        is_active=True,
+    )
+    db_session.add(active_user)
+    db_session.commit()
+    active_order = _make_order_for_user(
+        db_session, active_user, street="77 Active Ave", delivery_phone="+15559990000"
+    )
+    erased_user = _make_deletion_requested_user(
+        db_session,
+        "erased-order-owner@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    erased_order = _make_order_for_user(db_session, erased_user, street="88 Erased Rd")
+
+    purge_expired_deletion_requests(db_session)
+
+    db_session.expire_all()
+    reloaded_active = db_session.get(Order, active_order.id)
+    assert reloaded_active.ship_to_street == "77 Active Ave"
+    assert reloaded_active.ship_to_delivery_phone == "+15559990000"
+    assert db_session.get(Order, erased_order.id).ship_to_street == "REDACTED"
+
+
+def test_scrub_clears_delivery_phone_and_instructions(db_session):
+    user = _make_deletion_requested_user(
+        db_session,
+        "delivery-pii@example.com",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    order = _make_order_for_user(
+        db_session,
+        user,
+        delivery_phone="+15551234567",
+        delivery_instructions="Leave at side gate",
+    )
+
+    purge_expired_deletion_requests(db_session)
+
+    db_session.expire_all()
+    reloaded = db_session.get(Order, order.id)
+    assert reloaded.ship_to_delivery_phone is None
+    assert reloaded.ship_to_delivery_instructions is None
+
+
+def test_unfinished_order_snapshot_scrubbed_at_exact_30_day_boundary(db_session):
+    with freeze_time(PURGE_NOW):
+        user = _make_deletion_requested_user(
+            db_session,
+            "boundary30@example.com",
+            days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+        )
+        order = _make_order_for_user(
+            db_session,
+            user,
+            status=OrderStatus.PROCESSING,
+            created_at=PURGE_NOW - timedelta(days=tasks.ORDER_SNAPSHOT_MAX_HOLD_DAYS),
+        )
+        purge_expired_deletion_requests(db_session)
+
+    db_session.expire_all()
+    assert db_session.get(Order, order.id).ship_to_street == "REDACTED"
+
+
+def test_scrub_is_idempotent_and_returns_total_count_across_batches(db_session):
+    user = _make_deletion_requested_user(
+        db_session,
+        "deleted-user-batch@deleted.invalid",
+        days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+    )
+    orders = [_make_order_for_user(db_session, user, street=f"{i} Batch St") for i in range(3)]
+
+    with freeze_time(PURGE_NOW):
+        assert tasks._scrub_retained_order_snapshots(db_session, batch_size=2) == 3
+
+    db_session.expire_all()
+    first_updated_at = {o.id: db_session.get(Order, o.id).updated_at for o in orders}
+
+    with freeze_time(PURGE_NOW + timedelta(minutes=5)):
+        assert tasks._scrub_retained_order_snapshots(db_session, batch_size=2) == 0
+
+    db_session.expire_all()
+    for order in orders:
+        assert db_session.get(Order, order.id).updated_at == first_updated_at[order.id]

@@ -11,7 +11,9 @@ import logging
 from datetime import timedelta
 from decimal import Decimal
 
+import pytest
 from payment_support import PAY_3DS, Shop
+from sqlalchemy import event
 
 from app import tasks
 from app.core.clock import utc_now
@@ -504,3 +506,159 @@ def test_a_payment_completing_after_erasure_sends_no_mail(client, db_session, mo
 
     assert shop.order(order["id"]).payment_status == "paid"
     assert sent == []
+
+
+@pytest.mark.parametrize("order_id", [62, 2**31 - 1])
+def test_late_webhook_redacts_order_id_above_61_and_at_int32_max(client, db_session, order_id):
+    shop = Shop(client, db_session)
+    buyer = shop.buyer()
+    user = shop.db.get(User, buyer.user_id)
+    user.data_deletion_requested = True
+    shop.db.add(
+        Order(
+            id=order_id,
+            user_id=buyer.user_id,
+            shipping_address_id=buyer.address_id,
+            total_amount=Decimal("10.00"),
+            currency=settings.STORE_CURRENCY,
+        )
+    )
+    shop.db.commit()
+
+    event_id = f"evt_high_{order_id}"
+    response = shop.webhook(
+        "payment_intent.created",
+        {
+            "id": f"pi_unrelated_{order_id}",
+            "object": "payment_intent",
+            "receipt_email": "gone@example.com",
+            "metadata": {"order_id": str(order_id)},
+        },
+        event_id=event_id,
+    )
+    assert response.status_code == 200
+
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter(WebhookEvent.event_id == event_id).one()
+    stored = json.loads(row.payload)
+    assert stored.get("redacted") is True
+    assert "gone@example.com" not in row.payload
+
+
+def test_late_webhook_ignores_order_id_at_int32_overflow_without_querying(client, db_session):
+    shop = Shop(client, db_session)
+    statements = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = shop.db.get_bind()
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        response = shop.webhook(
+            "payment_intent.created",
+            {
+                "object": "payment_intent",
+                "receipt_email": "keep@example.com",
+                "metadata": {"order_id": str(2**31)},
+            },
+            event_id="evt_int32_overflow_exact",
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    assert response.status_code == 200
+    assert not any("FROM users" in sql for sql in statements)
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter(WebhookEvent.event_id == "evt_int32_overflow_exact").one()
+    assert json.loads(row.payload).get("redacted") is None
+
+
+def test_late_webhook_matched_by_payment_intent_id_only_is_redacted(client, db_session):
+    shop = Shop(client, db_session)
+    other = shop.buyer()
+    other_order = shop.order_of(other, shop.product(price="10.00", stock=5))
+    assert shop.pay(other, other_order["id"], token=PAY_3DS).status_code == 200
+
+    erased = shop.buyer()
+    erased_order = shop.order_of(erased, shop.product(price="10.00", stock=5))
+    assert shop.pay(erased, erased_order["id"], token=PAY_3DS).status_code == 200
+    erased_payment = shop.payments(erased_order["id"])[0]
+    shop.db.get(User, erased.user_id).data_deletion_requested = True
+    shop.db.commit()
+
+    response = shop.webhook(
+        "charge.refunded",
+        {
+            "id": "ch_late_pi",
+            "object": "charge",
+            "payment_intent": erased_payment.payment_intent_id,
+            "billing_details": {"email": "gone@example.com"},
+            "refunds": {"data": [{"id": "re_late_pi", "amount": erased_payment.amount, "status": "succeeded"}]},
+        },
+        event_id="evt_late_pi_only",
+    )
+    assert response.status_code == 200
+
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter(WebhookEvent.event_id == "evt_late_pi_only").one()
+    assert json.loads(row.payload).get("redacted") is True
+    assert "gone@example.com" not in row.payload
+
+
+def test_late_webhook_matched_by_checkout_session_id_only_is_redacted(client, db_session):
+    shop = Shop(client, db_session)
+    other = shop.buyer()
+    other_order = shop.order_of(other, shop.product(price="10.00", stock=5))
+    assert shop.pay(other, other_order["id"], token=PAY_3DS).status_code == 200
+
+    erased = shop.buyer()
+    erased_order = shop.order_of(erased, shop.product(price="10.00", stock=5))
+    assert shop.checkout_session(erased, erased_order["id"]).status_code == 200
+    erased_payment = shop.payments(erased_order["id"])[0]
+    shop.db.get(User, erased.user_id).data_deletion_requested = True
+    shop.db.commit()
+
+    response = shop.webhook(
+        "checkout.session.expired",
+        {
+            "id": erased_payment.checkout_session_id,
+            "object": "checkout.session",
+            "customer_details": {"email": "gone@example.com"},
+        },
+        event_id="evt_late_cs_only",
+    )
+    assert response.status_code == 200
+
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter(WebhookEvent.event_id == "evt_late_cs_only").one()
+    assert json.loads(row.payload).get("redacted") is True
+    assert "gone@example.com" not in row.payload
+
+
+def test_late_webhook_for_active_customer_is_not_redacted_when_another_customer_is_erased(
+    client, db_session
+):
+    shop = Shop(client, db_session)
+    erased = shop.buyer()
+    shop.order_of(erased, shop.product(price="10.00", stock=5))
+    shop.db.get(User, erased.user_id).data_deletion_requested = True
+    shop.db.commit()
+
+    active = shop.buyer()
+    active_order = shop.order_of(active, shop.product(price="10.00", stock=5))
+    assert shop.pay(active, active_order["id"], token=PAY_3DS).status_code == 200
+    active_payment = shop.payments(active_order["id"])[0]
+
+    response = shop.intent_event(
+        "payment_intent.succeeded",
+        active_payment,
+        event_id="evt_active_not_erased",
+        receipt_email="active@example.com",
+    )
+    assert response.status_code == 200
+
+    shop.db.expire_all()
+    row = shop.db.query(WebhookEvent).filter(WebhookEvent.event_id == "evt_active_not_erased").one()
+    assert json.loads(row.payload).get("redacted") is None
+    assert "active@example.com" in row.payload

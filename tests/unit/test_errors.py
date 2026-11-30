@@ -53,3 +53,30 @@ def test_unsupported_media_type_other_method():
     assert prob.status_code == 415
     assert prob.problem_type == ProblemType.UNSUPPORTED_MEDIA_TYPE
     assert prob.headers["Accept"] == "application/json"
+
+
+def _patch_app() -> FastAPI:
+    from fastapi import Depends
+
+    from app.core.errors import check_patch_media_type
+
+    patch_app = FastAPI(dependencies=[Depends(check_patch_media_type)])
+    register_error_handlers(patch_app)
+
+    @patch_app.patch("/thing")
+    async def patch_thing() -> dict[str, bool]:
+        return {"ok": True}
+
+    return patch_app
+
+
+def test_patch_with_a_json_patch_media_type_and_parameters_is_415():
+    from fastapi.testclient import TestClient
+
+    with TestClient(_patch_app()) as client:
+        response = client.patch(
+            "/thing", content=b"{}",
+            headers={"Content-Type": "application/json-patch+json; charset=utf-8"},
+        )
+    assert response.status_code == 415
+    assert "application/merge-patch+json" in response.headers["accept"]

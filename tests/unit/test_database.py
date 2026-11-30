@@ -193,3 +193,54 @@ def test_is_database_unavailable_error():
     assert not database_module.is_database_unavailable_error(
         DataError("INSERT", {}, Exception("value too large"))
     )
+
+
+def test_get_async_db_answers_503_when_the_rollback_fails_too(monkeypatch):
+    """During an outage the connection is already dead, so the rollback raises as well."""
+    import asyncio
+
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    class DeadConnectionSession(AsyncSession):
+        async def rollback(self):
+            raise OperationalError("ROLLBACK", {}, Exception("connection lost"))
+
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        factory = async_sessionmaker(bind=engine, class_=DeadConnectionSession)
+        monkeypatch.setattr(database_module, "AsyncSessionLocal", factory)
+        gen = database_module.get_async_db()
+        await anext(gen)
+        try:
+            with pytest.raises(HTTPException) as exc_info:
+                await gen.athrow(OperationalError("SELECT 1", {}, Exception("connection refused")))
+        finally:
+            await engine.dispose()
+        return exc_info.value
+
+    http_exc = asyncio.run(scenario())
+    assert http_exc.status_code == 503
+    assert http_exc.headers.get("Retry-After") == "5"
+
+
+@pytest.mark.parametrize("exc", [ConnectionRefusedError(), ConnectionResetError()])
+def test_a_bare_connection_error_is_database_unavailable(exc):
+    assert database_module.is_database_unavailable_error(exc)
+
+
+def test_an_error_caused_by_a_database_outage_is_database_unavailable():
+    from sqlalchemy.exc import OperationalError
+
+    wrapper = RuntimeError("lookup failed")
+    wrapper.__cause__ = OperationalError("SELECT 1", {}, Exception("connection refused"))
+    assert database_module.is_database_unavailable_error(wrapper)
+
+    outer = ValueError("outer")
+    outer.__cause__ = wrapper
+    assert database_module.is_database_unavailable_error(outer)
+
+    unrelated = RuntimeError("bug")
+    unrelated.__cause__ = ValueError("also a bug")
+    assert not database_module.is_database_unavailable_error(unrelated)

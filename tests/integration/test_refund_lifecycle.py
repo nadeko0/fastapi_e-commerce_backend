@@ -27,10 +27,10 @@ from payment_support import (
     reset_provider,
 )
 
-from app.models.payment import Payment
+from app.models.payment import Payment, WebhookEvent
 from app.models.payment_ledger import PaymentRefund
 from app.services.payment.stripe_provider import StripePaymentProvider
-from app.services.payment.types import RefundStatus
+from app.services.payment.types import Refund, RefundStatus
 
 
 @pytest.fixture(autouse=True)
@@ -472,3 +472,108 @@ def test_stale_pending_event_after_succeeded_leaves_order_refunded(shop, paid):
     shop.webhook("refund.created", stale_pending)
     assert order_state(shop, order_id) == ("confirmed", "refunded")
     assert payment_rows(shop, order_id) == [("succeeded", 1999, 1999, "USD", False)]
+
+
+def test_a_provider_refusal_at_exact_refundable_amount_uses_generic_message(shop, paid):
+    """When the provider refuses a refund whose amount equals our recorded refundable
+    balance (e.g. an unsynced external partial refund), the detail must not claim
+    the amount exceeded the refundable balance."""
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+    # An external partial refund happened at the provider before its webhook arrived.
+    StripePaymentProvider().create_refund(
+        payment_intent_id=payment.payment_intent_id, amount=500, idempotency_key="ext-partial"
+    )
+
+    response = shop.refund(paid["admin"], order_id, amount="19.99")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == (
+        "The refund could not be processed: the payment provider refused it"
+    )
+
+
+def test_refund_reconciles_canceled_recorded_refund_via_provider_status(shop, paid, monkeypatch):
+    """When another recorded refund is reported with provider_status='canceled' while its
+    folded status is PENDING, a new /refund call must undo its reserved amount and flag it."""
+    order_id = paid["order"]["id"]
+    with monkeypatch.context() as mp:
+        _refunds_start(mp, RefundStatus.PENDING)
+        pending = shop.refund(paid["admin"], order_id, amount="5.00")
+    assert pending.status_code == 200
+    pending_id = pending.json()["id"]
+
+    real_list_refunds = StripePaymentProvider.list_refunds
+
+    def _list_with_canceled_provider_status(self, payment_intent_id):
+        refunds = real_list_refunds(self, payment_intent_id)
+        for item in refunds:
+            if item.id == pending_id:
+                item.status = RefundStatus.PENDING
+                item.provider_status = "canceled"
+        return refunds
+
+    monkeypatch.setattr(
+        StripePaymentProvider, "list_refunds", _list_with_canceled_provider_status
+    )
+
+    second = shop.refund(paid["admin"], order_id, amount="4.00")
+
+    assert second.status_code == 200, second.text
+    assert payment_rows(shop, order_id) == [("succeeded", 1999, 400, "USD", False)]
+    assert _ledger(shop, order_id) == [
+        ("re_", 500, "canceled", "admin", True),
+        ("re_", 400, "succeeded", "admin", False),
+    ]
+
+
+def test_refund_does_not_record_unrecorded_failed_provider_refunds(shop, paid, monkeypatch):
+    """An external failed refund never recorded locally took nothing from amount_refunded
+    and must not be inserted into PaymentRefund during a subsequent /refund call."""
+    order_id = paid["order"]["id"]
+    payment = paid["payment"]
+    real_list_refunds = StripePaymentProvider.list_refunds
+
+    def _list_with_external_failed(self, payment_intent_id):
+        return [
+            Refund(
+                id="re_unrecorded_failed",
+                payment_intent=payment.payment_intent_id,
+                amount=700,
+                currency="USD",
+                status=RefundStatus.FAILED,
+                provider_status="failed",
+            ),
+            *real_list_refunds(self, payment_intent_id),
+        ]
+
+    monkeypatch.setattr(StripePaymentProvider, "list_refunds", _list_with_external_failed)
+
+    response = shop.refund(paid["admin"], order_id, amount="5.00")
+
+    assert response.status_code == 200, response.text
+    assert payment_rows(shop, order_id) == [("succeeded", 1999, 500, "USD", False)]
+    assert _ledger(shop, order_id) == [("re_", 500, "succeeded", "admin", False)]
+
+
+@pytest.mark.parametrize("use_recorded_id,status", [(True, None), (False, "succeeded")])
+def test_a_pending_refund_event_missing_its_id_or_status_is_processed_without_failing(
+    shop, paid, monkeypatch, use_recorded_id, status
+):
+    """Missing id or nullable status on a pending refund must be ignored cleanly rather than hitting a DB NOT NULL error."""
+    _refunds_start(monkeypatch, RefundStatus.PENDING)
+    order_id = paid["order"]["id"]
+    recorded_id = shop.refund(paid["admin"], order_id).json()["id"]
+    event_id = f"evt_{uuid.uuid4().hex[:24]}"
+    obj = _refund_object(
+        paid["payment"], recorded_id if use_recorded_id else None, 1999, status
+    )
+
+    response = shop.webhook("refund.updated", obj, event_id=event_id)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "processed", "applied": True}
+    shop.db.expire_all()
+    assert shop.db.query(WebhookEvent).filter_by(event_id=event_id).one().status == "processed"
+    assert order_state(shop, order_id) == ("confirmed", "paid")
+    assert _ledger(shop, order_id) == [("re_", 1999, "pending", "admin", False)]

@@ -7,12 +7,15 @@ import pytest
 from redis import ConnectionError as RedisConnectionError
 
 from app.api.v1.orders import create as orders_create
+from app.core.config import settings
 from app.core.security import get_password_hash
 from app.models.category import Category
 from app.models.enums import UserRole
 from app.models.order import Order
+from app.models.order_items import OrderItem
 from app.models.product import Product, ProductVariant
 from app.models.user import User
+from app.services.redis import RedisService
 from app.services.redis_async import AsyncRedisService
 
 USERS_PREFIX = "/api/v1/users"
@@ -1205,3 +1208,168 @@ def test_create_order_retry_after_first_request_emptied_cart_replays_order(
     assert replay.status_code == 201, replay.text
     assert replay.json()["id"] == first.json()["id"]
     assert calls == 2
+
+
+def test_create_order_scopes_idempotency_key_to_current_user(client, db_session):
+    """Two users sending the same Idempotency-Key must each place their own order."""
+    token_a, addr_a = _checkout_ready_buyer(client, db_session, email="idem-a@example.com")
+    token_b, addr_b = _checkout_ready_buyer(client, db_session, email="idem-b@example.com")
+    category = _make_category(db_session)
+    product_a = _make_product(db_session, category.id, stock=5, price="10.00")
+    product_b = _make_product(db_session, category.id, stock=5, price="12.00")
+    assert _add_to_cart(client, token_a, product_a.id, 1).status_code == 200
+    assert _add_to_cart(client, token_b, product_b.id, 1).status_code == 200
+
+    shared_key = "shared-checkout-key-001"
+    resp_a = client.post(
+        ORDERS_PREFIX,
+        json={"shipping_address_id": addr_a},
+        headers={**_auth_headers(token_a), "Idempotency-Key": shared_key},
+    )
+    resp_b = client.post(
+        ORDERS_PREFIX,
+        json={"shipping_address_id": addr_b},
+        headers={**_auth_headers(token_b), "Idempotency-Key": shared_key},
+    )
+
+    assert resp_a.status_code == 201, resp_a.text
+    assert resp_b.status_code == 201, resp_b.text
+    order_a, order_b = resp_a.json(), resp_b.json()
+    assert order_a["id"] != order_b["id"]
+    assert order_a["shipping_address"]["id"] == addr_a
+    assert order_b["shipping_address"]["id"] == addr_b
+    db_session.refresh(product_a)
+    db_session.refresh(product_b)
+    assert product_a.stock_quantity == 4
+    assert product_b.stock_quantity == 4
+
+
+def test_create_order_rejects_cart_item_with_variant_belonging_to_another_product(
+    client, db_session
+):
+    """If a stale/corrupted cart pairs product A with an active variant of product B,
+    checkout must reject the line instead of decrementing product B's variant."""
+    token, address_id = _checkout_ready_buyer(client, db_session, email="corrupt-cart@example.com")
+    user = db_session.query(User).filter(User.email == "corrupt-cart@example.com").one()
+    category = _make_category(db_session)
+    product_a = _make_product(db_session, category.id, stock=5, price="10.00")
+    product_b = _make_product(db_session, category.id, stock=5, price="20.00")
+    variant_b = _make_variant(db_session, product_b.id, sku="B-VAR-1", stock=5)
+
+    assert RedisService().add_to_cart_atomic(
+        user.id, product_a.id, 1, Decimal("10.00"), product_a.name, None, 5,
+        variant_id=variant_b.id,
+    ) is not None
+
+    response = _place_order(client, token, address_id)
+
+    assert response.status_code == 409, response.text
+    assert f"Product {product_a.id} not available in requested quantity" in response.json()["detail"]
+    db_session.refresh(variant_b)
+    assert variant_b.stock_quantity == 5
+    assert db_session.query(Order).count() == 0
+
+
+def test_create_order_stores_variant_attributes_snapshot_on_order_items(client, db_session):
+    token, address_id = _checkout_ready_buyer(client, db_session, email="snapshot@example.com")
+    category = _make_category(db_session)
+    plain = _make_product(db_session, category.id, stock=5, price="8.00")
+    parent = _make_product(db_session, category.id, stock=5, price="10.00")
+    variant = _make_variant(db_session, parent.id, sku="SNAP-VAR-1", stock=5)
+    assert _add_to_cart(client, token, plain.id, 1).status_code == 200
+    assert _add_to_cart(client, token, parent.id, 1, variant_id=variant.id).status_code == 200
+
+    response = _place_order(client, token, address_id)
+
+    assert response.status_code == 201, response.text
+    order_id = response.json()["id"]
+    items = (
+        db_session.query(OrderItem)
+        .filter(OrderItem.order_id == order_id)
+        .order_by(OrderItem.id)
+        .all()
+    )
+    assert [(i.variant_id, i.variant_attributes_snapshot) for i in items] == [
+        (None, None),
+        (variant.id, {"size": "M", "color": "red"}),
+    ]
+
+
+def test_product_with_only_inactive_variants_can_be_ordered_without_variant(client, db_session):
+    token, address_id = _checkout_ready_buyer(client, db_session, email="inactive-var@example.com")
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=5, price="10.00")
+    _make_variant(db_session, product.id, sku="INACTIVE-1", stock=5, is_active=False)
+
+    added = _add_to_cart(client, token, product.id, 1)
+    assert added.status_code == 200, added.text
+
+    response = _place_order(client, token, address_id)
+
+    assert response.status_code == 201, response.text
+    db_session.refresh(product)
+    assert product.stock_quantity == 4
+
+
+def test_create_order_enforces_exact_max_pending_orders_limit(client, db_session):
+    token, address_id = _checkout_ready_buyer(client, db_session, email="cap@example.com")
+    category = _make_category(db_session)
+    cap = settings.MAX_PENDING_ORDERS_PER_USER
+    product = _make_product(db_session, category.id, stock=cap + 5, price="5.00")
+
+    for _ in range(cap):
+        assert _add_to_cart(client, token, product.id, 1).status_code == 200
+        placed = _place_order(client, token, address_id)
+        assert placed.status_code == 201, placed.text
+
+    assert _add_to_cart(client, token, product.id, 1).status_code == 200
+    refused = _place_order(client, token, address_id)
+
+    assert refused.status_code == 409, refused.text
+    assert "Too many unpaid orders" in refused.json()["detail"]
+    db_session.refresh(product)
+    assert product.stock_quantity == 5
+
+
+def test_create_order_ignores_cancelled_unpaid_orders_for_pending_limit(client, db_session):
+    token, address_id = _checkout_ready_buyer(client, db_session, email="cancelled-cap@example.com")
+    user = db_session.query(User).filter(User.email == "cancelled-cap@example.com").one()
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=10, price="5.00")
+
+    for _ in range(settings.MAX_PENDING_ORDERS_PER_USER):
+        db_session.add(Order(
+            user_id=user.id,
+            status="cancelled",
+            payment_status="pending",
+            shipping_address_id=address_id,
+            total_amount=Decimal("5.00"),
+        ))
+    db_session.commit()
+
+    assert _add_to_cart(client, token, product.id, 1).status_code == 200
+    response = _place_order(client, token, address_id)
+
+    assert response.status_code == 201, response.text
+
+
+def test_create_order_ignores_paid_orders_in_new_status_for_pending_limit(client, db_session):
+    token, address_id = _checkout_ready_buyer(client, db_session, email="paid-new-cap@example.com")
+    user = db_session.query(User).filter(User.email == "paid-new-cap@example.com").one()
+    category = _make_category(db_session)
+    product = _make_product(db_session, category.id, stock=10, price="5.00")
+
+    for _ in range(settings.MAX_PENDING_ORDERS_PER_USER):
+        db_session.add(Order(
+            user_id=user.id,
+            status="new",
+            payment_status="paid",
+            shipping_address_id=address_id,
+            total_amount=Decimal("5.00"),
+        ))
+    db_session.commit()
+
+    assert _add_to_cart(client, token, product.id, 1).status_code == 200
+    response = _place_order(client, token, address_id)
+
+    assert response.status_code == 201, response.text

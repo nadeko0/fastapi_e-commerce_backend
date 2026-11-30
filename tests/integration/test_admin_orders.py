@@ -305,6 +305,18 @@ def _stats(client, headers, period):
     return response.json()
 
 
+def test_admin_stats_average_order_value_rounds_half_cent_up(client, db_session):
+    """Exact half-cent averages round half up (10.125 -> 10.13), not banker's rounding."""
+    customer = _customer(db_session)
+    paid = {"payment_status": "paid", "status": "confirmed"}
+    _order(db_session, customer, total="10.00", **paid)
+    _order(db_session, customer, total="10.25", **paid)
+
+    stats = _stats(client, _admin_headers(client, db_session), "24h")
+
+    assert stats["average_order_value"] == "10.13"
+
+
 def test_admin_stats_count_only_paid_live_orders_inside_each_window(client, db_session):
     """Each window starts exactly `period` before now and includes that
     instant; cancelled or unpaid orders never count, whatever their age."""

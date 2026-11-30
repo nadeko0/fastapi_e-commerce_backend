@@ -194,6 +194,27 @@ def test_a_v0_signature_next_to_a_valid_v1_is_ignored(provider):
     assert _verify(provider, body, header).id == "evt_1"
 
 
+def test_a_signature_before_the_timestamp_is_accepted(provider):
+    body = _body()
+    ts = _epoch(NOW)
+    header = f"v1={_signature(body, SECRET, ts)},t={ts}"
+    assert _verify(provider, body, header).id == "evt_1"
+
+
+def test_an_item_without_equals_before_timestamp_and_signature_is_ignored(provider):
+    body = _body()
+    ts = _epoch(NOW)
+    header = f"junk,t={ts},v1={_signature(body, SECRET, ts)}"
+    assert _verify(provider, body, header).id == "evt_1"
+
+
+def test_a_malformed_timestamp_with_extra_equals_before_a_valid_one_is_refused(provider):
+    body = _body()
+    ts = _epoch(NOW)
+    header = f"t=bad=value,t={ts},v1={_signature(body, SECRET, ts)}"
+    _refused(provider, body, header)
+
+
 # -- the body -------------------------------------------------------------------------
 
 def test_a_body_that_is_not_utf8_is_refused_even_unsigned(provider):
@@ -225,6 +246,15 @@ def test_an_event_missing_optional_fields_gets_the_same_defaults(provider):
     event = _verify(provider, body, _header(body))
     assert event.id.startswith("evt_")
     assert (event.type, event.data, event.created) == ("", {}, _epoch(NOW))
+
+
+def test_an_event_without_id_gets_a_24_hex_char_fallback_id(provider):
+    body = json.dumps({"object": "event"}).encode()
+    event = _verify(provider, body, _header(body))
+    assert event.id.startswith("evt_")
+    suffix = event.id.removeprefix("evt_")
+    assert len(suffix) == 24
+    assert all(ch in "0123456789abcdef" for ch in suffix)
 
 
 # -- the timestamp ------------------------------------------------------------------

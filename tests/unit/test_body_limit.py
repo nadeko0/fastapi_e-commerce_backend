@@ -144,3 +144,117 @@ def test_app_keeps_getting_disconnect_after_rejection_and_client_disconnect_pass
     feed = iter([{"type": "http.disconnect"}] * 4)
     asyncio.run(BodySizeLimitMiddleware(app, limit=LIMIT)(scope, receive, send))
     assert seen == ["http.disconnect"] * 4
+
+
+# --- at the raw ASGI level: Starlette's TestClient hands a streamed body over
+# as one message, so these drive the middleware with their own receive/send.
+
+def _run(app, scope_extra=None, messages=()):
+    """Run the middleware once; return (messages sent, messages the app received)."""
+    import asyncio
+
+    feed = iter(messages)
+    sent = []
+
+    async def receive():
+        return next(feed, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "path": "/", "headers": [], **(scope_extra or {})}
+    asyncio.run(BodySizeLimitMiddleware(app, limit=LIMIT)(scope, receive, send))
+    return sent
+
+
+def _read_all_then_answer_200(received_types):
+    async def app(scope, receive, send):
+        while True:
+            message = await receive()
+            received_types.append(message["type"])
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    return app
+
+
+def test_the_count_is_cumulative_over_many_small_messages():
+    received_types = []
+    messages = [{"type": "http.request", "body": b"x" * 30, "more_body": True} for _ in range(5)]
+
+    sent = _run(_read_all_then_answer_200(received_types), messages=messages)
+
+    assert sent[0]["status"] == 413  # 150 bytes in 30-byte messages, each under the limit
+    assert received_types[-1] == "http.disconnect"  # never a truncated body as if complete
+
+
+def test_many_small_messages_within_the_limit_pass():
+    received_types = []
+    messages = [{"type": "http.request", "body": b"x" * 20, "more_body": True} for _ in range(4)]
+    messages.append({"type": "http.request", "body": b"x" * 20, "more_body": False})
+
+    sent = _run(_read_all_then_answer_200(received_types), messages=messages)
+
+    assert sent[0]["status"] == 200
+    assert received_types == ["http.request"] * 5
+
+
+def test_content_length_over_the_limit_answers_without_calling_the_app():
+    called = []
+
+    async def app(scope, receive, send):
+        called.append(1)  # a route that never reads its body still must not run
+
+    sent = _run(app, {"headers": [(b"content-length", str(LIMIT + 1).encode())]})
+
+    assert called == []
+    assert sent[0]["status"] == 413
+
+
+def test_content_length_at_the_limit_reaches_the_app():
+    called = []
+
+    async def app(scope, receive, send):
+        called.append(1)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    sent = _run(app, {"headers": [(b"content-length", str(LIMIT).encode())]})
+
+    assert called == [1]
+    assert sent[0]["status"] == 200
+
+
+def test_the_413_asks_for_the_connection_to_be_closed():
+    async def app(scope, receive, send):
+        raise AssertionError("not called")
+
+    sent = _run(app, {"headers": [(b"content-length", str(LIMIT + 1).encode())]})
+
+    assert (b"connection", b"close") in [(name.lower(), value) for name, value in sent[0]["headers"]]
+
+
+def test_the_413_of_a_counted_body_asks_for_the_connection_to_be_closed():
+    received_types = []
+    messages = [{"type": "http.request", "body": b"x" * 150, "more_body": True}]
+
+    sent = _run(_read_all_then_answer_200(received_types), messages=messages)
+
+    assert (b"connection", b"close") in [(name.lower(), value) for name, value in sent[0]["headers"]]
+
+
+def test_a_response_already_started_gets_no_second_start_when_the_limit_is_passed():
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        while (await receive())["type"] == "http.request":
+            pass
+        await send({"type": "http.response.body", "body": b"late"})
+
+    messages = [{"type": "http.request", "body": b"x" * 60, "more_body": True} for _ in range(3)]
+
+    sent = _run(app, messages=messages)
+
+    assert [m["type"] for m in sent].count("http.response.start") == 1
+    assert sent[0]["status"] == 200

@@ -95,6 +95,25 @@ def test_issue_registers_the_refresh_keys(fake_redis):
     )
 
 
+def test_issue_refresh_token_handles_expired_family_and_clamps_ttl_to_one(fake_redis):
+    """A rotation minted right at the family end still decodes and gets a 1s Redis TTL."""
+    with freeze_time("2026-01-01 12:00:00"):
+        past_auth_time = time.time() - settings.REFRESH_SESSION_MAX_DAYS * 86400 - 1
+        token = asyncio.run(issue_refresh_token(7, family="fam-end", auth_time=past_auth_time))
+
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET_KEY.get_secret_value(),
+            algorithms=[settings.JWT_ALGORITHM],
+            options={"verify_exp": False},
+        )
+        assert payload["exp"] < time.time()
+        assert fake_redis.ttl(f"refresh_active:{payload['jti']}") == 1
+        assert fake_redis.ttl("refresh_family:fam-end") == 1
+        with pytest.raises(RefreshTokenError):
+            _rotate(token)
+
+
 def test_rotate_returns_a_new_pair_in_the_same_family(db_session, fake_redis):
     user = _make_user(db_session)
     token = asyncio.run(issue_refresh_token(user.id))
@@ -234,6 +253,15 @@ def test_revoking_a_signed_token_without_a_family_is_a_no_op():
     assert asyncio.run(revoke_refresh_token(token)) is True
 
 
+def test_revoking_a_signed_token_with_an_empty_family_is_a_no_op():
+    token = jwt.encode(
+        {"sub": "1", "type": "refresh", "family": "", "exp": int(time.time()) + 60},
+        settings.JWT_SECRET_KEY.get_secret_value(),
+        algorithm=settings.JWT_ALGORITHM,
+    )
+    assert asyncio.run(revoke_refresh_token(token)) is True
+
+
 def test_revoke_reports_false_when_redis_cannot_be_told(unreachable):
     token = create_refresh_token(7)
 
@@ -349,6 +377,19 @@ def test_an_access_token_that_expired_on_the_way_is_still_blacklisted(fake_redis
         key = f"blacklist:jti:{_jti(token)}"
         assert fake_redis.get(key) == "1"
         assert 0 < fake_redis.ttl(key) <= 1
+
+
+def test_logout_clamps_subsecond_remaining_ttl_to_one_second(fake_redis):
+    with freeze_time("2026-01-01 12:00:00") as clock:
+        token = create_access_token(1)
+        clock.tick(
+            timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES) - timedelta(milliseconds=500)
+        )
+        asyncio.run(logout(token, "garbage"))
+
+        key = f"blacklist:jti:{_jti(token)}"
+        assert fake_redis.get(key) == "1"
+        assert fake_redis.ttl(key) == 1
 
 
 def test_logout_with_a_token_that_does_not_verify_raises(fake_redis):

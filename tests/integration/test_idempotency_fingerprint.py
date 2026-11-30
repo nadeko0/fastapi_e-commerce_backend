@@ -89,6 +89,15 @@ def test_the_fingerprint_is_canonical():
     assert a != request_fingerprint(operation="pay", body={"amount": "1.01", "token": "t"})
 
 
+def test_request_fingerprint_matches_golden_digest():
+    """Pins canonical JSON separators and ASCII escaping so stored DB fingerprints stay stable."""
+    digest = request_fingerprint(
+        operation="pay",
+        body={"amount": "19.99", "currency": "USD", "note": "café"},
+    )
+    assert digest == "dec9ae40f189a26b4c30b702efd921abd5475fff4d8894c984e72943e05e3ee6"
+
+
 def test_ensure_same_request():
     fingerprint = request_fingerprint(a=1)
     ensure_same_request(None, fingerprint)

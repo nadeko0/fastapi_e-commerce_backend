@@ -103,3 +103,12 @@ def test_header_read_from_request_attribute():
     request = SimpleNamespace(**{cc.HEADER_REQUEST_ID: "attr"})
     assert cc._header(request, cc.HEADER_REQUEST_ID) == "attr"
     assert cc._header(None, cc.HEADER_REQUEST_ID) is None
+
+
+def test_an_empty_header_value_is_no_id():
+    # A header published as "" (an id that was never set) is not an id: the
+    # task then gets a fresh request id and no trace id, not a "" trace id.
+    context, _ = _run({cc.HEADER_REQUEST_ID: "rid", cc.HEADER_TRACE_ID: ""})
+
+    assert context == RequestContext("rid")
+    assert context.trace_id is None

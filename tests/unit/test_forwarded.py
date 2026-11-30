@@ -98,3 +98,54 @@ def test_lifespan_passes_through(monkeypatch):
     monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.0/8"])
     seen = _call(("10.0.0.5", 40000), forwarded_for="198.51.100.1", scope_type="lifespan")
     assert seen["client"] == ("10.0.0.5", 40000)
+
+
+def test_a_hop_after_an_empty_one_is_still_collected(monkeypatch):
+    # "a,,b": the empty hop is skipped, not the end of the list.
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", [])
+    seen = _call(("198.51.100.2", 0), forwarded_for="6.6.6.6,,198.51.100.2")
+    assert seen["client"] is None
+
+
+@pytest.mark.parametrize("entry", ["[", "[2001:db8::1", "x]"])
+def test_a_malformed_bracket_entry_is_not_an_error(monkeypatch, entry):
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", [])
+    seen = _call(("203.0.113.7", 40000), forwarded_for=entry)
+    assert seen["client"] == ("203.0.113.7", 40000)
+
+
+def test_a_trusted_entry_that_is_not_an_address_is_kept_as_written(monkeypatch):
+    # TRUSTED_PROXIES is not validated; uvicorn takes such an entry as a literal.
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.0/8", "proxy.internal"])
+    seen = _call(("proxy.internal", 40000), forwarded_for="198.51.100.1")
+    assert seen["client"][0] == "198.51.100.1"
+
+
+def _post_through(client, forwarded_for, body):
+    """Run a request with a body through the middleware; return what the
+    downstream app read via `receive` and the client it saw."""
+    seen = {}
+
+    async def downstream(scope, receive, send):
+        seen["client"] = scope["client"]
+        seen["body"] = (await receive())["body"]
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "client": client,
+        "headers": [(b"x-forwarded-for", forwarded_for.encode("latin-1"))],
+        "scheme": "http",
+    }
+    asyncio.run(ForwardedClientMiddleware(downstream)(scope, receive, None))
+    return seen
+
+
+def test_a_post_body_reaches_the_app_through_a_trusted_proxy(monkeypatch):
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.0/8"])
+    seen = _post_through(("10.0.0.5", 40000), "198.51.100.1", b'{"a": 1}')
+    assert seen["client"][0] == "198.51.100.1"
+    assert seen["body"] == b'{"a": 1}'

@@ -1278,3 +1278,189 @@ def test_new_one_call_pending_row_uses_pending_1c_prefix_and_retries_with_confir
     assert len(StripePaymentProvider._create_calls) == 1
     assert StripePaymentProvider._create_calls[0]["confirm"] is True
     assert StripePaymentProvider._confirm_calls == []
+
+
+def test_pay_3ds_response_and_replay_preserve_fields_and_requires_action(shop):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    key = new_key()
+
+    first = shop.pay(buyer, order["id"], token=PAY_3DS, key=key)
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["status"] == "requires_action"
+    assert first_body["requires_action"] is True
+    assert first_body["payment_method"] == "stripe"
+    assert first_body["currency"] == "USD"
+    assert first_body["payment_method_token"] == PAY_3DS
+    assert first_body["client_secret"]
+
+    replay = shop.pay(buyer, order["id"], token=PAY_3DS, key=key)
+    assert replay.status_code == 200, replay.text
+    replay_body = replay.json()
+    assert replay_body["status"] == "requires_action"
+    assert replay_body["requires_action"] is True
+    assert replay_body["payment_method"] == "stripe"
+    assert replay_body["currency"] == "USD"
+    assert replay_body["client_secret"] == first_body["client_secret"]
+
+
+def test_pay_paid_response_and_replay_preserve_client_secret_and_fields(shop):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    key = new_key()
+
+    first = shop.pay(buyer, order["id"], key=key)
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    provider_intent = StripePaymentProvider._intents_by_id[first_body["transaction_id"]]
+    assert first_body["status"] == "paid"
+    assert first_body["requires_action"] is False
+    assert first_body["client_secret"] == provider_intent.client_secret
+    assert first_body["client_secret"]
+
+    replay = shop.pay(buyer, order["id"], key=key)
+    assert replay.status_code == 200, replay.text
+    replay_body = replay.json()
+    assert replay_body["status"] == "paid"
+    assert replay_body["requires_action"] is False
+    assert replay_body["payment_method"] == "stripe"
+    assert replay_body["currency"] == "USD"
+    assert replay_body["client_secret"] == first_body["client_secret"]
+
+
+def test_pay_sends_order_id_metadata_to_provider(shop):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+
+    response = shop.pay(buyer, order["id"])
+
+    assert response.status_code == 200, response.text
+    intent = StripePaymentProvider._intents_by_id[response.json()["transaction_id"]]
+    assert intent.metadata == {"order_id": str(order["id"])}
+
+
+def test_pay_provider_idempotency_error_returns_idempotency_key_in_use_problem(shop, monkeypatch):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    _provider_raises(
+        monkeypatch,
+        "create_payment_intent",
+        IdempotencyError("Keys for idempotent requests can only be used once"),
+    )
+
+    response = shop.pay(buyer, order["id"])
+
+    assert response.status_code == 409
+    assert response.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
+
+
+def test_pay_declined_stores_client_secret_for_replay(shop):
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    key = new_key()
+
+    declined = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
+    assert declined.status_code == 422
+
+    [attempt] = shop.payments(order["id"])
+    assert attempt.client_secret
+    assert attempt.client_secret == StripePaymentProvider._intents_by_id[attempt.payment_intent_id].client_secret
+
+    replay = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["status"] == "failed"
+    assert replay.json()["client_secret"] == attempt.client_secret
+
+
+def test_legacy_pending_row_without_cached_intent_sends_payment_method_and_stores_secret(shop):
+    """Pre-7.1.0 timeout before Stripe cached the create must still pass payment_method and save client_secret."""
+    from app.core.idempotency import request_fingerprint
+
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    order_row = shop.order(order["id"])
+    key = new_key()
+
+    shop.db.add(Payment(
+        order_id=order["id"],
+        provider="stripe",
+        payment_intent_id="pending-legacy0002",
+        idempotency_key=key,
+        idempotency_fingerprint=request_fingerprint(
+            operation="pay",
+            body={
+                "amount": str(order_row.total_amount),
+                "currency": None,
+                "payment_method_token": "pm_card_visa",
+            },
+        ),
+        amount=1999,
+        currency="USD",
+        status="unknown",
+    ))
+    shop.db.commit()
+
+    retried = shop.pay(buyer, order["id"], key=key)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "paid"
+    assert retried.json()["client_secret"]
+
+    replay = shop.pay(buyer, order["id"], key=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["client_secret"] == retried.json()["client_secret"]
+
+
+def test_legacy_unconfirmed_3ds_intent_retry_sends_return_url(shop):
+    """Retrying an unconfirmed 3DS PaymentIntent must pass return_url to confirm_payment_intent."""
+    from app.core.config import settings
+    from app.core.idempotency import request_fingerprint
+    from app.services.payment.attempts import _provider_idempotency_key
+
+    product = shop.product(price="19.99")
+    buyer = shop.buyer()
+    order = shop.order_of(buyer, product)
+    order_row = shop.order(order["id"])
+    key = new_key()
+    provider_key = _provider_idempotency_key("pay", order_row, key)
+
+    intent = StripePaymentProvider().create_payment_intent(
+        amount=1999,
+        currency="USD",
+        idempotency_key=provider_key,
+        payment_method=PAY_3DS,
+        metadata={"order_id": str(order["id"])},
+    )
+    shop.db.add(Payment(
+        order_id=order["id"],
+        provider="stripe",
+        payment_intent_id=intent.id,
+        idempotency_key=key,
+        idempotency_fingerprint=request_fingerprint(
+            operation="pay",
+            body={
+                "amount": str(order_row.total_amount),
+                "currency": None,
+                "payment_method_token": PAY_3DS,
+            },
+        ),
+        amount=1999,
+        currency="USD",
+        status="unknown",
+        client_secret=intent.client_secret,
+    ))
+    shop.db.commit()
+
+    retried = shop.pay(buyer, order["id"], token=PAY_3DS, key=key)
+    assert retried.status_code == 200, retried.text
+    body = retried.json()
+    assert body["status"] == "requires_action"
+    assert body["next_action"]["redirect_to_url"]["return_url"] == (
+        f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
+    )

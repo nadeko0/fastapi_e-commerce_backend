@@ -669,6 +669,20 @@ def test_a_secure_cookie_is_not_carried_over_plain_http(client, db_session):
     assert _cart(client)["items"] == []
 
 
+def test_clearing_guest_cookie_preserves_security_attributes(browser, db_session):
+    """A __Host- cookie deletion without Secure/HttpOnly/SameSite/Path is
+    rejected by browsers, leaving the stale guest cookie behind."""
+    (product,) = _products(db_session, 1)
+    guest = browser()
+    _add(guest, product.id, 1)
+
+    cleared = guest.delete(CART_PREFIX)
+
+    _assert_cookie_cleared(cleared)
+    attributes = {part.strip().lower() for part in _set_cookie(cleared).split(";")[1:]}
+    assert {"httponly", "secure", "samesite=lax", "path=/", "max-age=0"} <= attributes
+
+
 # ---------------------------------------------------------------------------
 # Merge at login
 # ---------------------------------------------------------------------------
