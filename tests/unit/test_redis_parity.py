@@ -9,6 +9,7 @@ formats and the error mapping.
 
 import asyncio
 import json
+import logging
 
 import fakeredis
 import pytest
@@ -16,7 +17,9 @@ from redis.exceptions import RedisError
 
 import app.services.redis_async as redis_async
 import app.services.redis_codec as codec
+from app.core.config import settings
 from app.schemas.cart import CartOwner, new_guest_cart_id
+from app.schemas.category import CategoryTreeResponse
 from app.schemas.common import Cart
 from app.services.redis import RedisService
 from app.services.redis_async import AsyncRedisService, TokenStateUnavailable, get_cache_service
@@ -156,6 +159,52 @@ def test_guest_cart_has_the_guest_ttl_and_is_deleted_when_emptied(svc, raw, monk
     assert raw.exists(guest.key) == 0
 
 
+UNREADABLE_CART = '{"items": this is not a cart}'
+
+
+def test_an_unreadable_account_cart_is_kept_beside_the_new_one(svc, raw, caplog):
+    raw.set("cart:7", UNREADABLE_CART, ex=600)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.redis"):
+        cart = _add(svc, 7)
+
+    assert cart.items["1"].quantity == 1
+    assert svc.get_cart(7).items["1"].quantity == 1
+    assert raw.get("cart:7:unreadable") == UNREADABLE_CART
+    assert 0 < raw.ttl("cart:7:unreadable") <= int(codec.cart_ttl().total_seconds())
+    warnings = [
+        r for r in caplog.records
+        if r.name == "app.services.redis" and "account 7" in r.getMessage()
+    ]
+    assert warnings
+    assert UNREADABLE_CART not in caplog.text
+
+
+def test_an_unreadable_guest_cart_is_kept_beside_the_new_one(svc, raw, caplog):
+    guest = CartOwner.guest(new_guest_cart_id())
+    raw.set(guest.key, UNREADABLE_CART, ex=600)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.redis"):
+        _add(svc, guest)
+
+    assert svc.get_cart(guest).items["1"].quantity == 1
+    assert raw.get(f"{guest.key}:unreadable") == UNREADABLE_CART
+    assert 0 < raw.ttl(f"{guest.key}:unreadable") <= int(
+        codec.cart_ttl(guest).total_seconds()
+    )
+    assert "a guest" in caplog.text
+    assert UNREADABLE_CART not in caplog.text
+    # The guest id is the cookie value that owns the cart: it never reaches the log.
+    assert guest.guest_id not in caplog.text
+
+
+def test_a_readable_cart_leaves_no_unreadable_copy(svc, raw):
+    _add(svc, 8)
+    _add(svc, 8)
+
+    assert raw.exists("cart:8:unreadable") == 0
+
+
 def test_guest_without_an_identifier_has_no_cart(svc):
     anonymous = CartOwner.guest(None)
 
@@ -176,6 +225,10 @@ def test_update_and_delete_cart(svc, raw):
 
     assert svc.update_cart(cart)
     assert raw.exists("cart:7") == 1
+    assert 0 < raw.ttl("cart:7") <= settings.REDIS_CART_TTL_DAYS * 86400
+    stored = svc.get_cart(7)
+    assert stored is not None
+    assert stored.expires_at > stored.updated_at
     assert svc.delete_cart(7) is True
     assert svc.delete_cart(7) is False
 
@@ -203,6 +256,36 @@ def test_merge_with_no_guest_cart_writes_nothing(svc, raw):
     assert raw.exists("cart:7") == 0
 
 
+def test_merge_empty_guest_cart_deletes_only_the_guest_cart(svc, raw):
+    guest = CartOwner.guest(new_guest_cart_id())
+    raw.set(guest.key, codec.serialize(svc.empty_cart(guest)), ex=60)
+
+    assert svc.merge_guest_cart(guest.guest_id, 7) is True
+
+    assert raw.exists(guest.key) == 0
+    assert raw.exists("cart:7") == 0
+
+
+def test_merge_overflow_keeps_remainder_with_guest_ttl(svc, raw, monkeypatch):
+    monkeypatch.setattr(settings, "CART_MAX_LINES", 2)
+    guest = CartOwner.guest(new_guest_cart_id())
+    _add(svc, 7, product_id=1, quantity=1)
+    _add(svc, guest, product_id=2, quantity=1)
+    _add(svc, guest, product_id=3, quantity=1)
+
+    assert svc.merge_guest_cart(guest.guest_id, 7) is False
+
+    expected_guest_ttl = settings.REDIS_GUEST_CART_TTL_DAYS * 86400
+    guest_ttl = raw.ttl(guest.key)
+    assert expected_guest_ttl - 60 <= guest_ttl <= expected_guest_ttl
+    account_cart = svc.get_cart(7)
+    remainder_cart = svc.get_cart(guest)
+    assert account_cart is not None
+    assert account_cart.expires_at > account_cart.updated_at
+    assert remainder_cart is not None
+    assert remainder_cart.expires_at > remainder_cart.updated_at
+
+
 def test_remove_ordered_items_subtracts_and_deletes_when_nothing_is_left(svc, raw):
     _add(svc, 7, product_id=1, quantity=3)
     _add(svc, 7, product_id=2, quantity=1)
@@ -211,7 +294,9 @@ def test_remove_ordered_items_subtracts_and_deletes_when_nothing_is_left(svc, ra
 
     assert svc.remove_ordered_items_atomic(7, ordered) is True
 
+    assert 0 < raw.ttl("cart:7") <= settings.REDIS_CART_TTL_DAYS * 86400
     cart = svc.get_cart(7)
+    assert cart.expires_at > cart.updated_at
     assert {k: v.quantity for k, v in cart.items.items()} == {"1": 2}
 
     assert svc.remove_ordered_items_atomic(7, cart) is True
@@ -273,8 +358,9 @@ def test_blacklist_uses_the_shared_key_and_is_seen_by_both(svc, raw):
     assert RedisService().is_blacklisted("t") is True
 
 
-def test_mark_once_is_true_only_the_first_time(svc):
+def test_mark_once_is_true_only_the_first_time(svc, raw):
     assert svc.mark_once("once:k", 60) is True
+    assert 0 < raw.ttl("once:k") <= 60
     assert svc.mark_once("once:k", 60) is False
 
 
@@ -283,6 +369,7 @@ def test_refresh_token_lifecycle_and_keys(svc, raw):
     assert svc.register_refresh_token("j2", 7, "fam", 300)
 
     assert json.loads(raw.get("refresh_active:j1")) == {"user_id": 7, "family": "fam"}
+    assert 0 < raw.ttl("refresh_active:j1") <= 300
     assert raw.smembers("refresh_family:fam") == {"j1", "j2"}
     assert raw.smembers("refresh_user:7") == {"fam"}
     assert 0 < raw.ttl("refresh_family:fam") <= 300
@@ -292,6 +379,7 @@ def test_refresh_token_lifecycle_and_keys(svc, raw):
     assert svc.consume_refresh_token("never-issued") is None
 
     assert svc.revoke_refresh_family("fam") is True
+    assert 0 < raw.ttl("refresh_revoked:fam") <= settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
     assert raw.exists("refresh_active:j2", "refresh_family:fam") == 0
 
 
@@ -304,6 +392,21 @@ def test_revoke_user_refresh_families_ends_every_chain(svc, raw):
 
     assert raw.exists("refresh_active:a", "refresh_active:b", "refresh_user:7") == 0
     assert raw.exists("refresh_active:c") == 1
+
+
+def test_revoke_user_refresh_families_returns_false_when_family_revocation_fails(
+    svc, raw, monkeypatch
+):
+    svc.register_refresh_token("a", 7, "f1", 300)
+
+    def _fail_set(*_args, **_kwargs):
+        raise RedisError("write failed")
+
+    monkeypatch.setattr(fakeredis.FakeRedis, "set", _fail_set)
+    monkeypatch.setattr(fakeredis.FakeAsyncRedis, "set", _fail_set)
+
+    assert svc.revoke_user_refresh_families(7) is False
+    assert raw.exists("refresh_user:7") == 1
 
 
 # --- Cache -------------------------------------------------------------------
@@ -321,12 +424,11 @@ def test_product_cache_round_trip_and_invalidate(svc, raw):
 
 
 def test_category_tree_round_trip_and_invalid_payloads_are_dropped(svc, raw):
-    from app.schemas.category import CategoryTreeResponse
-
     tree = CategoryTreeResponse(tree=[], total_categories=0, max_depth=0)
     assert svc.get_cached_category_tree() is None
     assert svc.cache_category_tree(tree)
     assert raw.exists("category:tree") == 1
+    assert 0 < raw.ttl("category:tree") <= settings.REDIS_PRODUCT_CACHE_TTL_HOURS * 3600
     assert svc.get_cached_category_tree() == tree
 
     for bad in ("not json", "[1, 2]"):
@@ -380,6 +482,12 @@ def broken(monkeypatch):
         (lambda s: s.revoke_refresh_family("f"), False),
         (lambda s: s.revoke_user_refresh_families(7), False),
         (lambda s: s.cache_product(1, {}), False),
+        (
+            lambda s: s.cache_category_tree(
+                CategoryTreeResponse(tree=[], total_categories=0, max_depth=0)
+            ),
+            False,
+        ),
         (lambda s: s.get_cached_product(1), None),
         (lambda s: s.get_cached_category_tree(), None),
         (lambda s: s.invalidate_category_cache(), False),

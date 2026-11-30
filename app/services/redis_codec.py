@@ -193,10 +193,19 @@ def load_or_create_cart(user_id: CartOwnerRef, cart_data: str | None) -> Cart:
 @dataclass
 class CartWrite:
     """What a transaction body decided: store `cart` under the key with
-    `ttl`, or delete the key (`cart` is None)."""
+    `ttl`, or delete the key (`cart` is None). `unreadable` is the raw value
+    that was stored under the key but could not be read, to keep beside the
+    new cart instead of overwriting it."""
 
     cart: Cart | None = None
     ttl: timedelta | None = None
+    unreadable: str | None = None
+
+
+def unreadable_cart_key(cart_key: str) -> str:
+    """Where a cart value that could not be read is kept when a mutation
+    replaces it."""
+    return f"{cart_key}:unreadable"
 
 
 def plan_cart_mutation(
@@ -208,10 +217,21 @@ def plan_cart_mutation(
     Raises CartNotFoundError when `must_exist` and nothing is stored, and
     whatever `mutator` raises; nothing is written then. A guest's cart that
     the mutation leaves empty is deleted rather than stored: Redis holds a
-    guest cart only while it has lines in it."""
+    guest cart only while it has lines in it. A value that is stored but
+    cannot be read is carried in the write, to be kept under its own key
+    rather than lost to the first write."""
     if must_exist and not cart_data:
         raise CartNotFoundError()
-    cart = load_or_create_cart(owner, cart_data)
+    cart = load_cart(owner, cart_data)
+    unreadable = None
+    if cart is None:
+        if cart_data:
+            unreadable = cart_data
+            # A guest's key holds its cookie value, which gives the cart away:
+            # only an account cart is named.
+            whose = f"account {owner.user_id}" if owner.user_id is not None else "a guest"
+            logger.warning("The stored cart of %s cannot be read; kept under :unreadable", whose)
+        cart = empty_cart(owner)
     mutator(cart)
     # This write re-arms the key's TTL, so expires_at moves with it;
     # it used to keep the value from the day the cart was created.
@@ -219,7 +239,7 @@ def plan_cart_mutation(
     cart.expires_at = utc_now() + ttl
     if owner.is_guest and not cart.items:
         return CartWrite(), cart
-    return CartWrite(cart=cart, ttl=ttl), cart
+    return CartWrite(cart=cart, ttl=ttl, unreadable=unreadable), cart
 
 
 def add_mutator(

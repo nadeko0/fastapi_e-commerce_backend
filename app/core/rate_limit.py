@@ -60,6 +60,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.status import HTTP_429_TOO_MANY_REQUESTS, HTTP_503_SERVICE_UNAVAILABLE
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.audit import audit
 from app.core.config import RATE_LIMIT_PATTERN, settings
 from app.core.errors import Problem, ProblemType
 from app.core.probes import PROBE_PATHS
@@ -307,6 +308,18 @@ def too_many_requests(message: str, retry_after: int) -> Problem:
     )
 
 
+def _audit_exceeded(operation: tuple[str, str], limit: str) -> None:
+    """One WARNING on app.audit per refusal: the operation (method and route
+    template, never the raw URL) and the limit that applied, nothing about
+    the caller."""
+    audit(
+        "rate_limit.exceeded",
+        level=logging.WARNING,
+        operation=f"{operation[0]} {operation[1]}",
+        limit=limit,
+    )
+
+
 # --- 4. The per-request check ---------------------------------------------
 
 class RateLimiter:
@@ -345,6 +358,7 @@ class RateLimiter:
         )
         retry_after = _wait(count, ttl_ms, rate)
         if retry_after:
+            _audit_exceeded(operation, getattr(settings, setting))
             raise too_many_requests("Rate limit exceeded", retry_after)
 
 
@@ -494,6 +508,9 @@ async def check_login_attempt(email: str, request: Request) -> None:
         raise login_unavailable() from e
     retry_after = _wait(count, ttl_ms, rate)
     if retry_after:
+        route = request.scope.get("route")
+        operation = (request.method, route.path if route is not None else request.url.path)
+        _audit_exceeded(operation, getattr(settings, setting))
         error = too_many_requests("Too many failed login attempts", retry_after)
         # The policy that refused it, not the route's (RateLimitFieldsMiddleware
         # keeps fields the response already has).

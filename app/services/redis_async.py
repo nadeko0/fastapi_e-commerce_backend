@@ -269,6 +269,11 @@ class AsyncRedisService:
                 pipe.delete(cart_key)
             else:
                 pipe.set(cart_key, codec.serialize(write.cart), ex=write.ttl)
+                if write.unreadable is not None:
+                    assert write.ttl is not None
+                    pipe.set(
+                        codec.unreadable_cart_key(cart_key), write.unreadable, ex=write.ttl
+                    )
             outcome["cart"] = cart
 
         try:

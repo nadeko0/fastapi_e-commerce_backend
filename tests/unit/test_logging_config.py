@@ -211,6 +211,24 @@ def test_a_record_without_an_exception_has_no_exception_field(configure, capsys)
     assert "exception" not in records[0]
 
 
+def test_a_record_with_stack_info_writes_it_as_stack_info(configure, capsys):
+    configure(ENVIRONMENT="production")
+    capsys.readouterr()
+    logging.getLogger("app.api.v1.users").warning("with a stack", stack_info=True)
+    records = _stdout_records(capsys)
+    assert len(records) == 1
+    assert records[0]["stack_info"].startswith("Stack (most recent call last)")
+
+
+def test_a_record_without_stack_info_has_no_stack_info_key(configure, capsys):
+    configure(ENVIRONMENT="production")
+    capsys.readouterr()
+    logging.getLogger("app.api.v1.users").warning("no stack")
+    records = _stdout_records(capsys)
+    assert len(records) == 1
+    assert "stack_info" not in records[0]
+
+
 def test_a_value_json_cannot_encode_is_written_as_its_str(configure, capsys):
     configure(ENVIRONMENT="production")
     capsys.readouterr()
@@ -286,3 +304,44 @@ def test_non_ascii_message_is_written_without_unicode_escapes(configure, capsys)
     assert text in lines[0]
     assert "\\u" not in lines[0]
     assert json.loads(lines[0])["message"] == text
+
+
+def _file_handler():
+    (handler,) = [h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler)]
+    return handler
+
+
+def test_file_handler_rotates_at_100_mb_and_keeps_5_backups(configure):
+    configure(ENVIRONMENT="production")
+    handler = _file_handler()
+    assert handler.maxBytes == 100 * 1024 * 1024
+    assert handler.backupCount == 5
+
+
+def test_file_handler_writes_utf_8_whatever_the_locale(configure):
+    path = configure(ENVIRONMENT="production")
+    assert _file_handler().encoding == "utf-8"
+    logging.getLogger("app.x").info("Заказ оплачен é")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    assert "Заказ оплачен é" in path.read_bytes().decode("utf-8")
+
+
+def test_development_writes_info_from_third_party_loggers(configure):
+    path = configure(ENVIRONMENT="development")
+    assert logging.getLogger().level == logging.INFO
+    logging.getLogger("thirdparty.lib").info("sql echo line")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    assert "sql echo line" in path.read_text(encoding="utf-8")
+
+
+def test_production_root_level_is_warning(configure):
+    configure(ENVIRONMENT="production")
+    assert logging.getLogger().level == logging.WARNING
+
+
+def test_startup_line_is_written_by_the_module_logger_in_production(configure):
+    path = configure(ENVIRONMENT="production")
+    startup = [r for r in _records(path) if r["message"].startswith("Starting application")]
+    assert [r["logger"] for r in startup] == ["app.core.logging_config"]

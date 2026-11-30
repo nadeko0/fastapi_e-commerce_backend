@@ -43,6 +43,8 @@ class JSONFormatter(logging.Formatter):
                 payload["trace_id"] = context.trace_id
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
+        if record.stack_info:
+            payload["stack_info"] = self.formatStack(record.stack_info)
 
         extra = {
             key: value

@@ -6,6 +6,8 @@ The suite runs with RATE_LIMIT_ENABLED=false (tests/conftest.py); every test
 here that wants the limiter switches it on.
 """
 
+import logging
+
 import pytest
 from conftest import TestingSessionLocal
 from fastapi.testclient import TestClient
@@ -104,6 +106,27 @@ def test_limit_answers_429_with_retry_after_and_recovers(client, limits):
 
         clock.tick(51)
         assert client.get(f"{API}/categories").status_code == 200
+
+
+def test_a_429_writes_one_audit_line_with_the_operation_and_limit(
+    client, limits, caplog, valid_registration_payload
+):
+    alice = auth_header(client, valid_registration_payload)
+    caller = TestClient(app, client=("203.0.113.7", 50000))
+    limits(RATE_LIMIT_DEFAULT="1/minute")
+    caplog.set_level(logging.INFO, logger="app.audit")
+
+    assert caller.get(f"{API}/users/me", headers=alice).status_code == 200
+    assert caller.get(f"{API}/users/me", headers=alice).status_code == 429
+
+    [event] = [r for r in caplog.records if r.name == "app.audit"]
+    assert event.levelno == logging.WARNING
+    assert event.event == "rate_limit.exceeded"
+    assert event.operation == "GET /users/me"
+    assert event.limit == "1/minute"
+    text = event.getMessage() + repr(event.__dict__)
+    assert "203.0.113.7" not in text
+    assert valid_registration_payload["email"] not in text
 
 
 def test_urls_of_one_route_share_a_counter(client, limits):
@@ -634,3 +657,16 @@ def test_ratelimit_fields_are_exposed_to_browsers(client, limits):
     response = client.get(f"{API}/categories", headers={"Origin": "http://localhost:3000"})
     exposed = response.headers["access-control-expose-headers"]
     assert "RateLimit" in exposed and "RateLimit-Policy" in exposed and "Retry-After" in exposed
+
+
+def test_two_methods_of_one_route_have_separate_counters(client, limits, valid_registration_payload):
+    alice = auth_header(client, valid_registration_payload)
+    limits(RATE_LIMIT_DEFAULT="2/minute")
+
+    assert client.get(f"{API}/users/me", headers=alice).status_code == 200
+    assert client.get(f"{API}/users/me", headers=alice).status_code == 200
+    assert client.get(f"{API}/users/me", headers=alice).status_code == 429
+    # PATCH /users/me is another operation: its own budget.
+    assert client.patch(
+        f"{API}/users/me", json={"full_name": "Alice A"}, headers=alice
+    ).status_code == 200

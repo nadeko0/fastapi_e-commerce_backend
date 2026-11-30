@@ -172,9 +172,6 @@ class RedisService:
         is written to Redis until a mutation stores it."""
         return codec.empty_cart(user_id)
 
-    def _load_or_create_cart(self, user_id: CartOwnerRef, cart_data: str | None) -> Cart:
-        return codec.load_or_create_cart(user_id, cart_data)
-
     def _atomic_mutate_cart(
         self, user_id: CartOwnerRef, mutator, must_exist: bool = False
     ) -> Cart | None:
@@ -214,6 +211,11 @@ class RedisService:
                 pipe.delete(cart_key)
             else:
                 pipe.set(cart_key, self._serialize(write.cart), ex=write.ttl)
+                if write.unreadable is not None:
+                    assert write.ttl is not None
+                    pipe.set(
+                        codec.unreadable_cart_key(cart_key), write.unreadable, ex=write.ttl
+                    )
             outcome['cart'] = cart
 
         try:

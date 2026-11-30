@@ -7,7 +7,8 @@ access log line of the same request. Failures and suspected attacks are
 WARNING, normal security-relevant changes INFO.
 
 Events: login.failed, refresh.replay, admin.denied, admin.action,
-password.reset, logout, gdpr.export_requested, gdpr.deletion_requested.
+password.reset, logout, gdpr.export_requested, gdpr.deletion_requested,
+rate_limit.exceeded.
 """
 
 import logging

@@ -415,7 +415,7 @@ async def get_cart(
     # outside the WATCH/MULTI guard the mutations use: an add landing
     # between the GET and that SETEX was overwritten, and a stored cart
     # that merely failed to parse was replaced for good. The first add
-    # creates the key (the cart mutations' _load_or_create_cart). For a guest
+    # creates the key (the cart mutations' load_or_create_cart). For a guest
     # without an identifier there is not even a read.
     try:
         cart = await redis.get_cart(owner)

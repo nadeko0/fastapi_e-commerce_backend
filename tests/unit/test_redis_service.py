@@ -476,6 +476,7 @@ def test_deserialize_cart_defaults_items_when_key_missing():
 
     assert cart is not None
     assert cart.items == {}
+    assert cart.expires_at > cart.created_at
 
 
 def test_deserialize_category_tree_recovers_from_json_string_payload():
@@ -487,6 +488,7 @@ def test_deserialize_category_tree_recovers_from_json_string_payload():
 
     assert tree is not None
     assert tree.total_categories == 0
+    assert tree.max_depth == 0
 
 
 def test_deserialize_category_tree_recovers_from_list_payload():
@@ -496,6 +498,7 @@ def test_deserialize_category_tree_recovers_from_list_payload():
 
     assert tree is not None
     assert tree.total_categories == 0
+    assert tree.max_depth == 0
 
 
 def test_cache_category_tree_deletes_key_when_setex_reports_failure(monkeypatch):
