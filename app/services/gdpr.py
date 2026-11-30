@@ -306,8 +306,8 @@ class GDPRService:
             # build still running sees the inactive account and keeps nothing.
             # Imported here: app.services.gdpr_export imports this module.
             from app.services.gdpr_export import delete_export_files
-            for request_id in export_ids:
-                delete_export_files(request_id)
+            for export_id in export_ids:
+                delete_export_files(export_id)
 
             # After the commit, as the cancel routes do (_drop_product_details,
             # close_attempts_at_provider). Inline rather than as a background
