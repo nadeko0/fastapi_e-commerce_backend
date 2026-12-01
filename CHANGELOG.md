@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [7.1.0] - 2026-12-01
 
 ### Added
 - `confirmation_token` (`ctoken_...`) optional request field on `POST /api/v1/orders/{order_id}/pay` as an alternative to `payment_method_token` (`pm_...`): clients must send exactly one of the two (422 otherwise), both are included in the idempotency request fingerprint, and the in-process mock provider accepts `ctoken_card_*` equivalents of its `pm_card_*` test cards.
