@@ -206,7 +206,22 @@ jobs:
           unset POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB POSTGRES_SERVER REDIS_HOST
           docker compose up -d --wait db redis
           docker compose --profile migrate run --rm migrate
-          docker compose up -d --wait api
+          docker compose up -d --wait api celery-worker
+          # No --wait: beat has no healthcheck, and --wait fails on such a service.
+          docker compose up -d celery-beat
+      # The worker's healthcheck pings it; beat has none, and a crash-looping
+      # container is restarted by its policy, so both must also show no restart.
+      # 7.1 before release: neither started in the image (an undeclared import).
+      - name: Check the Celery worker and beat stay up
+        run: |
+          unset POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB POSTGRES_SERVER REDIS_HOST
+          sleep 15
+          for service in celery-worker celery-beat; do
+            id=$(docker compose ps -q "$service")
+            state=$(docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' "$id")
+            echo "$service: $state"
+            [ "$state" = "running restarts=0" ]
+          done
       - name: Probe the running API
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/livez
@@ -219,7 +234,7 @@ jobs:
           if [ -f .env ]; then
             unset POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB POSTGRES_SERVER REDIS_HOST
             echo "::group::Compose logs"
-            docker compose logs --no-color api db redis
+            docker compose logs --no-color api celery-worker celery-beat db redis
             echo "::endgroup::"
           fi
       - name: Stop the compose stack

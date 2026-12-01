@@ -21,6 +21,10 @@ dependencies = [
     "stripe",
     "psycopg[binary]",
     "jinja2",
+    # kombu's Redis transport imports packaging (kombu/transport/redis.py)
+    # without declaring it. OpenTelemetry brought it in until 7.1 removed it;
+    # without this line the Celery worker and beat do not start in the image.
+    "packaging",
 ]
 
 [dependency-groups]
