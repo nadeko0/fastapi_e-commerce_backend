@@ -109,25 +109,6 @@ def test_generic_get_setex_and_delete():
     assert redis.get("custom:key") is None
 
 
-def test_delete_cart_removes_cart_key():
-    redis = _service()
-    from datetime import timedelta
-
-    from app.schemas.common import Cart
-
-    cart = Cart(
-        user_id=7,
-        items={},
-        created_at=utc_now(),
-        updated_at=utc_now(),
-        expires_at=utc_now() + timedelta(days=1),
-    )
-    redis.update_cart(cart)
-
-    assert redis.delete_cart(7) is True
-    assert redis.get_cart(7) is None
-
-
 def test_mark_once_returns_true_first_time_and_false_on_repeat():
     redis = _service()
 
@@ -277,27 +258,6 @@ def test_get_cart_fails_open_on_connection_error(monkeypatch):
     assert redis.get_cart(1) is None
 
 
-def test_update_cart_fails_open_on_connection_error(monkeypatch):
-    redis = _service()
-    _break(monkeypatch, redis, "set")
-    cart = Cart(
-        user_id=1,
-        items={},
-        created_at=utc_now(),
-        updated_at=utc_now(),
-        expires_at=utc_now() + timedelta(days=1),
-    )
-
-    assert redis.update_cart(cart) is False
-
-
-def test_delete_cart_fails_open_on_connection_error(monkeypatch):
-    redis = _service()
-    _break(monkeypatch, redis, "delete")
-
-    assert redis.delete_cart(1) is False
-
-
 def test_add_to_blacklist_fails_open_on_connection_error(monkeypatch):
     redis = _service()
     _break(monkeypatch, redis, "set")
@@ -403,7 +363,7 @@ def test_remove_ordered_items_tolerates_a_line_reduced_or_removed_meanwhile():
 def test_remove_ordered_items_is_a_no_op_when_the_cart_is_already_gone():
     redis = _service()
     ordered = _seed_cart(redis, 1, {(7, None): 2})
-    redis.delete_cart(1)
+    redis.remove_ordered_items_atomic(1, ordered)
 
     assert redis.remove_ordered_items_atomic(1, ordered) is True
     assert redis._redis.exists(redis._get_cart_key(1)) == 0

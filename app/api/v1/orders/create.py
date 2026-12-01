@@ -38,7 +38,7 @@ from app.models.order import Order
 from app.models.order_items import OrderItem
 from app.models.product import Product, ProductVariant
 from app.models.user import User
-from app.schemas.common import CartItem
+from app.schemas.common import CartItem, cart_unit_price
 from app.schemas.order import (
     ORDER_TOTAL_MAX,
     OrderCreate,
@@ -252,7 +252,7 @@ async def create_order(
     order = await _load_order_for_response(db, order.id)
 
     # Take out of the cart only what this order was built from, not the
-    # whole key: delete_cart() here also discarded anything added between
+    # whole key: deleting it here also discarded anything added between
     # the read at the top and this point, without it having been ordered.
     # The order is already committed, so a Redis failure cannot fail the
     # request - but the ordered lines are then still in the cart. A retry of
@@ -370,11 +370,7 @@ async def _add_order_line(db: AsyncSession, order: Order, item: CartItem) -> Dec
             detail=f"Product {item.product_id} requires a variant"
         )
 
-    price_at_time = (
-        variant.price_override
-        if variant and variant.price_override is not None
-        else product.price
-    )
+    price_at_time = cart_unit_price(product, variant)
 
     # Atomic conditional decrement instead of read-then-write: under
     # concurrent checkouts, two requests reading stock_quantity=1 and

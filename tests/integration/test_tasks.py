@@ -124,8 +124,8 @@ def _first_session_fails_on_statement(monkeypatch, fail_at):
 def test_no_periodic_task_sweeps_the_cart_keyspace():
     """Regression test (F-41): cleanup_expired_carts ran hourly, sent one TTL
     request per cart and guest-cart key and deleted only keys without an
-    expiry. Every cart write is a SETEX (update_cart, the atomic cart
-    mutations, merge_guest_cart, remove_ordered_items_atomic - their TTLs
+    expiry. Every cart write is a SETEX (the atomic cart mutations,
+    merge_guest_cart, remove_ordered_items_atomic - their TTLs
     are asserted in tests/unit/test_redis_service.py and the cart API
     tests), so it could never find anything, while its cost grew with the
     number of guest carts. Redis expires the keys itself."""

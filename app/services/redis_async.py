@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import RedisError
 
-from app.core.clock import utc_now
 from app.core.config import settings
 from app.schemas.cart import CartOwner, CartOwnerRef, as_cart_owner
 from app.schemas.common import Cart
@@ -225,27 +224,6 @@ class AsyncRedisService:
         except RedisError as e:
             self._handle_redis_error(f"get_cart: {str(e)}")
             raise
-
-    async def update_cart(self, cart: Cart) -> bool:
-        try:
-            assert cart.user_id is not None, "Cart must have an account owner"
-            cart_key = as_cart_owner(cart.user_id).key
-            assert cart_key is not None, "Account owner always has a key"
-            ttl = codec.cart_ttl()
-            cart.expires_at = utc_now() + ttl
-            return bool(await self._redis.set(cart_key, codec.serialize(cart), ex=ttl))
-        except RedisError as e:
-            self._handle_redis_error(f"update_cart: {str(e)}")
-            return False
-
-    async def delete_cart(self, user_id: int) -> bool:
-        try:
-            cart_key = as_cart_owner(user_id).key
-            assert cart_key is not None, "Account owner always has a key"
-            return bool(await self._redis.delete(cart_key))
-        except RedisError as e:
-            self._handle_redis_error(f"delete_cart: {str(e)}")
-            return False
 
     async def _atomic_mutate_cart(
         self, user_id: CartOwnerRef, mutator, must_exist: bool = False

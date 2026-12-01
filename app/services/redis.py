@@ -13,7 +13,6 @@ from typing import Any, Optional, cast
 # here and propagated as a raw, unhandled exception out of the request.
 from redis import ConnectionPool, Redis, RedisError
 
-from app.core.clock import utc_now
 from app.core.config import settings
 from app.schemas.cart import (
     CartOwner,
@@ -112,38 +111,14 @@ class RedisService:
             self._handle_redis_error(f"get_cart: {str(e)}")
             return None
 
-    def update_cart(self, cart: Cart) -> bool:
-        try:
-            assert cart.user_id is not None, "Cart must have an account owner"
-            cart_key = self._get_cart_key(cart.user_id)
-            assert cart_key is not None, "Account owner always has a key"
-            ttl = self._cart_ttl()
-            cart.expires_at = utc_now() + ttl
-            return bool(self._redis.set(
-                cart_key,
-                self._serialize(cart),
-                ex=ttl,
-            ))
-        except RedisError as e:
-            self._handle_redis_error(f"update_cart: {str(e)}")
-            return False
-
-    def delete_cart(self, user_id: int) -> bool:
-        try:
-            cart_key = self._get_cart_key(user_id)
-            assert cart_key is not None, "Account owner always has a key"
-            return bool(self._redis.delete(cart_key))
-        except RedisError as e:
-            self._handle_redis_error(f"delete_cart: {str(e)}")
-            return False
-
     # -- Atomic cart mutations -------------------------------------------
     #
-    # get_cart/update_cart above are a plain GET then SETEX with no
-    # compare-and-set guard: two concurrent mutations that both read the
-    # same base cart will both compute their own "new state", and whichever
-    # SETEX lands last silently clobbers the other (a lost update - e.g. two
-    # concurrent +1 add-to-cart calls collapsing to +1 instead of +2).
+    # get_cart above is a plain GET, and writing a cart back from it would
+    # be a plain SETEX with no compare-and-set guard: two concurrent
+    # mutations that both read the same base cart will both compute their
+    # own "new state", and whichever SETEX lands last silently clobbers the
+    # other (a lost update - e.g. two concurrent +1 add-to-cart calls
+    # collapsing to +1 instead of +2).
     #
     # The methods below fix this with WATCH/MULTI via redis-py's
     # `Redis.transaction()` helper: it watches the cart key, lets the
@@ -153,7 +128,8 @@ class RedisService:
     # cycle. A Lua script (EVAL) would do the same read-modify-write
     # server-side in one round trip and was considered, but this repo's
     # tests run against fakeredis, whose EVAL support requires the
-    # optional `lupa` dependency (not installed here) - WATCH/MULTI needs
+    # optional `lupa` package (a development dependency here; see
+    # pyproject.toml) - WATCH/MULTI needs
     # nothing extra and fakeredis implements it faithfully, so it's the
     # better fit for this codebase.
     #
@@ -370,7 +346,7 @@ class RedisService:
         checkout read it - out of the stored cart, once the order built
         from them is committed.
 
-        Checkout used to delete_cart() here, which also threw away whatever
+        Checkout used to delete the whole cart key here, which also threw away whatever
         had been added between its read and that delete without it ever
         being ordered. Subtracting only the ordered quantities leaves such
         late additions in the cart; when nothing else is left the key is

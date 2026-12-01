@@ -502,10 +502,16 @@ def test_each_document_keeps_its_effective_date_and_version_whatever_the_clock_s
         seen[label] = {name: client.get(f"{LEGAL_PREFIX}/{name}").json() for name in DOCUMENTS}
 
     assert seen["first"] == seen["second"]
-    for body in seen["first"].values():
-        assert body["version"] == "1.1"
-        assert body["last_updated"].startswith("2026-11-28T00:00:00")
-        assert "Last Updated: 2026-11-28" in body["content"]
+    expected = {
+        "privacy-policy": ("1.2", "2026-12-01"),
+        "terms-of-service": ("1.1", "2026-11-28"),
+        "cookie-policy": ("1.1", "2026-11-28"),
+    }
+    for name, body in seen["first"].items():
+        version, effective = expected[name]
+        assert body["version"] == version
+        assert body["last_updated"].startswith(f"{effective}T00:00:00")
+        assert f"Last Updated: {effective}" in body["content"]
 
 
 def test_the_terms_state_the_configured_store_currency_and_no_vat_claim(client, monkeypatch):

@@ -220,19 +220,6 @@ def test_get_cart_ignores_a_value_stored_for_another_owner(svc, raw):
     assert svc.get_cart(8) is None
 
 
-def test_update_and_delete_cart(svc, raw):
-    cart = svc.empty_cart(7)
-
-    assert svc.update_cart(cart)
-    assert raw.exists("cart:7") == 1
-    assert 0 < raw.ttl("cart:7") <= settings.REDIS_CART_TTL_DAYS * 86400
-    stored = svc.get_cart(7)
-    assert stored is not None
-    assert stored.expires_at > stored.updated_at
-    assert svc.delete_cart(7) is True
-    assert svc.delete_cart(7) is False
-
-
 def test_merge_guest_cart_moves_lines_and_deletes_the_guest_cart(svc, raw):
     guest = CartOwner.guest(new_guest_cart_id())
     _add(svc, guest, product_id=1, quantity=2)
@@ -470,8 +457,6 @@ def broken(monkeypatch):
 @pytest.mark.parametrize(
     "call, expected",
     [
-        (lambda s: s.update_cart(s.empty_cart(7)), False),
-        (lambda s: s.delete_cart(7), False),
         (lambda s: _add(s, 7), None),
         (lambda s: s.update_cart_quantity_atomic(7, 1, 1, 10), None),
         (lambda s: s.clear_cart_atomic(7), None),

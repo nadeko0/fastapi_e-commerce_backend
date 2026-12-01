@@ -7,15 +7,20 @@ from app.api.v1.legal import get_cookie_policy, get_privacy_policy, get_terms_of
 from app.core.config import settings
 from app.services.legal_documents import load_legal_document
 
-BUILTIN_DOCUMENTS = ("privacy-policy", "terms-of-service", "cookie-policy")
 
-
-@pytest.mark.parametrize("name", BUILTIN_DOCUMENTS)
-def test_builtin_documents_load_with_expected_version_and_date(name):
+@pytest.mark.parametrize(
+    "name, version, effective",
+    [
+        ("privacy-policy", "1.2", datetime(2026, 12, 1, tzinfo=UTC)),
+        ("terms-of-service", "1.1", datetime(2026, 11, 28, tzinfo=UTC)),
+        ("cookie-policy", "1.1", datetime(2026, 11, 28, tzinfo=UTC)),
+    ],
+)
+def test_builtin_documents_load_with_expected_version_and_date(name, version, effective):
     doc = load_legal_document(name)
 
-    assert doc.version == "1.1"
-    assert doc.effective_date == datetime(2026, 11, 28, tzinfo=UTC)
+    assert doc.version == version
+    assert doc.effective_date == effective
     assert "{last_updated}" in doc.text
 
 
@@ -70,6 +75,16 @@ def test_rendered_terms_and_privacy_reflect_legal_corrections():
     assert "Stripe" in privacy.content
     assert "Article 18" in privacy.content
     assert "GDPR Chapter V" in privacy.content
+
+
+def test_rendered_privacy_policy_shows_the_configured_deletion_grace_period(monkeypatch):
+    monkeypatch.setattr(settings, "DATA_DELETION_GRACE_PERIOD_DAYS", 3)
+
+    privacy = get_privacy_policy()
+
+    assert "grace period of 3 day(s)" in privacy.content
+    assert "about 10 years" not in privacy.content
+    assert "the tax and accounting law that applies to the store requires" in privacy.content
 
 
 def _operator_document(tmp_path, monkeypatch, raw: str, name: str = "terms") -> str:

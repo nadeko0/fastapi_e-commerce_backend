@@ -55,6 +55,7 @@ def get_privacy_policy():
         technical_contact=settings.TECHNICAL_CONTACT,
         company_email=settings.COMPANY_EMAIL,
         retention_days=settings.USER_DATA_RETENTION_DAYS,
+        deletion_grace_days=settings.DATA_DELETION_GRACE_PERIOD_DAYS,
     )
 
 
