@@ -1,3 +1,5 @@
+Historical report, as of version 6.0.0 (November 2026); later changes are in CHANGELOG.md.
+
 # Load, Concurrency, Chaos and Perimeter Audit: v6.0.0 on Two 2-vCPU Servers (November 2026)
 
 This report records an external audit of the FastAPI e-commerce backend at release **6.0.0** (commit `37e82970440502e4c7b090cb59a290ad11536940`), run on two Hetzner CPX22 servers between 2026-11-11 19:23 UTC and 2026-11-12 15:30 UTC. The audit drove the shipped container images through a perimeter and authorization pass, a real Stripe test-mode series, calibration, a 34-minute behavioural swarm, barrier races, open-model load (Vegeta, a k6 saturation-knee search and a 60-minute Soak), fault injection, and a final invariant audit of stock and money.

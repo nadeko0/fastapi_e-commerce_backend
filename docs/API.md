@@ -241,7 +241,7 @@ sequenceDiagram
 
 The webhook endpoint (`POST /api/v1/orders/webhooks/stripe`) operates without Bearer authentication. It verifies payload authenticity via the `Stripe-Signature` header and HMAC-SHA256 secret. Valid events are inserted into the `webhook_events` database table. Duplicate event deliveries are acknowledged with 200 OK (`{"status": "already_processed"}`). An asynchronous Celery task executes state reconciliation and updates the payment ledger. Each stored delivery writes one log line, `Stripe event <id> (<type>) stored`, carrying the request id.
 
-The handled event types are `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refunded` the five `charge.dispute.*` events (`created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`) and the two `radar.early_fraud_warning.*` events (`created`, `updated`), which are only recorded for an admin.
+The handled event types are `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refunded` the five `charge.dispute.*` events (`created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`) and the two `radar.early_fraud_warning.*` events (`created`, `updated`), which are recorded for admin review.
 
 ### Paying with a PaymentIntent
 
@@ -260,5 +260,9 @@ The handled event types are `payment_intent.succeeded`, `payment_intent.payment_
 Orders carry `dispute_status`, the status of the latest dispute on any of their payments, `null` when there is none. It appears in `GET /orders/{id}`, in the order history and in `GET /admin/orders`. `GET /admin/orders?has_dispute=true` lists the orders whose dispute is open or lost, `false` those without one. One log line is written when a dispute is first seen and each time its status changes. A lost dispute only flags the order (its `payment_status` becomes `refunded`): it is not cancelled and its stock is not returned. The manager corrects stock by hand with `PUT` or `PATCH /admin/products/{id}` (`stock_quantity`) or `/admin/products/{id}/variants/{variant_id}`.
 
 A dispute's `status` may also be `appeal_needs_response` or `appeal_under_review` (a chargeback being appealed); both count as open. `GET /orders/{order_id}/payments` (admin) shows each dispute's `evidence`, what the last `charge.dispute.*` event reported: `due_by`, `has_evidence`, `past_due`, `submission_count` and `submission_method` (`manual`, `smart_disputes`, `not_submitted`; Stripe may add values). It is `null` until an event carried it. Evidence itself is submitted in the Stripe Dashboard.
+
+### Early fraud warnings
+
+Stripe Radar's `radar.early_fraud_warning.created` and `.updated` events are stored per payment, by warning id. `GET /orders/{order_id}/payments` lists them under each payment's `fraud_warnings` (`id`, `fraud_type`, `actionable`, `reported_at`), and `GET /admin/payments` returns `has_fraud_warning` and accepts `has_fraud_warning=true|false`. A warning changes nothing by itself: the order, its payment status and its refunds stay as they are, and no refund is issued automatically. An admin reviews the warning in the Stripe Dashboard and decides.
 
 See also: [SECURITY.md](../SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PERFORMANCE.md](PERFORMANCE.md), [RESILIENCE.md](RESILIENCE.md), [reports/T3-schemathesis.md](reports/T3-schemathesis.md).

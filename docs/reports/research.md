@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Research on Testing Practice and Standards
 
 This document summarizes the research into software testing methodology, official library documentation, and industry standards conducted prior to the final testing campaign of release v4.0.0. The campaign structure, test profiles, exit criteria, and remediation packages (L1, L2, L3) were built directly upon these conclusions and their primary public sources.

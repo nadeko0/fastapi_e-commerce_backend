@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T4: End-to-End Black-Box Verification (Live Stripe)
 
 Unit tests prove that individual functions work in theory; end-to-end tests prove that real transactions complete without dropping funds into the ether. Stage T4 drives black-box user journeys against Stripe test mode, delivering webhooks via the Stripe CLI to confirm payment, refund, and reconciliation integrity.

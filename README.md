@@ -8,21 +8,21 @@
 ![Redis](https://img.shields.io/badge/Redis-8.8-DC382D)
 [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE)
 
-![tests](https://img.shields.io/badge/tests-6%2C919%20cases-brightgreen)
-![coverage](https://img.shields.io/badge/coverage%20(7.0.0)-99.0%25-brightgreen)
+![tests](https://img.shields.io/badge/tests-7%2C320%20cases-brightgreen)
+![coverage](https://img.shields.io/badge/coverage%20(7.1.0)-99.4%25-brightgreen)
 ![payment layer](https://img.shields.io/badge/payment%20layer-100%25%20lines%20%2B%20branches-brightgreen)
-![mutation score](https://img.shields.io/badge/mutation%20score%20(6.0.0)-98.8%25-brightgreen)
+![mutation score](https://img.shields.io/badge/mutation%20score%20(7.1.0%2C%20all%20of%20app%2F)-83.8%25-brightgreen)
 
 A backend for an online shop: catalog, carts, orders, Stripe payments, refunds and disputes, an admin API and GDPR tooling. It is a **foundation to build a store on**, not a demo: the catalog is product-neutral, and there is deliberately no frontend.
 
-What makes it worth a look is less the feature list than how it was checked. The test suite runs 6,919 cases from 2,795 test functions on SQLite and PostgreSQL, and the final 4.0 line went through a full release campaign: fuzzing from the OpenAPI schema, end-to-end runs against Stripe's test mode, load and soak tests, chaos experiments (pull the plug on Redis, freeze PostgreSQL, kill a worker mid-payment), a DAST scan, mutation testing and a deployment on a real server. Defects found were fixed or are listed in docs/LIMITATIONS.md, and the reports are in this repository.
+What makes it worth a look is less the feature list than how it was checked. The test suite runs 7,320 cases from 3,115 test functions on SQLite and PostgreSQL, including 54 live Stripe cases. The 4.0 line went through a full release campaign: fuzzing from the OpenAPI schema, end-to-end runs against Stripe's test mode, load and soak tests, chaos experiments (pull the plug on Redis, freeze PostgreSQL, kill a worker mid-payment), a DAST scan, mutation testing and a deployment on a real server. Release 7.1 was checked with a fresh mutation run over all of `app/`, a stand on PostgreSQL 18.6 and Redis 8.8 with live Stripe test mode and migration compatibility, 25 random-order runs at CI's 4 workers, Hypothesis with random seeds (100 runs of every `@given` test and 20 stateful runs), a production deployment smoke test, and a two-server load and soak run. Defects found were fixed or are listed in docs/LIMITATIONS.md, and the reports are in this repository.
 
 ## ✨ Features
 
 - **Accounts:** registration (name optional) with email verification and normalised email, JWT access tokens with rotating refresh tokens (reuse revokes the whole family; a session ends after `REFRESH_SESSION_MAX_DAYS`, 30 by default, however often it is refreshed), password reset evicting in-flight sessions, admin role, login lockout, a password policy after NIST 800-63B-4 (8-character minimum).
 - **Catalog:** nested categories, products with variants (bought through a variant when active, SKU, attributes, own price and stock; the product page lists them and the lists carry `has_variants`), search, sorting, ETag and conditional requests, JSON Merge Patch for edits.
 - **Carts and orders:** guest carts that merge on login, stock reserved under FOR NO KEY UPDATE row locks, order total limit, MAX_PENDING_ORDERS_PER_USER cap, immutable line and shipping snapshots, an order state machine, automatic expiry of unpaid orders bounded by checkout session lifetime.
-- **Payments:** Stripe PaymentIntents and Checkout Sessions, 3-D Secure, refunds and disputes (a dispute shows as `dispute_status` on the order; a lost one only flags it, stock is corrected by hand in the admin API). Admin payment queue and refunds for flagged attempts. Webhooks are stored first and processed by Celery with retries, and a daily reconciliation checks the books against Stripe. Idempotency-Key on every money-moving request.
+- **Payments:** Stripe PaymentIntents and Checkout Sessions, 3-D Secure, refunds and disputes (a dispute shows as `dispute_status` on the order; a lost one only flags it, stock is corrected by hand in the admin API). Stripe Radar early fraud warnings are recorded per payment for admin review; they change nothing automatically. Admin payment queue and refunds for flagged attempts. Webhooks are stored first and processed by Celery with retries, and a daily reconciliation checks the books against Stripe. Idempotency-Key on every money-moving request.
 - **API hygiene:** problem details (RFC 9457) for every error, correct status codes (201 + Location, 409 for conflicts, 503 with Retry-After), strict input, money as decimal strings, RateLimit headers, request ids and the W3C `traceparent` trace id in every log line. The OpenAPI document is a typed contract for generated clients: short operationIds, required fields, response headers (ETag, Set-Cookie of the guest cart, X-Request-ID, Retry-After on 429), checked by `tests/unit/test_openapi_contract.py`.
 - **Privacy:** GDPR export built in the background as a zip archive and downloaded after login, erasure with active order and dispute protections (a deletion request cancels the account's unpaid orders; paid orders are kept), consent records, retention jobs. What is not covered is listed in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -88,11 +88,11 @@ Each row says which release it was measured on; the test count is the number of 
 
 | | |
 |---|---|
-| Tests | 6,919 cases from 2,795 test functions on SQLite and PostgreSQL, 54 live Stripe tests |
-| Coverage | 99.0 % overall (measured on 7.0.0), lines and branches combined; 100 % on the payment-layer files, the mock provider excluded (enforced in CI) |
-| Mutation testing | 98.8 % of 3,669 mutants detected (measured on 6.0.0): 3,346 killed by a failing test, 279 over mutmut's time limit (a sample of 12 of those, run without the limit, were all killed by a failing test, none hung); the 44 survivors reviewed as equivalent |
-| CI | 4 jobs: lint (Ruff with its security rules, mypy, pip-audit), tests with coverage gates, integration on PostgreSQL 18 and Redis 8.8 (with migration round-trips and the previous release on the new migrations), image build with a Trivy scan. gitleaks runs as a pre-commit hook |
-| Load (4-core host, app on 3 cores, 200 users, mock payments, rate limits raised, measured on 4.0.1) | p95 57 to 68 ms; overload answers fast 503s instead of stalling |
+| Tests | 7,320 cases from 3,115 test functions on SQLite and PostgreSQL, 54 live Stripe cases |
+| Coverage | 99.4 % overall (measured on 7.1.0), lines and branches combined; 100 % on the payment-layer files, the mock provider excluded (enforced in CI) |
+| Mutation testing | 83.8 % strict score on 7.1.0: 10,493 of 12,720 mutants killed by a failing test, 2,024 survived, 203 in mutmut's timeout category; formula 10,493 / (10,493 + 2,024). The fresh-process check of 672 new survivors killed 587 (80 survived, 5 timed out), which brings the score to 88.5 %: 11,080 / (11,080 + 1,437). The survivor triage is in [docs/TESTING.md](docs/TESTING.md): about 455 test gaps, about 520 equivalent mutants, about 1,000 log-text or Stripe-double changes, about 75 exact boundaries and about 40 PostgreSQL-only behaviours, with the PostgreSQL-only ones killed by the lock pass |
+| CI | 4 jobs: lint (Ruff with its security rules, mypy, pip-audit), tests with coverage gates, integration on PostgreSQL 18.6 and Redis 8.8 (with migration round-trips and the previous release on the new migrations), image build with a Trivy scan. gitleaks runs as a pre-commit hook |
+| Load (two-server run, measured on 7.1.0) | Stage 1 production smoke: 1,290 requests, p95 254.9 ms; its 10-user real-Stripe part: 1,263 requests, 2.11 req/s, p50/p95/p99 13.5/164.7/530.5 ms. Stage 2 capacity: steady 11,068 requests, p95 36.5 ms; overload 47,578 requests, p95 36.5 ms; 120-user soak 74,149 requests in the checks (74,443 in the summary), 24.81 req/s, p50/p95/p99 10.7/37.5/279.3 ms. Every stage: 0 5xx, no unprocessed webhook, stock exact |
 | Chaos (measured on 4.0.x) | Redis or PostgreSQL down: 503 with Retry-After, recovery on its own, no webhook lost or applied twice |
 | Security (measured on 4.0.3) | ZAP and a manual OWASP API Top 10 review: no open high or medium issues |
 | Load and chaos audit (measured on 6.0.0, two 2-vCPU servers) | 1,062,668 logged requests: no HTTP 500, no deadlock, no stored webhook lost or applied twice; stock and money balanced in every auditor run; one defect (`dispute_status`) and the latency findings fixed in 6.1.0, see [the report](docs/reports/load-chaos-audit-2026-11.md) |

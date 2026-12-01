@@ -10,18 +10,20 @@ This is a first-person account of who did what in this repository, where the mai
 
 **August to September 2026.** A first round of fixes and modernisation, mostly in Claude Code: migration to uv, JSON logging, CI, a Stripe test double with idempotency, PostgreSQL checks, coverage. In September I started a line-by-line walkthrough of the code for interview preparation, and a larger refactoring was being prepared, so several holes found along the way were closed first (Docker multi-stage build, Celery task names, foreign keys in migrations, SQLAlchemy 2.1 with psycopg 3). The chat transcripts from these months are no longer kept, so this part comes from git and my notes.
 
-**October 2026.** Load testing, a defensive security review, then releases 1.0.0 to 4.0.3, a final test campaign and the documentation you are reading.
+**October 2026.** Load testing, a defensive security review, then releases 1.0.0 to 4.0.3, a final test campaign and the first version of this documentation.
+
+**November to December 2026.** Releases 5.0.0 to 7.0.0, an external load, concurrency and chaos audit of 6.0.0, then the 7.1.0 work: early fraud warnings, the single-call PaymentIntent flow, legal documents as files, and a second mutation and stand campaign over all of `app/`. The numbers in [TESTING.md](TESTING.md) and [PERFORMANCE.md](PERFORMANCE.md) are from that campaign.
 
 ## Who did what
 
-- **The AI wrote the code.** Practically all code since 2026, including tests, migrations, CI workflows and most of the documentation, was written by AI agents. Mostly Claude Code: an Opus session planned the work, wrote task briefs and reviewed every result, while Sonnet and Haiku agents did the implementation and documentation lookups. When Claude usage limits ran out during the final campaign, some tasks went to Gemini through the Antigravity CLI, with the same review.
+- **The AI wrote the code.** Practically all code since 2026, including tests, migrations, CI workflows and most of the documentation, was written by AI agents. Mostly Claude Code: an Opus session planned the work, wrote task briefs and reviewed every result, while Sonnet and Haiku agents did the implementation and documentation lookups. When Claude usage limits ran out during the final campaign, some tasks went to Gemini through the Antigravity CLI, with the same review. In the 7.1 campaign, OpenCode with DeepSeek V4.1 Flash wrote several of the gap tests, the PostgreSQL race tests and the survivor triage; Claude reviewed every patch and ran the kill proofs.
 - **I did everything except writing the code.** I read the code and the diffs, researched topics myself, set up and ran the infrastructure (WSL, Docker, my own server for the live test, Stripe test mode, GitHub), set the rules and the scope, and decided when something was released.
 
 ## Where the decisions came from
 
 | Decision | Origin |
 |---|---|
-| 4.0.0 is the last breaking release; after it, only testing and fixes | Mine |
+| 4.0.0 was planned as the last breaking release; 5.0.0 still renamed 69 operation ids, 7.0.0 required `If-Match` for stock edits and changed the export format, and 7.1.0 changed the `/pay` body, so the plan did not hold | Mine |
 | Strict SemVer: a release with a new endpoint is MINOR, so the planned 3.0.1 became 3.1.0 | Mine |
 | Replace the custom rate limiter with one simple module that holds 200 concurrent users | Mine, after the AI had built a much larger one |
 | Finish the async migration instead of falling back to plain `def` routes | Mine |
@@ -44,11 +46,14 @@ Mistakes by agents that the reviewing session caught:
 - **Unread sources.** Two commit messages cited RFC sections that had not been opened; the citations were checked against the text and corrected.
 - **A broken idempotent retry.** A refund pre-check made a retried refund return 409; property-based tests caught it and the pre-check was removed.
 - **Messy commits.** Several agent branches had mislabeled or non-building commits and were rebuilt before merging.
+- **A lost deletion request id.** In 7.1.0, `GDPRService.process_data_deletion` reused `request_id` as the loop variable over the account's export ids, so an erased account that had exported before got the last export id in its confirmation mails. Writing the gap tests from the mutation survivors found it; the loop variable is now `export_id`.
+- **Double-bracketed IPv6 origins.** The CORS origin conversion added brackets around `AnyHttpUrl.host`, but pydantic already returns `[::1]`, so an IPv6 entry became `http://[[::1]]:3000` and never matched a browser's `Origin`. A mutant that looked unkillable exposed it; fixed in 7.1.0.
+- **Celery that did not start in the image.** `kombu` imports `packaging` without declaring it, and OpenTelemetry used to install it until 7.1 removed OpenTelemetry. The production Compose smoke test found the worker and beat crash-looping; `packaging` is now a direct dependency and CI starts both and checks that they do not restart.
 
 ## What I understand, and what I did not verify by hand
 
 - **I understand the domain and the models.** I understood the January 2025 project as it was.
 - **I walked through `app/core/` line by line** in September 2026 (configuration, database sessions, password hashing and JWT, the old rate limiter, logging) and started on the Redis service. An automated security audit I ran at the same time found real bugs, including one in the old rate limiter that my walkthrough had missed. The walkthrough also corrected my own misconceptions: for example, I first thought FastAPI plus Celery made this a microservice system; it is a modular monolith.
 - **Not yet walked through line by line:** the routers, schemas, the payment and webhook code, and the Celery tasks, which were also heavily rewritten in October. I have read the diffs and know how they work at the level of flows and decisions, but not every line.
-- **Numbers I did not recompute myself:** load-test latencies, mutation scores and scanner results. I ran the infrastructure; the numbers come from tool output collected by agents and checked by the reviewing session. The raw reports are in [docs/reports/](reports/README.md).
+- **Numbers I did not recompute myself:** load-test latencies, mutation scores and scanner results. I ran the infrastructure; the numbers come from tool output collected by agents and checked by the reviewing session. The 4.0 campaign reports are in [docs/reports/](reports/README.md); the 7.1 mutation, stand and load numbers are in [TESTING.md](TESTING.md) and [PERFORMANCE.md](PERFORMANCE.md).
 - **Never tested with real users.** No real frontend or client has used this backend, and payments have only run in Stripe test mode.

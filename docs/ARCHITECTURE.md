@@ -159,7 +159,7 @@ The project follows a modular layered architecture separating transport, domain 
 | `app/models` | Declarative SQLAlchemy 2.0 database models defining relational tables, foreign key constraints, and indices. |
 | `app/schemas` | Pydantic v2 schemas for strict input parsing (`RequestBody`), response serialization, and RFC 9457 error details. |
 | `migrations` | Alembic migration scripts supporting sequential forward upgrades, schema rollbacks, and offline SQL generation. |
-| `tests` | Automated test suite covering unit tests, integration suites, property tests (Hypothesis) and an OpenAPI snapshot test. Chaos, fuzzing and load runs were done outside this suite and are described in docs/reports. |
+| `tests` | Automated test suite covering unit tests, integration suites, property tests (Hypothesis) and an OpenAPI snapshot test. Chaos, fuzzing and load runs were done outside this suite and are described in docs/reports, with the 7.1 load and stand results in [PERFORMANCE.md](PERFORMANCE.md) and [TESTING.md](TESTING.md). |
 
 ## Key Architectural Decisions
 

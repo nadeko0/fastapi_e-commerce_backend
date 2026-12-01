@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.3 (26 October 2026); later changes are in CHANGELOG.md.
+
 # Stage T6: Dynamic Security Testing (OWASP ZAP & API Top 10)
 
 An automated vulnerability scanner has the enthusiasm of an eager intern and the subtlety of a sledgehammer. Stage T6 subjects the staging application to OWASP ZAP active scanning and 231 manual security probes covering the OWASP API Security Top 10.

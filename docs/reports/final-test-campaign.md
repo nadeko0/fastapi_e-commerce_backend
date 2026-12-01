@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.3 (26 October 2026); later changes are in CHANGELOG.md.
+
 # Final Test Campaign: Release v4.0.0 to v4.0.3
 
 This report documents the final testing campaign conducted from 24 to 26 October 2026 for the FastAPI e-commerce backend. The campaign began against release candidate v4.0.0. Identified defects were remediated across patch releases v4.0.1 and v4.0.2, followed by v4.0.3 which added test cases for mutation coverage gaps without changing application code. At the end of the campaign the stable release was **v4.0.3** (commit `76e10e3`), with all 16 CI jobs passing, 0 Dependabot alerts, and 0 CodeQL alerts.

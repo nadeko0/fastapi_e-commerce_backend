@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T5: Database Migrations and Backup/Restore Verification
 
 A backup that has never been restored is merely an expression of optimism. Stage T5 validates the reversibility of Alembic schema migrations on populated databases and confirms that full backup-and-restore drills produce bit-for-bit identical tables, row counts, and checksums.

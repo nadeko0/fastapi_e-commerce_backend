@@ -6,7 +6,7 @@ Getting a transactional e-commerce backend running locally should be predictable
 
 - **Python 3.13** (what CI and the image use; newer versions are not tested)
 - **uv** for dependency management, 0.13.9 is the version CI pins ([installation guide](https://docs.astral.sh/uv/getting-started/installation/))
-- **Docker Engine** and **Docker Compose** (the `docker compose` plugin); last run with Docker Engine 29 and Compose 5 (November 2026), older versions are not tested
+- **Docker Engine** and **Docker Compose** (the `docker compose` plugin); last run with Docker Engine 29 (November 2026), older versions are not tested
 - **Git**
 - Optional: **Stripe CLI** for local webhook forwarding
 
@@ -204,7 +204,7 @@ Note: `ctoken_card_*` tokens are provided by the in-process `mock` provider to m
 
 ## Running Tests
 
-The test suite includes 6,919 automated test cases covering unit logic, PostgreSQL concurrency, property-based invariants, and Stripe test-mode workflows.
+The test suite includes 7,320 automated test cases covering unit logic, PostgreSQL concurrency, property-based invariants, and Stripe test-mode workflows.
 
 To run the full suite locally:
 
@@ -220,6 +220,6 @@ To run type checking:
 uv run mypy
 ```
 
-See [docs/TESTING.md](docs/TESTING.md) for details on testing against real PostgreSQL engines, and running property tests with Hypothesis. The mutation, fuzz and load runs are described in docs/reports.
+See [docs/TESTING.md](docs/TESTING.md) for details on testing against real PostgreSQL engines, and running property tests with Hypothesis. The 4.0 campaign's mutation, fuzz and load runs are described in docs/reports; the 7.1 figures are in [docs/TESTING.md](docs/TESTING.md) and [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 See also: [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/TESTING.md](docs/TESTING.md), [docs/LIMITATIONS.md](docs/LIMITATIONS.md).

@@ -1,6 +1,10 @@
 # Verification, Security, and Engineering Reports
 
-This directory houses the comprehensive public records of all testing campaigns, security audits, architectural redesigns, and resilience evaluations for the FastAPI e-commerce backend. Each report states the release it measured (3.0.0 to 4.0.3, and 6.0.0 for the November 2026 audit); none was repeated on a later release.
+This directory houses the comprehensive public records of all testing campaigns, security audits, architectural redesigns, and resilience evaluations for the FastAPI e-commerce backend. Each report states the release it measured (3.0.0 to 4.0.3, 6.0.0 for the November 2026 audit, and 7.1.0 for the December 2026 campaign).
+
+## Test Campaign (v7.1.0, December 2026)
+
+- [Test Campaign for Release 7.1.0](test-campaign-7.1.md): mutation testing over all of `app/` with its PostgreSQL follow-ups, the PostgreSQL stand, random-order and Hypothesis runs, the production deployment by SETUP.md with live Stripe test mode, and the single- and two-server load tests; the three application bugs it found and what is left.
 
 ## Load, Chaos and Perimeter Audit (v6.0.0, November 2026)
 

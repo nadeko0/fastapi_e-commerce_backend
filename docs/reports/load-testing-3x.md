@@ -1,3 +1,5 @@
+Historical report, as of version 3.x (October 2026); later changes are in CHANGELOG.md.
+
 # Performance, Overload Dynamics, and Load Testing: Release 3.x Findings
 
 This report documents the performance evaluation, capacity limits, overload dynamics, and architectural hardening conducted during the v3.x lifecycle (October 2026). Across approximately thirty instrumented test runs, the investigation uncovered a critical event-loop stall mechanism under heavy concurrency, diagnosed CPU bottlenecks, and established the architectural controls that guarantee stability under load.

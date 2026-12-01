@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Release 4.0.0 Architecture Redesign and Migration Guide
 
 Release 4.0.0 represents a major architectural redesign of the FastAPI e-commerce backend. First outlined in the API audit and announced in v3.3.0, this major release completely removes deprecated legacy interfaces, aligns response shapes and error representations with official Internet standards (RFC 9110, RFC 9457, IETF Idempotency-Key drafts), replaces custom response envelopes with direct resource representations (Google AIP-131), and enforces strict request validation to eliminate mass assignment risks and silent floating-point data corruption.

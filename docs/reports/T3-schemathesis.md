@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T3: Contract and Fuzz Testing (Schemathesis)
 
 An API schema is only as honest as the fuzzer checking it. Stage T3 uses Schemathesis to generate thousands of arbitrary, malformed, and adversarial inputs against live endpoints, verifying that every response conforms to OpenAPI contracts without triggering unhandled 500 errors.

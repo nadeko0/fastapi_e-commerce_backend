@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.3 (October 2026); later changes are in CHANGELOG.md.
+
 # Remediation Packages and Test Hardening: Releases v4.0.1 to v4.0.3
 
 This report provides the complete engineering record of every bug fix and test hardening package implemented during the final testing campaign across patch releases v4.0.1, v4.0.2, and v4.0.3. Each entry documents the discovering stage, root cause analysis, modified files, test methodology (verifying red before green), cited standards, and corresponding git commit identifiers.

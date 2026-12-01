@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.3 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T10: Mutation Testing (Test Adequacy & Fault Injection)
 
 High code coverage can produce a false sense of security; tests that execute every line without asserting behavior are little more than expensive CPU heaters. Stage T10 runs mutation testing with mutmut 3.8.0, systematically injecting thousands of synthetic bugs into the financial core to verify that existing assertions actually catch them.

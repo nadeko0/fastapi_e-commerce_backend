@@ -6,9 +6,9 @@ Software that processes money cannot rely on good intentions or manual smoke tes
 
 ```mermaid
 flowchart TD
-    E2E["E2E Tests (Stripe Test Mode, Stripe CLI, 54 live Stripe tests)"] --> Fuzz["Contract & Fuzz (Schemathesis, Hypothesis State Machines)"]
-    Fuzz --> Integration["Integration Tests (PostgreSQL 18, SQLite WAL, Real Redis, 2,967 cases)"]
-    Integration --> Unit["Unit Tests (Deterministic Mocks, Invariants, 2,788 cases)"]
+    E2E["E2E Tests (Stripe Test Mode, Stripe CLI, 54 live Stripe cases)"] --> Fuzz["Contract & Fuzz (Schemathesis, Hypothesis State Machines)"]
+    Fuzz --> Integration["Integration Tests (PostgreSQL 18, SQLite WAL, Real Redis, 3,167 cases)"]
+    Integration --> Unit["Unit Tests (Deterministic Mocks, Invariants, 2,989 cases)"]
 ```
 
 1. **Unit Tests:** Fast, isolated tests covering models, services, schema serialization, and money calculations. All external I/O (Stripe, Redis, SMTP) is mocked deterministically.
@@ -16,7 +16,7 @@ flowchart TD
 3. **Property and State-Machine Tests:** Hypothesis generates pseudo-random inputs to find boundary bugs. Stateful tests (`PaymentChain`) exercise arbitrary sequences of orders, payments, cancellations, and refunds. One property test discovered that normalizing the German letter "ß" expands "0ß" into two characters ("0SS"), quietly invalidating ISO country code length invariants.
 4. **Contract and Fuzz Testing:** Schemathesis was run against the 4.0.0 OpenAPI document (54 paths), outside this suite. It uncovered unhandled 500 errors on NUL bytes (`\x00`) and lone surrogates, prompting global input sanitization.
 5. **E2E Tests (Stripe Test Mode):** Black-box tests driven against real Stripe test-mode endpoints (`api.stripe.com`) with webhook forwarding via the Stripe CLI.
-6. **Mutation Testing:** Automated fault injection with `mutmut 3.8.0` across the payment, webhook, reconciliation, idempotency, order, rate-limit and error modules, run on 4.0.2 and 4.0.3 (see reports/T10-mutation.md) and again on 4.1.1. On 4.1.1: 3,434 mutants, 3,088 killed and 272 timed out on the first run, 74 survived; 31 of those were gaps in the tests and are now killed by named tests (tests/unit/test_mutants_4_1.py, tests/unit/test_payment_mutants.py, tests/integration/test_reconciliation.py), each proven by rerunning its mutant; the other 43 are equivalent (log wording, messages of assertions that cannot fail, join conditions inferred from the foreign key, defaults every caller overrides). On 6.0.0: 3,669 mutants, 3,338 killed and 279 timed out, 52 survived; 8 of those were gaps (the 429 message of a consent change, `metadata.payment_id` kept by redaction, the error count and the `continue` of a reconciliation run that lost a race) and are now killed by assertions in tests/integration/test_rate_limit_api.py, test_data_retention.py and test_reconciliation.py, each proven by rerunning its mutant; the other 44 are equivalent in the same ways, plus checks the code repeats after the SDK (the webhook tolerance) and SQL pre-filters whose rows are checked again in Python. The 279 timeouts are all in the error handlers and the rate limiter, which nearly every test passes through, so mutmut selects thousands of tests for each; run in order with `-x`, the first failing one comes minutes in, past mutmut's limit. One or two from each of the 8 functions concerned, 12 mutants, were run by hand without the limit: every one was killed by a failing test (after 3 to 13 minutes in sequence, or in a minute when its test file is run directly), and none hung. Mutation testing runs by hand, not in CI: one run takes about 2.5 hours on four cores.
+6. **Mutation Testing:** Automated fault injection with `mutmut 3.8.1` over all of `app/`, run on release 7.1.0. The fresh run produced 12,720 mutants: 10,493 killed by a failing test, 2,024 survived, 203 in mutmut's timeout category. The strict score is 10,493 / (10,493 + 2,024) = 83.8%; counting the timeouts as detected gives (10,493 + 203) / 12,720 = 84.1%. The 203 timeouts are mutmut's own category, not test gaps: in the first run it split into 166 runs that crashed while the app was built (exit 255 in seconds) and 6 that hit the wall limit, such as `tasks.clear_expired_idempotency_keys` at 426.7 s of a 426.5 s limit; mutmut counts both as killed in its own score, so they are reported separately from the strict score. Of the 2,024 survivors, 672 had not been seen in the earlier run and were almost all import-time code (`app.main`, `app.core.openapi`) that mutmut's forkserver builds before it sets `MUTANT_UNDER_TEST`; a check in fresh processes killed 587 of them, left 80 and timed out 5, which brings the strict score to (10,493 + 587) / (10,493 + 587 + 1,437) = 88.5%. The PostgreSQL lock pass then re-ran the lock-sensitive survivors on a real server: 90 strict mutants gave 66 killed, 24 survived, 0 timeout; 68 rest mutants gave 49 killed, 19 survived; the GDPR pass gave 2 killed and 11 survived out of 13; the race tests killed all 8 survivors that needed PostgreSQL proof, in two rounds. The read of every one of the 2,100 first-run survivors put about 455 in real test gaps (the gap tests written for them killed 118 of the 121 tabulated GAP/EDGE survivors; the second run killed 544 of the 2,100 in all), about 520 as equivalent mutants, about 1,000 as log-text changes or the Stripe test double, about 75 as exact boundaries and about 40 as PostgreSQL-only behaviours; `_inputs/survivors-report.md` records the final targeted and lock set as 56 distinct mutants: 13 test gaps, 11 log-text-only, 24 equivalent and 8 PostgreSQL-only; the new tests and the race run kill the 13 gaps and the 8 PostgreSQL-only mutants, leaving the 11 log-text-only and 24 equivalent ones. What was not killed is therefore not hidden: the groups are equivalent mutants, log-text-only changes, exact boundaries and PostgreSQL-only behaviours (the last now killed on PostgreSQL), and the gap tests cover the named test gaps. Writing the gap tests from the survivors found two real defects, the GDPR deletion request id and IPv6 CORS origins; the production smoke test found a third, a missing `packaging` dependency that stopped the Celery worker and beat in the image. All three are fixed in 7.1.0. Mutation testing runs by hand, not in CI; the 7.1 run took about 2 h 20 min on the 30-worker server, after about 30 h on the laptop for 10,412 mutants.
 
 ## Continuous Integration Pipeline
 
@@ -98,7 +98,7 @@ HYPOTHESIS_PROFILE=explore uv run pytest tests/integration/test_payment_state_ma
 ```
 
 ### OpenAPI Contract Snapshot
-`tests/unit/test_openapi_contract.py` (30 tests) checks what the OpenAPI document promises beyond its shape: the operation ids, the values of free-text response fields, the response fields that are always present, the 429 response and the admin marker. The snapshot test, which pins the shape (including the cookie and response headers), prevents accidental API contract drift against `tests/snapshots/openapi.json`:
+`tests/unit/test_openapi_contract.py` (31 tests) checks what the OpenAPI document promises beyond its shape: the operation ids, the values of free-text response fields, the response fields that are always present, the 429 response and the admin marker. The snapshot test, which pins the shape (including the cookie and response headers), prevents accidental API contract drift against `tests/snapshots/openapi.json`:
 ```bash
 # Verify schema matches snapshot:
 uv run pytest tests/unit/test_openapi_snapshot.py
@@ -141,21 +141,24 @@ uv run prek install
 uv run prek run --all-files   # on demand
 ```
 
-## Verified Metrics for Release v7.0.0
+## Verified Metrics for Release v7.1.0
 
-Verification results on release v7.0.0 (CI run on the release candidate); a row measured on an earlier release says which:
+Verification results on release v7.1.0; a row measured on an earlier release says which:
 
 | Metric | Measured Value | Standard / Target |
 |---|---|---|
-| SQLite Test Suite | 6,665 passed, 130 skipped without their services (+ 30 timing), random order, CI | 0 failures |
-| PostgreSQL Test Suite | 6,735 passed on PostgreSQL 18.6 (+ 103 timing-sensitive database tests), 28 Redis-semantics tests on Redis 8.8, CI | Full migration and constraint parity |
-| Hypothesis `explore` profile (before the 7.0.0 export and stock changes) | 10 runs of the 1,542 property and state-machine cases on PostgreSQL 18.6 with Redis 8.8 (WSL, Docker), new random inputs each run: 9 clean; in one, the payment state machine failed once and Hypothesis reported the replay as flaky (`FlakyStrategyDefinition`); 15 reruns of that test did not reproduce it, cause not found. An earlier run found the out-of-order dispute status bug, fixed in 7.0.0 | No falsifying example in the code |
-| Migration Round Trip | every revision on PostgreSQL 18; the 6.2.0 tests on the 7.0.0 migrations: 2,474 passed (CI) | Previous release keeps working on the new schema |
-| Live Stripe Test Suite (v4.1.0) | 52 passed, 2 skipped | api.stripe.com sandbox |
+| SQLite Test Suite | 7,063 passed, 133 skipped without their services (+ 124 timing), random order (`uv run pytest tests/ -q -n 4 -m "not timing_sensitive" -p no:cacheprovider`) | 0 failures |
+| PostgreSQL Test Suite | 7,136 passed, 60 skipped on PostgreSQL 18.6 and Redis 8.8 in the stand (165.02 s); 28 Redis-semantics tests on the real Redis server | Full migration and constraint parity |
+| Stand flake runs | 25 full random-order runs at 4 workers (15 on PostgreSQL and Redis, 10 on SQLite), all green; 5 timing-sensitive runs green | 0 failures |
+| Hypothesis `explore` profile with random seeds | 100 runs of every `@given` test and 20 runs of the stateful machines at campaign budgets (including T33's `PaymentWorld`): two failures, both defects in the tests, fixed in `ee4a0ff` (a generated email inside the fixed password; `CartWorld` dropped lines beyond the cap that the API keeps under the guest cookie) | No falsifying example in the code after the fixes |
+| Migration Round Trip | v7.0.0 code on the 7.1.0 migrations: 2,476 passed, 57 skipped, exit 0 at 4 workers | Previous release keeps working on the new schema |
+| Live Stripe Test Suite | 128 passed with `STRIPE_LIVE_SLOW=1` against the real Stripe test account | api.stripe.com sandbox |
+| Production deployment smoke | 16 of 16: health, docs 404, SETUP administrator, login, catalog, order, pay with `pm_card_visa` to paid, Checkout Session; no secret in any log | Production Compose stack per SETUP.md |
 | Payment Layer Coverage | 100.0% line and branch on the listed payment-layer files (the mock provider file is excluded) | Zero uncovered branches in financial path |
-| Overall Coverage (lines and branches combined) | 99.0% (source: `app`) | Fail-under gate set to 85% |
-| Mutation Score (mutmut 3.8.0, v6.0.0) | 98.8% of 3,669 mutants detected (3,346 killed, 279 over the time limit; a sample of 12 of these run without it: all killed by a failing test) | The 44 survivors reviewed as equivalent |
-| CI Execution Time | ~16 minutes across 4 jobs | Fully automated GitHub Actions workflow |
+| Overall Coverage (lines and branches combined) | 99.4% (99.39% in the coverage report; source: `app`) | Fail-under gate set to 85% |
+| Mutation Score (mutmut 3.8.1, v7.1.0) | 83.8% strict score: 10,493 killed / (10,493 killed + 2,024 survived) of 12,720 mutants; 203 timeouts counted separately, at 84.1% as (10,493 + 203) / 12,720. After the fresh-process check of 672 new survivors added 587 kills: 11,080 / (11,080 + 1,437) = 88.5%. The PostgreSQL lock pass and the survivor triage are in item 6 above | 56 distinct survivors triaged: 13 test gaps closed, 11 log-text-only, 24 equivalent, 8 PostgreSQL-only (all 8 killed by the race tests) |
+| Load and soak (two-server run) | Stage 1 production: 1,290 requests, p95 254.9 ms; 10-user real Stripe: 1,263 requests, 2.11 req/s, p50/p95/p99 13.5/164.7/530.5 ms. Stage 2: steady 11,068 requests, p95 36.5 ms; overload 47,578 requests, p95 36.5 ms; 120-user soak 74,149 requests in the checks, 24.81 req/s, p50/p95/p99 10.7/37.5/279.3 ms. Every stage: 0 5xx, no unprocessed webhook, stock exact | See [PERFORMANCE.md](PERFORMANCE.md) |
+| CI Execution Time | 4 jobs; per-job timeouts of 10, 20, 30 and 30 minutes | Fully automated GitHub Actions workflow |
 
 ## Campaign Reports
 

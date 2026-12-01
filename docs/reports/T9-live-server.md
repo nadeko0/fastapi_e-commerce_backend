@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.1 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T9: Live Server Verification
 
 Local benchmarks are comfortable; deploying onto a real server sharing memory with live production workloads requires precision and nerves of steel. Stage T9 validates container resource limits, loopback SSH tunnels, and clean teardown on a shared Linux VPS without disturbing neighboring services.

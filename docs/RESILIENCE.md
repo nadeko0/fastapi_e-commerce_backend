@@ -2,9 +2,9 @@
 
 In a transactional e-commerce platform, network blips and process restarts are inevitable. Resilience means failures degrade gracefully, clients receive accurate HTTP status codes and retry advice, and financial transactions are never dropped or double-charged.
 
-## Dependency Failure Matrix
+## Dependency Failure Matrix (measured on v4.0.1)
 
-Resilience was verified during Stage T8 chaos engineering experiments under a sustained background load of 200 virtual users.
+Resilience was verified during Stage T8 chaos engineering experiments under a sustained background load of 200 virtual users. The matrix has not been re-run since; the 7.1.0 stand and production smoke covered the normal deployment, not fault injection, and the code changes that affect recovery since then are named where they apply.
 
 | Dependency Failure | Client Impact & Status | Health Probes | Measured Recovery | Data Integrity Guarantees |
 |---|---|---|---|---|

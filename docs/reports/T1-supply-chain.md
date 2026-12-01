@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T1: Supply Chain and Static Security Analysis
 
 Finding vulnerabilities in your own code is humbling; finding them in pre-installed packages you did not know you were shipping is just embarrassing. Stage T1 audits dependency supply chains, secret exposure risks, and base container image security to establish automated gates before release.

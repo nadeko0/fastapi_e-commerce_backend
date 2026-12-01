@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.1 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T8: Chaos Engineering and Resilience Testing
 
 Things break in production; pretending otherwise is how minor infrastructure blips become multi-hour outages. Stage T8 subjects the running backend to active chaos engineering experiments: stopping Redis, pausing PostgreSQL, killing Celery workers mid-payment, and injecting network latency to prove autonomous recovery.

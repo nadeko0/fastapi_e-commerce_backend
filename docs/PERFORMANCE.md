@@ -2,6 +2,22 @@
 
 An e-commerce backend must remain responsive under standard traffic and degrade gracefully when overwhelmed. Rather than allowing unbounded concurrency to exhaust database connections and stall the event loop, this architecture enforces strict in-flight limits, atomic rate limits, and connection pooling.
 
+## Load and Soak Results (v7.1.0)
+
+The 7.1 load run used two servers in December 2026: server A (4 shared vCPU) ran the production stack with two API replicas behind Caddy; server B (8 shared vCPU) generated the load and, at the same time, ran the PostgreSQL 18.6 stand and mutation checks, so the load generator shared its cores. Results of the stages measured on server A:
+
+| Stage | Requests | Throughput | p50 | p95 | p99 | 5xx | Checks |
+|---|---|---|---|---|---|---|---|
+| 1, production smoke | 1,290 | not recorded | not recorded | 254.9 ms | not recorded | 0 | stock exact, every webhook processed, 0 failed checks |
+| 1, 10 users, real Stripe | 1,263 | 2.11 req/s | 13.5 ms | 164.7 ms | 530.5 ms | 0 | 28 non-2xx responses, no 5xx, 0 failed checks |
+| 2, steady, capacity | 11,068 | not recorded | not recorded | 36.5 ms | not recorded | 0 | stock exact, every webhook processed, 0 failed checks |
+| 2, overload, up to 600 users | 47,578 | not recorded | not recorded | 36.5 ms | not recorded | 0 | stock exact, every webhook processed, 0 failed checks |
+| 2, soak, 120 users | 74,149 (74,443 in the load summary) | 24.81 req/s | 10.7 ms | 37.5 ms (36.2 ms in the checks) | 279.3 ms | 0 | stock exact, every webhook processed, 0 failed checks |
+
+Every stage also passed the money audit: stock exactly 5,000,000,000 units, no paid order without a succeeded payment, no order with two succeeded payments, no unprocessed webhook event, no idle-in-transaction session, no traceback in the API, Celery worker or beat, and no container restart. The 1,638 non-2xx responses in the soak summary are client-visible rejections: the checks counted 0 5xx. They are not failed audit checks.
+
+The earlier 4.0.1 results below are kept as the historical campaign record; the CPUs, container limits, scenario and rate limits differ, so the two runs are not directly comparable.
+
 ## Load and Stress Test Results (v4.0.1)
 
 Performance was evaluated in Stage T7 using Locust 2.46.7 against release v4.0.1.

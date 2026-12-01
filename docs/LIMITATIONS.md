@@ -40,17 +40,50 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
   - *Why not:* The API and the Celery worker connect as `APP_DB_USER`, a role that can read and write rows and nothing else (no superuser, no DDL, no new databases or roles). Migrations run through the `migrate` profile service as `POSTGRES_USER`, which is the superuser the PostgreSQL image creates and the owner of the schema. That superuser is not used by the running application and the port is published on loopback only, but it is still the account that owns the data.
   - *Where to start:* Create a second, non-superuser owner role in `docker/postgres/initdb/`, give it `CREATE` on the schema, and run the `migrate` service as that role. Until then, keep the `migrate` service run on demand only and use a long random `POSTGRES_PASSWORD` (the application refuses to start outside development with a shorter one).
 - **Dedicated Email Queue and Retries:**
-  - *Why not:* Emails are sent after commit without retries: from API routes in-process via BackgroundTasks, and from webhook processing, the expiry task and the export build inside the Celery task that ran them. A crash after commit loses the email.
+  - *Why not:* Emails are sent after commit without retries: from API routes in-process via BackgroundTasks, and from webhook processing, the expiry task and the export build inside the Celery task that ran them. The order received mail (sent when the order is created) and the payment received mail (sent when a payment succeeds) are among the in-process ones. A crash after commit loses the email, and an SMTP error loses it too: the provider logs one ERROR line and returns False, and nothing retries the send.
   - *Where to start:* Route email tasks to a dedicated Celery queue with exponential backoff and dead-letter handling.
+- **One SMTP Connection per Email:**
+  - *Why not:* `SmtpEmailProvider.send` opens an SMTP connection, performs STARTTLS and logs in for every message. The batch loops in `app/tasks.py` (deletion completion mails and expired-order cancellation mails) call it once per recipient, so a batch of N mails costs N connections and N logins instead of one.
+  - *Where to start:* Add a provider method that sends a list of messages over one connection, with STARTTLS and login done once, and use it in the two batch loops; a fake SMTP server that counts connections makes the test.
+- **Bcrypt Concurrency Is Per Worker:**
+  - *Why not:* `BCRYPT_MAX_CONCURRENCY` bounds password hashes with a semaphore in each API worker process (one per event loop). It does not coordinate across `WORKERS`, API instances or Celery workers, so the total concurrency is the sum of the per-process limits and can exceed what the host's CPUs can run.
+  - *Where to start:* Set `BCRYPT_MAX_CONCURRENCY` to about CPU count divided by `WORKERS`, as the comment on the setting describes, and size the host from the resulting bcrypt cost. A cross-process limit would need a shared counter.
+- **Bcrypt Queue Depth Is Not in Readiness:**
+  - *Why not:* A request waits at most `BCRYPT_WAIT_TIMEOUT_SECONDS` for a hashing slot and is then answered 503 with `Retry-After: 5`, but `/readyz` checks only PostgreSQL and Redis. A worker with every bcrypt slot busy and requests queueing keeps answering ready, and there is no queue-depth counter to export.
+  - *Where to start:* Count the waiting requests and add the count to `/readyz` or to a monitor, and alert on the "No bcrypt slot" WARNING and the 503 rate.
+- **Celery's Synchronous Redis Pool Fails Fast When Full:**
+  - *Why not:* Celery tasks use the synchronous `RedisService`, whose pool is a plain `redis.ConnectionPool` with `max_connections=REDIS_POOL_SIZE` and no wait timeout. When every connection is in use, redis-py raises `MaxConnectionsError` at once instead of waiting. `REDIS_SOCKET_TIMEOUT` and `REDIS_SOCKET_CONNECT_TIMEOUT` bound a command or a connection attempt, so a slow Redis fails rather than hanging. The async client used by the API waits `REDIS_POOL_TIMEOUT` for a connection.
+  - *Where to start:* If a task should wait for a free connection, use a `BlockingConnectionPool` with `timeout=REDIS_POOL_TIMEOUT` for the synchronous service; otherwise size `REDIS_POOL_SIZE` for the worker's task concurrency and retry the task. Celery tasks are synchronous, so the async client cannot be used there.
+- **Inline Scripts and Styles on the Documentation Pages:**
+  - *Why not:* The interactive documentation pages (`/api/v1/docs`, `/redoc`) are served outside production only and keep `script-src 'unsafe-inline'` and `style-src 'unsafe-inline'` for Swagger UI and ReDoc from cdn.jsdelivr.net. The API's own responses use `default-src 'none'`, `base-uri 'none'` and `form-action 'none'`. The weaker policy is a deliberate exception for the docs, and production serves no docs at all.
+  - *Where to start:* Keep the documentation endpoints disabled in production as they are. To publish them, serve the assets from a pinned local bundle and remove `'unsafe-inline'` from the policy.
+- **Logging Is Configured Only by the Lifespan:**
+  - *Why not:* `setup_logging()` runs in the application's lifespan (`app/main.py`), not at import, so a server started with uvicorn's `--lifespan off` serves requests with Python's default logging and without the JSON access and audit formatting. The shipped `main.py` does not set that flag; passing it is an operator choice.
+  - *Where to start:* Do not start the API with `--lifespan off`. If a deployment needs it, call `setup_logging()` from the process entry point before `uvicorn.run`.
 
 ## API Contract Boundaries
 
 - **Concurrent Refresh-Token Reuse Window (Campaign Finding):**
   - *Why not:* The auth service enforces strict token family revocation. Two concurrent requests using the same refresh token (e.g. multi-tab browser races) trigger theft detection and revoke the entire token family.
   - *Where to start:* Introduce a brief grace period (e.g. 5 seconds) during which a reused refresh token returns the newly issued pair instead of revoking the family.
+- **Email Address in Verification and Reset Links:**
+  - *Why not:* The email verification and password reset tokens carry the account's email address in their `sub` claim, and the mails put the token in the query string (`?token=...`). A JWT payload is readable without the key, so the address appears in browser history and in proxy or frontend logs that record query strings. The reset token also carries a password fingerprint, so the exposed identity is the address, not the password hash. The links are single use and short lived (60 minutes for a reset, 48 hours for verification).
+  - *Where to start:* Put the user id in `sub` and look the account up by id, as access tokens do. Links already sent stay valid until they expire; a password change also ends a reset link issued against the old hash.
 - **Delayed Payment Methods Returning 409 Until Webhook (Campaign Finding):**
   - *Why not:* Retrying `POST /orders/{id}/pay` with the same `Idempotency-Key` while an asynchronous payment method is pending returns HTTP 409 with `Retry-After` until resolved by a webhook. Differentiating "request currently in progress" from "payment pending at provider" requires an additional database state column.
   - *Where to start:* Add a `provider_pending` state and migration to distinguish in-flight requests from provider processing.
+- **`POST /pay` Accepts Cards Only:**
+  - *Why not:* The PaymentIntent behind `/pay` is created with `allowed_payment_method_types: ["card"]`, so wallets and other methods enabled on the Stripe account are not offered there. The hosted Checkout Session does not set a method list and uses the account's dynamic payment methods instead.
+  - *Where to start:* Add the methods to the `/pay` flow with the matching client-side confirmation, or send customers who want them to `/checkout-session`.
+- **Checkout Fulfilment Uses the Event Snapshot:**
+  - *Why not:* `checkout.session.completed` and `checkout.session.async_payment_succeeded` are applied from the signed webhook payload; the Session is not fetched from Stripe again before the order is marked paid. The event's `amount_total` and currency are checked against the order. If Stripe changes the object after the event, the change reaches the order only through a later event, or shows as a discrepancy in reconciliation.
+  - *Where to start:* Re-read the Session from Stripe before applying the success, or keep the signed snapshot and use reconciliation to catch a mismatch.
+- **No Landing-Page Fulfilment:**
+  - *Why not:* The Checkout Session route returns the hosted URL and never marks the order paid; the outcome arrives only by webhook. If the webhook is lost or delayed, the customer returns to the frontend with an unpaid order until the event is replayed by an operator.
+  - *Where to start:* Keep the webhook as the only fulfilment path and use the event sweeper and admin replay for lost events. A landing-page read-back would need an extra Stripe call and its own idempotency guard.
+- **A Failed `/pay` Attempt Is Final:**
+  - *Why not:* A declined or otherwise unpaid card answers 422 and marks the attempt failed. Repeating the same `Idempotency-Key` replays that failure, and a new attempt needs a new key within the order's payment window; after the window a new order is required.
+  - *Where to start:* Create one key per attempt. A client that wants to retry starts a new attempt with a new key and does not reuse the failed one.
 - **Provider-Enforced Over-Refunds (Campaign Finding):**
   - *Why not:* The API delegates balance checking for refunds exceeding the remaining amount to Stripe (which returns HTTP 400). Pre-validating with an internal HTTP 409 requires checking remaining refundable balance before calling Stripe while excluding valid idempotent replays (`refund_attempts` tracks each attempt's key, sent amount, and `refund_id` for the 23-hour retry cutoff and parameter parity, while over-refund validation on new keys remains delegated to Stripe).
   - *Where to start:* Check the remaining refundable amount locally whenever no matching `RefundAttempt` exists yet, answering 409 when the requested amount exceeds it.
@@ -69,6 +102,9 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
 - **Live Product Image References:**
   - *Why not:* Orders snapshot product names, variant SKUs, and variant attributes at checkout time, but line item image URLs are read dynamically from current catalog records. Modifying or deleting product images changes or clears displayed thumbnails on past order views.
   - *Where to start:* Snapshot image URLs onto order line item records at checkout.
+- **A Cart Mutation Can Be Stored Before Pricing Fails:**
+  - *Why not:* `POST /cart/items` and `PUT /cart/items/{product_id}` write the cart to Redis first and then load the catalog to price it. If the database fails during that read, the response is a 5xx although the cart was already changed, so the client cannot tell whether the change was applied; a repeated `POST /cart/items` adds the quantity again.
+  - *Where to start:* Price from the stored snapshot without a database call, or treat a 5xx from a cart mutation as "possibly applied" and read `GET /cart` before retrying.
 
 ## Accepted Findings of the 2026-11-10 Audit
 
@@ -87,7 +123,7 @@ A full code review found these. Each was judged low impact and is accepted as it
   - *Why not:* The downgrade recreates the B-tree index on product `(name, description)`. A description long enough to exceed the index's row size limit makes it fail. Upgrades are not affected, and a downgrade is preceded by a backup anyway (see `docs/OPERATIONS.md`).
   - *Where to start:* Do not recreate that index in the downgrade, or index `md5(description)`.
 - **Settings Without Bounds:**
-  - *Why not:* `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` and `STRIPE_WEBHOOK_TOLERANCE_SECONDS` accept any integer, so a zero, a negative or an absurd value starts the application and breaks it later (a webhook tolerance of 0 turns the timestamp check off in Stripe's libraries). The settings that guard money and security have bounds or deployment checks; these are operator choices.
+  - *Why not:* `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` and `STRIPE_WEBHOOK_TOLERANCE_SECONDS` accept any integer, so a zero, a negative or an absurd value starts the application and breaks it later. The provider checks both sides of a webhook timestamp itself, so a tolerance of 0 is a zero-second window and rejects every delivery whose timestamp is not the current second; it does not turn the check off. The settings that guard money and security have bounds or deployment checks; these are operator choices.
   - *Where to start:* Add `Field(ge=..., le=...)` to each, as the newer settings have.
 - **A Misspelled Setting Name Is Not Detected:**
   - *Why not:* Settings are read from the environment by field name only (pydantic-settings), and docker-compose.yml passes the same `.env` to the containers as environment variables, so `JWT_SECRT_KEY=...` is simply never read and the setting keeps its default or fails as missing. `extra="forbid"` would not help: it applies only to a dotenv file the application reads itself, and the shared `.env` also holds docker-compose-only variables. The names have no common prefix that would let the application reject unknown ones. `tests/unit/test_settings_inventory.py` checks that `.env.example` names only settings and docker-compose.yml variables, and that every setting is read by the code.
@@ -130,9 +166,18 @@ Implemented: access and portability (Art. 15 and 20, `POST /legal/data-request` 
 - **Reconciliation Starts from Local Rows:**
   - *Why not:* The daily reconciliation takes payments recorded in the database and compares each with Stripe. A charge that exists at Stripe but has no local payment row (for example one created by hand in the Dashboard, or by another integration on the same account) is never discovered.
   - *Where to start:* List recent PaymentIntents from Stripe and report those without a local row as a new discrepancy kind.
+- **Reconciliation Does Not List Disputes from Stripe:**
+  - *Why not:* Reconciliation reads the disputes stored on local payment rows and flags a local open dispute past its `evidence_due_by` date. It never lists disputes at Stripe, so a dispute that never produced a local row (for example an event that was lost and not replayed) stays invisible, and its deadline can pass unseen.
+  - *Where to start:* List disputes for the reconciliation window at Stripe, which needs the "Disputes: Read" permission on the restricted key (the permission list in `docs/OPERATIONS.md` does not grant it), and compare them with `payment_disputes`.
 - **Fixed-Window Rate Limit Residuals:**
   - *Why not:* The limiter counts in fixed windows, so a caller can spend one window's budget at its end and the next one's at its start: up to twice the limit within a short span. Password-reset and verification mail routes are limited per requesting address (`RATE_LIMIT_AUTH`), not per target mailbox, so many addresses can each send mail to one mailbox. When Redis cannot be reached the limiter lets every request through (fail open; only the failed-login count fails closed), so there is no ceiling during an outage.
   - *Where to start:* Smooth bursts with `limit_req` at the proxy; add a per-mailbox counter on the reset and verification routes; for the outage case, a per-process in-memory fallback limit.
+- **Per-User Rate-Limit Buckets Multiply One Address's Budget:**
+  - *Why not:* A request with a valid access token is counted per user id, and only the auth routes are always counted per client address. N accounts used from one address get N times `RATE_LIMIT_DEFAULT` (and the other authenticated limits) from that address. Account creation is itself limited per address by `RATE_LIMIT_AUTH` and needs email verification.
+  - *Where to start:* Add an address-wide counter shared by every account behind it, or keep the per-user buckets and rely on the auth-route limits.
+- **Login Lockout Uses a Fixed Window:**
+  - *Why not:* Failed logins are counted in fixed windows: `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS` (10 per 15 minutes) and `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL` (100 per hour). A window expires all at once, the lock does not grow with repeated failures and there is no exponential backoff. A guesser can start again when the window ends, and the count does not carry into the next window.
+  - *Where to start:* Keep a per-email failure history with a growing delay or a sliding window if the fixed window is too permissive, while keeping the per-address and per-email counts.
 
 ## Testing and Verification Limitations
 

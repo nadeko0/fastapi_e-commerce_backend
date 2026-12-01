@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.0 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T2: Staging Test Polygon and Baseline Verification
 
 ## Purpose and Exit Criterion

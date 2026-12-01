@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.1 (October 2026); later changes are in CHANGELOG.md.
+
 # Daylight Saving Time (DST) Resilience Verification
 
 Few things in computing are as reliably disruptive as humans deciding that 2:00 a.m. should happen twice in one night. This audit and verification campaign proves that timestamps, scheduled jobs, and financial deadlines remain strictly monotonic across daylight saving time shifts.

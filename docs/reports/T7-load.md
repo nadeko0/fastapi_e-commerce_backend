@@ -1,3 +1,5 @@
+Historical report, as of version 4.0.1 (October 2026); later changes are in CHANGELOG.md.
+
 # Stage T7: Load, Stress, and Soak Performance Testing
 
 Pushing an API until it breaks reveals whether it degrades with dignity or collapses in chaos. Stage T7 benchmarks latency and throughput across eight distinct execution profiles, confirming that in-flight limiters shed excess load with standard retry advice before connection pools starve.

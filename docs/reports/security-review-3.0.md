@@ -1,3 +1,5 @@
+Historical report, as of version 3.0.0 (16 October 2026); later changes are in CHANGELOG.md.
+
 # Security Review and Vulnerability Remediation Record: Pre-3.0 Audit
 
 This document records the sanitized findings, threat analysis, and remediation history of the comprehensive security review conducted prior to release v3.0.0 on 2026-10-16. The review combined manual white-box code auditing, black-box HTTP probing, and container infrastructure inspections covering the OWASP Top 10 (2021).
