@@ -129,6 +129,28 @@ def test_a_429_writes_one_audit_line_with_the_operation_and_limit(
     assert valid_registration_payload["email"] not in text
 
 
+@pytest.mark.parametrize(
+    ("pair_limit", "email_limit", "refused_by"),
+    [("2/minute", UNLIMITED, "2/minute"), (UNLIMITED, "3/minute", "3/minute")],
+)
+def test_a_refused_login_is_audited_with_the_limit_that_refused_it(
+    client, limits, caplog, valid_registration_payload, pair_limit, email_limit, refused_by
+):
+    register(client, valid_registration_payload)
+    limits(
+        RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS=pair_limit,
+        RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL=email_limit,
+    )
+    caplog.set_level(logging.INFO, logger="app.audit")
+
+    statuses = [login(client, valid_registration_payload["email"], "wrong-password").status_code
+                for _ in range(4)]
+
+    events = [r for r in caplog.records if r.name == "app.audit" and r.event == "rate_limit.exceeded"]
+    assert len(events) == statuses.count(429) > 0
+    assert {(e.operation, e.limit) for e in events} == {("POST /users/login", refused_by)}
+
+
 def test_urls_of_one_route_share_a_counter(client, limits):
     # Keyed by the route template: walking product ids buys nothing.
     limits(RATE_LIMIT_DEFAULT="3/minute")

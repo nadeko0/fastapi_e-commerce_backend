@@ -8,6 +8,8 @@ import sys
 from fastapi.testclient import TestClient
 
 import app.main as main_module
+from app.core.config import settings
+from app.core.overload import InFlightLimitMiddleware
 from app.main import create_app
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -77,3 +79,40 @@ def test_create_app_returns_a_new_application_with_the_same_routes():
     assert _paths(first) == _paths(second)
     assert len(first.routes) == len(second.routes)
     assert len(first.routes) > 1
+
+
+def test_the_application_carries_the_release_version():
+    assert create_app().version == settings.VERSION
+
+
+def test_production_publishes_no_interactive_docs_or_schema(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    client = TestClient(create_app())
+
+    for path in (f"{settings.API_V1_STR}/docs", "/redoc", f"{settings.API_V1_STR}/openapi.json"):
+        assert client.get(path).status_code == 404, path
+
+
+def test_the_in_flight_limit_is_installed_only_when_set(monkeypatch):
+    monkeypatch.setattr(settings, "MAX_IN_FLIGHT_REQUESTS", 3)
+    limited = [m for m in create_app().user_middleware if m.cls is InFlightLimitMiddleware]
+    assert [m.kwargs for m in limited] == [{"limit": 3}]
+
+    monkeypatch.setattr(settings, "MAX_IN_FLIGHT_REQUESTS", 0)
+    assert not [m for m in create_app().user_middleware if m.cls is InFlightLimitMiddleware]
+
+
+def test_a_cors_preflight_allows_the_request_headers_the_api_reads(monkeypatch):
+    origin = "https://shop.example.com"
+    monkeypatch.setattr(settings, "BACKEND_CORS_ORIGINS", [origin])
+    client = TestClient(create_app())
+
+    response = client.options(f"{settings.API_V1_STR}/orders", headers={
+        "Origin": origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers":
+            "authorization, content-type, idempotency-key, if-match, if-none-match, x-request-id",
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.headers["access-control-allow-origin"] == origin
