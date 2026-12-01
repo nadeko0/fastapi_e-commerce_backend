@@ -128,3 +128,21 @@ def test_erasure_leaves_a_paid_order_alone(client, db_session, buyer_quiet):
     stored = _order(db_session, order["id"])
     assert (stored.status, stored.payment_status) == ("confirmed", "paid")
     assert _stock(db_session, product) == 7
+
+
+def test_erasure_leaves_another_accounts_unpaid_order_alone(client, db_session, buyer_quiet):
+    # The restock below walks the account's own orders only: erasing one
+    # account must not cancel (and restock) another customer's open order.
+    token, order, product, _ = _place(client, db_session, email="erase.me@example.com", quantity=3)
+    _, other_order, other_product, _ = _place(
+        client, db_session, email="stay.put@example.com", quantity=2)
+
+    assert _erase(client, token).status_code == 200
+
+    erased = _order(db_session, order["id"])
+    assert (erased.status, erased.payment_status) == ("cancelled", "pending")
+    assert _stock(db_session, product) == 10
+
+    other = _order(db_session, other_order["id"])
+    assert (other.status, other.payment_status) == ("new", "pending")
+    assert _stock(db_session, other_product) == 8

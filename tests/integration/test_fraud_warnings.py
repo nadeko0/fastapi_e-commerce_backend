@@ -5,6 +5,7 @@ the order and payment are left as they are, and nothing is refunded
 automatically.
 """
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 
@@ -42,6 +43,18 @@ def shop(client, db_session):
 @pytest.fixture
 def outbox(monkeypatch):
     return Outbox(monkeypatch)
+
+
+@pytest.fixture
+def non_utc_timezone(monkeypatch):
+    """A process timezone that is not UTC, for the reported-time test."""
+    try:
+        with monkeypatch.context() as context:
+            context.setenv("TZ", "America/New_York")
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 @pytest.fixture
@@ -84,6 +97,20 @@ def test_created_stores_every_reported_field(shop, paid):
             warning.actionable, warning.reported_at) == (
         paid["payment"].id, "issfr_test_1", "made_with_stolen_card", True,
         datetime.fromtimestamp(CREATED, UTC))
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is Unix-only; CI runs it")
+def test_the_reported_time_is_utc_whatever_the_process_timezone(
+    shop, paid, non_utc_timezone
+):
+    # EarlyFraudWarning.created is a Unix timestamp: read in the process's
+    # local timezone it would be stored shifted by the UTC offset.
+    response = shop.webhook("radar.early_fraud_warning.created", _warning(
+        paid["payment"], warning_id="issfr_tz"))
+
+    assert response.status_code == 200, response.text
+    (warning,) = _warnings(shop)
+    assert warning.reported_at == datetime.fromtimestamp(CREATED, UTC)
 
 
 def test_updated_changes_the_same_row(shop, paid):
