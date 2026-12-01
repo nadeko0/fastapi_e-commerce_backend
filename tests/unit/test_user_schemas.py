@@ -13,14 +13,19 @@ _local = st.from_regex(r"[A-Za-z][A-Za-z0-9._]{0,15}[A-Za-z0-9]", fullmatch=True
     lambda s: ".." not in s
 )
 _domain = st.from_regex(r"[A-Za-z][A-Za-z0-9]{1,10}\.(com|org|NET|De)", fullmatch=True)
-_emails = st.builds(lambda local, domain: f"{local}@{domain}", _local, _domain)
+_PASSWORD = "Str0ngPass"
+# A local part inside the password ("R0NG@a0.com" vs "Str0ngPass") is refused
+# by the password rule, which is not what these tests are about.
+_emails = st.builds(lambda local, domain: f"{local}@{domain}", _local, _domain).filter(
+    lambda email: not is_blocked_password(_PASSWORD, email)
+)
 _blanks = st.sampled_from(["", " ", "  ", "\t"])
 
 
 def _registration(**overrides):
     return {
         "email": "jane@example.com",
-        "password": "Str0ngPass",
+        "password": _PASSWORD,
         "gdpr_consent": True,
         "privacy_policy_accepted": True,
         **overrides,

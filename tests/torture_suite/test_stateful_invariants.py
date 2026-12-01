@@ -401,14 +401,19 @@ class CartWorld(RuleBasedStateMachine):
                                                       "password": PASSWORD}), 200)
         self.user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
         if had_cart:
+            left_out = {}
             for key, quantity in self.guest_cart.items():
                 if key in self.user_cart:
                     # Capped like the stored quantity (Cart.merge).
                     self.user_cart[key] = min(self.user_cart[key] + quantity, INT32_MAX)
                 elif len(self.user_cart) < CART_MAX_LINES:
                     self.user_cart[key] = quantity
-            self.guest_cart = None
-            assert self.guest.cookies.get(GUEST_COOKIE) is None
+                else:
+                    left_out[key] = quantity
+            # Lines beyond the cap stay in the guest cart under its cookie
+            # (test_merge_at_login_sums_overlaps_appends_and_keeps_lines_beyond_the_cap).
+            self.guest_cart = left_out or None
+            assert (self.guest.cookies.get(GUEST_COOKIE) is None) == (not left_out)
 
     @rule(who=st.sampled_from(["guest", "user"]))
     def validate(self, who):
