@@ -23,7 +23,8 @@ class WebhookEventResponse(ResponseBody):
             "checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, "
             "checkout.session.expired, refund.created, refund.updated, refund.failed, charge.refunded, "
             "charge.dispute.created, charge.dispute.updated, charge.dispute.closed, "
-            "charge.dispute.funds_withdrawn, charge.dispute.funds_reinstated. "
+            "charge.dispute.funds_withdrawn, charge.dispute.funds_reinstated, "
+            "radar.early_fraud_warning.created, radar.early_fraud_warning.updated. "
             "Any other type is stored and marked processed without effect."
         )
     )

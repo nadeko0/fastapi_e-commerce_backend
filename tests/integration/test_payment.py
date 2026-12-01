@@ -94,14 +94,14 @@ def _reset_stripe_mock_state():
 @pytest.fixture(autouse=True)
 def _stub_order_confirmation_email(monkeypatch):
     # Pre-existing, payment-unrelated bug: create_order's background task
-    # calls send_order_confirmation_email(email, OrderResponse.model_validate(order))
+    # calls send_order_received_email(email, OrderResponse.model_validate(order))
     # but that function (app/services/email.py) formats item.product.name -
     # OrderResponse's items are OrderItemResponse (flat product_name field,
     # no `.product` relationship), so it raises AttributeError on every
     # order. Out of this task's scope (email.py/create_order's email step,
     # not the payment code), so it's stubbed out here rather than fixed, to
     # let these payment tests get past order setup.
-    monkeypatch.setattr("app.api.v1.orders.create.send_order_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr("app.api.v1.orders.create.send_order_received_email", lambda *a, **k: True)
     return
 
 
@@ -863,7 +863,7 @@ def test_duplicate_webhook_delivery_does_not_double_apply(client, db_session, mo
     # already is) and must not re-send the confirmation email.
     email_calls = []
     monkeypatch.setattr(
-        "app.services.payment.order_state.send_order_status_update_email",
+        "app.services.payment.order_state.send_payment_received_email",
         lambda *a, **k: email_calls.append(a) or True,
     )
 
@@ -1618,7 +1618,7 @@ def test_concurrent_identical_webhook_deliveries_do_not_double_apply(client, db_
     # application) without corrupting the test harness's shared connection.
     email_calls = []
     monkeypatch.setattr(
-        "app.services.payment.order_state.send_order_status_update_email",
+        "app.services.payment.order_state.send_payment_received_email",
         lambda *a, **k: email_calls.append(a) or True,
     )
 
@@ -1863,7 +1863,7 @@ def test_payment_provider_calls_run_off_the_event_loop(client, db_session, monke
 
     monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", spy("create", real_create))
     monkeypatch.setattr(StripePaymentProvider, "create_refund", spy("refund", real_refund))
-    monkeypatch.setattr(orders_module, "send_order_status_update_email", lambda *a, **k: True)
+    monkeypatch.setattr(orders_module, "send_payment_received_email", lambda *a, **k: True)
 
     setup = _create_verified_buyer_with_order(client, db_session)
     order = setup["order"]

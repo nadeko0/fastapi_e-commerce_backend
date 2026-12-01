@@ -23,7 +23,7 @@ from app.models.payment_ledger import PaymentDispute
 if TYPE_CHECKING:
     from app.models.order import Order
     from app.models.payment_discrepancy import PaymentDiscrepancy
-    from app.models.payment_ledger import PaymentDispute, PaymentRefund
+    from app.models.payment_ledger import PaymentDispute, PaymentFraudWarning, PaymentRefund
 
 
 # Payment.status values, every one the code ever writes (app/api/v1/orders/,
@@ -116,6 +116,9 @@ class Payment(Base):
     discrepancies: Mapped[list["PaymentDiscrepancy"]] = relationship(back_populates="payment")
     refunds: Mapped[list["PaymentRefund"]] = relationship(back_populates="payment")
     disputes: Mapped[list["PaymentDispute"]] = relationship(back_populates="payment")
+    fraud_warnings: Mapped[list["PaymentFraudWarning"]] = relationship(
+        back_populates="payment", order_by="PaymentFraudWarning.id"
+    )
 
     __table_args__ = (
         # See Product.__table_args__. amount >= 0 rather than > 0: the row

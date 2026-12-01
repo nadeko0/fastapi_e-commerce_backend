@@ -68,6 +68,7 @@ ADDED_LATER = {
     "payments": {"reconciled_at"},  # f180919aaf3b
     "payment_disputes": {"evidence_due_by"},
     "refund_attempts": {"created_at"},  # daac49e01f96, a new table
+    "payment_fraud_warnings": {"reported_at", "created_at", "updated_at"},  # 6c31d9b20dc1, a new table
 }
 
 

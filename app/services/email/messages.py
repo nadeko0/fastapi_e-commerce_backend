@@ -46,7 +46,7 @@ def _utc_text(moment: datetime) -> str:
     return as_utc(moment).strftime('%Y-%m-%d %H:%M:%S UTC')
 
 
-def send_order_confirmation_email(to_email: str, order: "OrderResponse") -> bool:
+def send_order_received_email(to_email: str, order: "OrderResponse") -> bool:
     # order is always an OrderResponse (Pydantic), not the SQLAlchemy Order
     # model: the caller in app/api/v1/orders/ snapshots it via
     # OrderResponse.model_validate(order) before handing off to a FastAPI
@@ -62,27 +62,37 @@ def send_order_confirmation_email(to_email: str, order: "OrderResponse") -> bool
     # numerics. Amounts are in the order's own currency (Order.currency, the
     # store's when it was placed): every order email used to print "$" before
     # them, so a EUR or PLN store told its customers they had paid dollars.
-    #
-    # Same str-or-enum handling as send_order_status_update_email below, and
-    # for the same reason: a freshly-queried Order's .status is a plain str.
-    # Fixed there first and missed here, so every order confirmation sent
-    # from a Celery task, as they were then, raised AttributeError - found by running a real worker against
-    # real orders, which the unit test could not catch because its fake order
-    # always carried an enum-like status.
-    status_value = order.status.value if hasattr(order.status, "value") else order.status
     html_content = render(
-        "order_confirmation.html",
+        "order_received.html",
         order_id=order.id,
         items=order.items,
         total_amount=order.total_amount,
         currency=order.currency,
-        status=status_value,
         order_date=_utc_text(order.created_at),
     )
 
     return email.get_email_provider().send(
         to_email,
-        f"Order Confirmation #{order.id}",
+        f"Order #{order.id} received - awaiting payment",
+        html_content,
+    )
+
+
+def send_payment_received_email(to_email: str, order: "OrderResponse") -> bool:
+    # The same order values (and the same escaping and currency rules) as
+    # send_order_received_email above; sent once the payment succeeds.
+    html_content = render(
+        "payment_received.html",
+        order_id=order.id,
+        items=order.items,
+        total_amount=order.total_amount,
+        currency=order.currency,
+        order_date=_utc_text(order.created_at),
+    )
+
+    return email.get_email_provider().send(
+        to_email,
+        f"Payment received - order #{order.id} confirmed",
         html_content,
     )
 

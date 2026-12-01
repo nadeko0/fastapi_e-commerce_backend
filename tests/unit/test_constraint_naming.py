@@ -82,6 +82,7 @@ def test_check_constraint_names_stay_the_explicit_ones():
 # written (test_primary_keys... and the PostgreSQL name test check the rest).
 FOREIGN_KEYS_ADDED_LATER = {
     ("refund_attempts", "payment_id", "payments"),  # daac49e01f96
+    ("payment_fraud_warnings", "payment_id", "payments"),  # 6c31d9b20dc1
 }
 
 

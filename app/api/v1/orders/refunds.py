@@ -21,6 +21,7 @@ from app.schemas.order import (
     OrderPayment,
     OrderPaymentDispute,
     OrderPaymentDisputeEvidence,
+    OrderPaymentFraudWarning,
     OrderPaymentList,
     OrderPaymentRefund,
     PaymentStatus,
@@ -347,7 +348,10 @@ async def list_order_payments(
         )
     payments = (await db.execute(
         select(Payment)
-        .options(selectinload(Payment.disputes))
+        .options(
+            selectinload(Payment.disputes),
+            selectinload(Payment.fraud_warnings),
+        )
         .where(Payment.order_id == order.id)
         .order_by(Payment.id)
     )).scalars().all()
@@ -411,6 +415,17 @@ async def list_order_payments(
                     ),
                 )
                 for d in disputes if d.payment_id == p.id
+            ],
+            fraud_warnings=[
+                OrderPaymentFraudWarning(
+                    id=w.warning_id,
+                    fraud_type=w.fraud_type,
+                    actionable=w.actionable,
+                    reported_at=w.reported_at,
+                    created_at=w.created_at,
+                    updated_at=w.updated_at,
+                )
+                for w in p.fraud_warnings
             ],
         )
         for p in payments

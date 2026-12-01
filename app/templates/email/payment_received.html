@@ -1,7 +1,7 @@
 <html>
     <body>
-        <h2>Order Confirmation #{{ order_id }}</h2>
-        <p>Thank you for your order!</p>
+        <h2>Payment received</h2>
+        <p>Your payment for order #{{ order_id }} was received and the order is confirmed.</p>
 
         <h3>Order Details:</h3>
         <table border="1">
@@ -16,7 +16,6 @@
         </table>
 
         <p>Total Amount: {{ total_amount }} {{ currency }}</p>
-        <p>Order Status: {{ status }}</p>
 
         <p>Order Date: {{ order_date }}</p>
 

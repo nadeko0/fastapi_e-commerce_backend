@@ -732,8 +732,8 @@ def test_webhook_redeliveries_and_workers_apply_once(shop, round_):
     outbox = Outbox.__new__(Outbox)
     outbox.sent = []
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("app.services.payment.order_state.send_order_status_update_email",
-                   outbox._recorder("status_update"))
+        mp.setattr("app.services.payment.order_state.send_payment_received_email",
+                   outbox._recorder("payment_received"))
         body, headers = _intent_event(attempt.payment_intent_id, order["id"], attempt.amount,
                                       attempt.currency, buyer.email)
         responses = burst([("POST", WEBHOOK, {"content": body, "headers": headers})
@@ -747,7 +747,7 @@ def test_webhook_redeliveries_and_workers_apply_once(shop, round_):
     applied = [o for o in outcomes if o.get("status") == "processed"]
     assert len(applied) == 1, outcomes
     assert all(o.get("status") in ("processed", "skipped") for o in outcomes), outcomes
-    assert [kind for kind, *_ in outbox.sent] == ["status_update"]
+    assert [kind for kind, *_ in outbox.sent] == ["payment_received"]
     with fresh() as db:
         assert db.scalar(select(func.count()).select_from(WebhookEvent)) == 1
         assert db.get(Order, order["id"]).payment_status == "paid"

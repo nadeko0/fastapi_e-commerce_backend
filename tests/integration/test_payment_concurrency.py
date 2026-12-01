@@ -64,7 +64,7 @@ def _reset_stripe_mock_state():
 
 @pytest.fixture(autouse=True)
 def _stub_order_confirmation_email(monkeypatch):
-    monkeypatch.setattr("app.api.v1.orders.create.send_order_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr("app.api.v1.orders.create.send_order_received_email", lambda *a, **k: True)
     return
 
 
@@ -72,7 +72,7 @@ def _stub_order_confirmation_email(monkeypatch):
 def status_emails(monkeypatch):
     sent = []
     monkeypatch.setattr(
-        "app.services.payment.order_state.send_order_status_update_email",
+        "app.services.payment.order_state.send_payment_received_email",
         lambda email, order: sent.append(order.payment_status) or True,
     )
     return sent

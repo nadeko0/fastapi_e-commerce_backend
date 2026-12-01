@@ -41,6 +41,11 @@ from app.services.payment.disputes import (
     DisputePaymentNotFound,
     _apply_dispute_event,
 )
+from app.services.payment.fraud_warnings import (
+    FRAUD_WARNING_EVENT_TYPES,
+    FraudWarningPaymentNotFound,
+    apply_fraud_warning_event,
+)
 from app.services.payment.order_state import (
     _MANUAL_REVIEW_RESPONSE,
     TaskQueue,
@@ -375,6 +380,8 @@ def apply_event(
         return _apply_refund_event(db, event_type, object_data)
     if event_type in _DISPUTE_EVENT_TYPES:
         return _apply_dispute_event(db, object_data)
+    if event_type in FRAUD_WARNING_EVENT_TYPES:
+        return apply_fraud_warning_event(db, event_type, object_data)
 
     payment_row = _find_payment_row(db, event_type, object_data)
     if payment_row is None:
@@ -609,6 +616,14 @@ def _record_failure(db: Session, event_id: str, error: Exception) -> EventOutcom
                 "attempts and is not retried any more; replay it from the admin once the "
                 "cause is fixed",
                 event_id, row.event_type, error.dispute_id, error.payment_intent_id,
+                row.attempts, exc_info=error,
+            )
+        elif isinstance(error, FraudWarningPaymentNotFound):
+            logger.error(
+                "Stripe event %s (%s) for early fraud warning %s (payment_intent %s) failed "
+                "after %s attempts and is not retried any more; replay it from the admin once "
+                "the cause is fixed",
+                event_id, row.event_type, error.warning_id, error.payment_intent_id,
                 row.attempts, exc_info=error,
             )
         else:

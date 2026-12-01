@@ -47,11 +47,9 @@ PAY_3DS = TOKEN_REQUIRES_ACTION
 # The order routes' email senders, by the name the routes import them
 # under, and the one the expiry task uses.
 ORDER_EMAILS = {
-    "confirmation": "app.api.v1.orders.create.send_order_confirmation_email",
-    "status_update": (
-        "app.api.v1.orders.manage.send_order_status_update_email",
-        "app.services.payment.order_state.send_order_status_update_email",
-    ),
+    "received": "app.api.v1.orders.create.send_order_received_email",
+    "payment_received": "app.services.payment.order_state.send_payment_received_email",
+    "status_update": "app.api.v1.orders.manage.send_order_status_update_email",
     "cancellation": "app.api.v1.orders.manage.send_order_cancellation_email",
 }
 TASK_CANCELLATION_EMAIL = "app.tasks.send_order_cancellation_email"

@@ -135,7 +135,7 @@ def test_an_event_that_overtakes_its_pay_request_is_retried_not_lost(
     assert _event_state(shop, event_id) == ("processed", 1)
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 def test_a_checkout_event_that_overtakes_its_session_request_is_retried(

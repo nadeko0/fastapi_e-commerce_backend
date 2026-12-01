@@ -97,7 +97,7 @@ def test_table_rows_become_lines(sent):
         created_at=utc_now(),
         items=[SimpleNamespace(product_name="Widget", quantity=2, price_at_time="9.99")],
     )
-    email_module.send_order_confirmation_email("buyer@example.com", order)
+    email_module.send_order_received_email("buyer@example.com", order)
 
     text = _parts(sent[0])["text/plain"]
     assert "Product | Quantity | Price\n" in text

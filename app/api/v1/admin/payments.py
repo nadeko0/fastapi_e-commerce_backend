@@ -18,6 +18,7 @@ from app.core.openapi import (
 from app.core.sorting import order_clauses
 from app.models.order import Order
 from app.models.payment import Payment
+from app.models.payment_ledger import PaymentFraudWarning
 from app.schemas.admin import (
     AdminPaymentListResponse,
     AdminPaymentResponse,
@@ -82,21 +83,36 @@ async def list_payments(
                     "false: only those without an open flag; omitted: all."
     )] = None,
     order_id: Annotated[Int32 | None, Query(description="Only the payment attempts of this order.")] = None,
+    has_fraud_warning: Annotated[bool | None, Query(
+        description="true: only attempts with a Stripe Radar early fraud warning; "
+                    "false: only those without one; omitted: all."
+    )] = None,
 ):
     """List payment attempts across orders, optionally filtering by
-    requires_manual_review or order_id, with sorting and pagination."""
+    requires_manual_review, order_id or has_fraud_warning, with sorting and
+    pagination."""
     filters = []
     if requires_manual_review is not None:
         filters.append(Payment.review_open if requires_manual_review else ~Payment.review_open)
     if order_id is not None:
         filters.append(Payment.order_id == order_id)
+    if has_fraud_warning is not None:
+        warning_exists = (
+            select(PaymentFraudWarning.id)
+            .where(PaymentFraudWarning.payment_id == Payment.id)
+            .exists()
+        )
+        filters.append(warning_exists if has_fraud_warning else ~warning_exists)
 
     total = await db.scalar(select(func.count()).select_from(Payment).where(*filters))
     assert total is not None, "SELECT count(*) always returns an integer"
     payments = (
         await db.execute(
             select(Payment)
-            .options(selectinload(Payment.disputes))
+            .options(
+                selectinload(Payment.disputes),
+                selectinload(Payment.fraud_warnings),
+            )
             .where(*filters)
             .order_by(
                 *order_clauses(
@@ -115,7 +131,10 @@ async def list_payments(
     return AdminPaymentListResponse(
         items=[
             AdminPaymentResponse.model_validate(p).model_copy(
-                update={"requires_manual_review": p.review_open}
+                update={
+                    "requires_manual_review": p.review_open,
+                    "has_fraud_warning": bool(p.fraud_warnings),
+                }
             )
             for p in payments
         ],

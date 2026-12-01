@@ -178,14 +178,27 @@ def _order(status):
     )
 
 
-def test_order_confirmation_names_the_order_and_unwraps_an_enum_status(outbox):
-    assert email_module.send_order_confirmation_email("a@example.com", _order(SimpleNamespace(value="shipped")))
+def test_order_received_says_awaiting_payment(outbox):
+    assert email_module.send_order_received_email("a@example.com", _order(SimpleNamespace(value="new")))
 
     to_email, subject, html = _one(outbox)
     assert to_email == "a@example.com"
-    assert subject == "Order Confirmation #42"
-    assert "<h2>Order Confirmation #42</h2>" in html
-    assert "Order Status: shipped</p>" in html
+    assert subject == "Order #42 received - awaiting payment"
+    assert "<h2>Order #42 received</h2>" in html
+    assert ("We have your order. It is confirmed once the payment succeeds; "
+            "an order that is not paid in time is cancelled.") in html
+    assert "Order Status:" not in html
+
+
+def test_payment_received_confirms_the_order(outbox):
+    assert email_module.send_payment_received_email("a@example.com", _order("confirmed"))
+
+    to_email, subject, html = _one(outbox)
+    assert to_email == "a@example.com"
+    assert subject == "Payment received - order #42 confirmed"
+    assert "<h2>Payment received</h2>" in html
+    assert ("Your payment for order #42 was received and the order is confirmed."
+            in html)
 
 
 def test_order_status_update_names_the_order_and_unwraps_an_enum_status(outbox):

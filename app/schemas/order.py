@@ -51,6 +51,18 @@ ORDER_AMOUNT_DECIMAL_PLACES = 2
 # Payment.amount holds cents in an INTEGER column. Order.total_amount, Numeric(10, 2),
 # would take more, and such an order could never be paid (a 500 on /pay).
 ORDER_TOTAL_MAX = Decimal("21474836.47")
+# Stripe's EarlyFraudWarning.fraud_type values (docs.stripe.com/api/radar/
+# early_fraud_warnings/object); Stripe documents the set as open, so the
+# column stays free text and these are the values published in OpenAPI.
+FRAUD_WARNING_TYPES = (
+    "card_never_received",
+    "fraudulent_card_application",
+    "made_with_counterfeit_card",
+    "made_with_lost_card",
+    "made_with_stolen_card",
+    "misc",
+    "unauthorized_use_of_card",
+)
 
 
 def _to_cents(value: Decimal) -> Decimal:
@@ -529,6 +541,25 @@ class OrderPaymentDispute(ResponseBody):
         ),
     )
 
+class OrderPaymentFraudWarning(ResponseBody):
+    """A Stripe Radar early fraud warning recorded against a payment attempt."""
+    id: str = Field(description="Stripe's EarlyFraudWarning id (issfr_...).")
+    fraud_type: Annotated[str, published_values(FRAUD_WARNING_TYPES)] | None = Field(
+        None, description="Stripe's EarlyFraudWarning.fraud_type, null when not reported. Stripe may add values."
+    )
+    actionable: bool | None = Field(
+        None,
+        description=(
+            "Stripe's EarlyFraudWarning.actionable: true while the charge has no dispute and is "
+            "not fully refunded. Null when Stripe did not report it."
+        ),
+    )
+    reported_at: datetime | None = Field(
+        None, description="Stripe's EarlyFraudWarning.created, as the instant it was reported."
+    )
+    created_at: datetime
+    updated_at: datetime
+
 class OrderPayment(ResponseBody):
     """One payment attempt of an order with its refunds and disputes (admin view)."""
     id: int
@@ -547,6 +578,7 @@ class OrderPayment(ResponseBody):
     created_at: datetime
     refunds: list[OrderPaymentRefund]
     disputes: list[OrderPaymentDispute]
+    fraud_warnings: list[OrderPaymentFraudWarning]
 
 class OrderPaymentList(BaseModel):
     """Every payment attempt of an order. Not paginated: an order has few."""

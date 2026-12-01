@@ -13,12 +13,18 @@ ESCAPED_XSS_PAYLOAD = "&lt;script&gt;alert(1)&lt;/script&gt;"
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "app" / "templates" / "email"
 
 TEMPLATE_CONTEXTS = {
-    "order_confirmation.html": {
+    "order_received.html": {
         "order_id": 1,
         "items": [SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
         "total_amount": "10.00",
         "currency": "USD",
-        "status": "new",
+        "order_date": "2026-01-01 00:00:00 UTC",
+    },
+    "payment_received.html": {
+        "order_id": 1,
+        "items": [SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
+        "total_amount": "10.00",
+        "currency": "USD",
         "order_date": "2026-01-01 00:00:00 UTC",
     },
     "order_status_update.html": {
@@ -112,7 +118,9 @@ def test_email_template_raises_on_missing_context_variable():
         render("welcome.html", project_name="Shop")
 
 
-def test_send_order_confirmation_email_escapes_html_in_product_name(monkeypatch):
+def test_send_order_received_email_escapes_html_in_product_name(monkeypatch):
+    # The same escaping is shared with payment_received.html (covered by
+    # test_email_template_escapes_html_injection above).
     calls = []
 
     class _FakeProvider:
@@ -130,7 +138,7 @@ def test_send_order_confirmation_email_escapes_html_in_product_name(monkeypatch)
         items=[SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
     )
 
-    assert email_module.send_order_confirmation_email("buyer@example.com", order) is True
+    assert email_module.send_order_received_email("buyer@example.com", order) is True
     assert XSS_PAYLOAD not in calls[0]
     assert ESCAPED_XSS_PAYLOAD in calls[0]
 

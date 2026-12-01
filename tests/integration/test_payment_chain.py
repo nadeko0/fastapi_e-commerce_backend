@@ -199,7 +199,7 @@ def test_guest_to_refund_journey(client, shop, outbox, provider_calls, currency,
                          (shirt.id, shirt_xl.id, 1, Decimal("7.25"))])}
     assert (shop.stock(widget), shop.stock(shirt), shop.stock(shirt_xl)) == (8, 8, 4)
     assert visitor.get(CART, headers=headers).json()["items"] == []
-    assert _emails(outbox) == [("confirmation", "new", "pending")]
+    assert _emails(outbox) == [("received", "new", "pending")]
 
     # 4. Pays: the wrong currency is refused, a card declined, then paid.
     other = "USD" if currency != "USD" else "EUR"
@@ -218,7 +218,7 @@ def test_guest_to_refund_journey(client, shop, outbox, provider_calls, currency,
     assert [c for c in provider_calls if c[0] == "create_payment_intent"] == [
         ("create_payment_intent", 3225, currency)] * 2
     assert _customer_sees(guest, buyer, order_id)["status"] == "confirmed"
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
 
     # 5. An admin fulfils it, one step at a time.
     assert shop.set_status(admin, order_id, "delivered").status_code == 409
@@ -290,7 +290,7 @@ def test_3ds_payment_completed_by_webhook(shop, outbox, provider_calls, currency
     assert done.json() == {"status": "processed", "applied": True}
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 3225, 0, currency, False)]
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
     assert provider_calls == [("create_payment_intent", 3225, currency)]
 
 
@@ -310,7 +310,7 @@ def test_3ds_payment_failed_then_paid_with_a_new_key(shop, outbox, currency):
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [
         ("failed", 3225, 0, currency, False), ("succeeded", 3225, 0, currency, False)]
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
 
 
 # -- Checkout Session ----------------------------------------------------------------
@@ -336,7 +336,7 @@ def test_checkout_session_completed(shop, outbox, provider_calls, currency):
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 3225, 0, currency, False)]
     assert shop.payments(order["id"])[0].payment_intent_id == "pi_cs_1"
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
 
 
 def test_checkout_session_expired_leaves_the_order_payable(shop, outbox, currency):
@@ -353,7 +353,7 @@ def test_checkout_session_expired_leaves_the_order_payable(shop, outbox, currenc
     assert payment_rows(shop, order["id"]) == [("failed", 3225, 0, currency, False)]
     assert shop.pay(buyer, order["id"]).status_code == 200
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
 
 
 @pytest.mark.parametrize("outcome,expected", [
@@ -464,7 +464,7 @@ def test_success_after_failure_for_the_same_attempt_pays_the_order(shop, outbox)
 
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 3225, 0, "USD", False)]
-    assert _emails(outbox) == [("status_update", "confirmed", "paid")]
+    assert _emails(outbox) == [("payment_received", "confirmed", "paid")]
 
 
 def test_failure_after_success_and_a_duplicate_success_change_nothing(shop, outbox):

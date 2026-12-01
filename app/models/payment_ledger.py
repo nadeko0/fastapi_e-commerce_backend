@@ -172,3 +172,37 @@ class PaymentDispute(Base):
         CheckConstraint("amount >= 0", name="ck_payment_dispute_amount_non_negative"),
         Index("idx_payment_dispute_payment_id", "payment_id"),
     )
+
+
+class PaymentFraudWarning(Base):
+    """A Stripe Radar early fraud warning (radar.early_fraud_warning.*) on a
+    charge: the card issuer reported the charge as likely fraud. Only
+    recorded for an admin to act on (refund before a dispute arrives, or
+    wait); the payment and the order are not changed and nothing is
+    refunded automatically. Kept apart from Payment.requires_manual_review,
+    which on a succeeded attempt means "this charge did not pay the order"
+    and changes how refunds are settled."""
+
+    __tablename__ = "payment_fraud_warnings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id"))
+    # The provider's EarlyFraudWarning id (issfr_...).
+    warning_id: Mapped[str]
+    # As last reported, stored as reported (Stripe may add values):
+    # card_never_received, fraudulent_card_application, made_with_counterfeit_card,
+    # made_with_lost_card, made_with_stolen_card, misc, unauthorized_use_of_card.
+    fraud_type: Mapped[str | None]
+    # Stripe: true while the charge has no dispute and is not fully refunded.
+    actionable: Mapped[bool | None]
+    # EarlyFraudWarning.created.
+    reported_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+
+    payment: Mapped["Payment"] = relationship(back_populates="fraud_warnings")
+
+    __table_args__ = (
+        UniqueConstraint("warning_id", name="uix_payment_fraud_warning_id"),
+        Index("idx_payment_fraud_warning_payment_id", "payment_id"),
+    )

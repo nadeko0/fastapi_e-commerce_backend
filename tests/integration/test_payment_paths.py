@@ -741,7 +741,7 @@ def test_success_reported_again_by_webhook_after_pay_changes_nothing(shop, outbo
     # payment_intent.succeeded for the same intent (another event id). It
     # is acknowledged as applied, with no second email and no change.
     product, buyer, order = _paid_order(shop)
-    assert [e[0] for e in outbox.take()] == ["confirmation", "status_update"]
+    assert [e[0] for e in outbox.take()] == ["received", "payment_received"]
     payment = shop.payments(order["id"])[0]
 
     response = shop.intent_event("payment_intent.succeeded", payment)
@@ -782,7 +782,7 @@ def test_payment_for_an_order_already_moved_on_keeps_its_status(shop, outbox):
     assert response.status_code == 200, response.text
     assert order_state(shop, order["id"]) == ("processing", "paid")
     assert [(e[0], e[3], e[4]) for e in outbox.take()] == [
-        ("status_update", "processing", "paid")]
+        ("payment_received", "processing", "paid")]
 
 
 def test_checkout_completed_with_an_expanded_payment_intent_backfills_its_id(shop, outbox):
@@ -820,7 +820,7 @@ def test_3ds_attempt_success_reported_twice_with_different_event_ids_applies_onc
     assert second.json()["applied"] is True
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
     assert cents(order["total_amount"]) == 1999
 
 

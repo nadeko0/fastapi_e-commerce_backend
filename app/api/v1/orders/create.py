@@ -46,7 +46,7 @@ from app.schemas.order import (
     OrderStatus,
     PaymentStatus,
 )
-from app.services.email import send_order_confirmation_email
+from app.services.email import send_order_received_email
 from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     lock_stock_rows,
@@ -267,7 +267,7 @@ async def create_order(
 
 
     background_tasks.add_task(
-        send_order_confirmation_email,
+        send_order_received_email,
         current_user.email,
         OrderResponse.model_validate(order)
     )

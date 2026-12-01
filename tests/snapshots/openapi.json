@@ -358,6 +358,12 @@
             "title": "Currency",
             "type": "string"
           },
+          "has_fraud_warning": {
+            "default": false,
+            "description": "Stripe Radar reported an early fraud warning on this charge; see the order's payments for details. Nothing was changed automatically.",
+            "title": "Has Fraud Warning",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
@@ -410,6 +416,7 @@
           "status",
           "checkout_session_id",
           "requires_manual_review",
+          "has_fraud_warning",
           "created_at",
           "updated_at"
         ],
@@ -2032,6 +2039,13 @@
             "title": "Disputes",
             "type": "array"
           },
+          "fraud_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/OrderPaymentFraudWarning"
+            },
+            "title": "Fraud Warnings",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
@@ -2082,7 +2096,8 @@
           "requires_manual_review",
           "created_at",
           "refunds",
-          "disputes"
+          "disputes",
+          "fraud_warnings"
         ],
         "title": "OrderPayment",
         "type": "object"
@@ -2272,6 +2287,82 @@
           "submission_method"
         ],
         "title": "OrderPaymentDisputeEvidence",
+        "type": "object"
+      },
+      "OrderPaymentFraudWarning": {
+        "description": "A Stripe Radar early fraud warning recorded against a payment attempt.",
+        "properties": {
+          "actionable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stripe's EarlyFraudWarning.actionable: true while the charge has no dispute and is not fully refunded. Null when Stripe did not report it.",
+            "title": "Actionable"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "fraud_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "card_never_received",
+                  "fraudulent_card_application",
+                  "made_with_counterfeit_card",
+                  "made_with_lost_card",
+                  "made_with_stolen_card",
+                  "misc",
+                  "unauthorized_use_of_card"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stripe's EarlyFraudWarning.fraud_type, null when not reported. Stripe may add values.",
+            "title": "Fraud Type"
+          },
+          "id": {
+            "description": "Stripe's EarlyFraudWarning id (issfr_...).",
+            "title": "Id",
+            "type": "string"
+          },
+          "reported_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stripe's EarlyFraudWarning.created, as the instant it was reported.",
+            "title": "Reported At"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "fraud_type",
+          "actionable",
+          "reported_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "OrderPaymentFraudWarning",
         "type": "object"
       },
       "OrderPaymentList": {
@@ -4380,7 +4471,7 @@
             "type": "string"
           },
           "event_type": {
-            "description": "Stripe's event type, as received. Applied by the shop: payment_intent.succeeded, payment_intent.payment_failed, payment_intent.canceled, checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired, refund.created, refund.updated, refund.failed, charge.refunded, charge.dispute.created, charge.dispute.updated, charge.dispute.closed, charge.dispute.funds_withdrawn, charge.dispute.funds_reinstated. Any other type is stored and marked processed without effect.",
+            "description": "Stripe's event type, as received. Applied by the shop: payment_intent.succeeded, payment_intent.payment_failed, payment_intent.canceled, checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired, refund.created, refund.updated, refund.failed, charge.refunded, charge.dispute.created, charge.dispute.updated, charge.dispute.closed, charge.dispute.funds_withdrawn, charge.dispute.funds_reinstated, radar.early_fraud_warning.created, radar.early_fraud_warning.updated. Any other type is stored and marked processed without effect.",
             "title": "Event Type",
             "type": "string"
           },
@@ -5107,7 +5198,7 @@
     },
     "/api/v1/admin/payments": {
       "get": {
-        "description": "List payment attempts across orders, optionally filtering by\nrequires_manual_review or order_id, with sorting and pagination.",
+        "description": "List payment attempts across orders, optionally filtering by\nrequires_manual_review, order_id or has_fraud_warning, with sorting and\npagination.",
         "operationId": "list_payments",
         "parameters": [
           {
@@ -5146,6 +5237,24 @@
               ],
               "description": "Only the payment attempts of this order.",
               "title": "Order Id"
+            }
+          },
+          {
+            "description": "true: only attempts with a Stripe Radar early fraud warning; false: only those without one; omitted: all.",
+            "in": "query",
+            "name": "has_fraud_warning",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: only attempts with a Stripe Radar early fraud warning; false: only those without one; omitted: all.",
+              "title": "Has Fraud Warning"
             }
           },
           {

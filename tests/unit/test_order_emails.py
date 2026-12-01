@@ -45,7 +45,9 @@ def _confirmation_order(currency):
 
 
 SENDERS = {
-    "confirmation": lambda c: messages.send_order_confirmation_email(
+    "received": lambda c: messages.send_order_received_email(
+        "buyer@example.com", _confirmation_order(c)),
+    "payment received": lambda c: messages.send_payment_received_email(
         "buyer@example.com", _confirmation_order(c)),
     "status update": lambda c: messages.send_order_status_update_email(
         "buyer@example.com", _order(c, status="sent")),
@@ -68,9 +70,9 @@ def test_the_amount_is_in_the_orders_currency(outbox, email, currency):
 
 
 def test_each_line_price_is_in_the_orders_currency_too(outbox):
-    SENDERS["confirmation"]("EUR")
+    SENDERS["received"]("EUR")
     [(_, subject, body)] = outbox
-    assert subject == "Order Confirmation #42"
+    assert subject == "Order #42 received - awaiting payment"
     assert "<td>Widget &lt;b&gt;</td><td>5</td><td>2.50 EUR</td>" in body
 
 
@@ -89,7 +91,7 @@ def test_an_order_date_in_another_offset_is_written_in_utc(outbox):
     order = _confirmation_order("EUR")
     order.created_at = datetime(2026, 10, 25, 2, 30, 0, tzinfo=timezone(timedelta(hours=1)))
 
-    messages.send_order_confirmation_email("buyer@example.com", order)
+    messages.send_order_received_email("buyer@example.com", order)
 
     [(_, _, body)] = outbox
     assert "Order Date: 2026-10-25 01:30:00 UTC</p>" in body

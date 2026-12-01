@@ -82,7 +82,7 @@ def _paid_once(shop, attempt, outbox):
     assert order_state(shop, order_id) == ("confirmed", "paid")
     assert payment_rows(shop, order_id) == [("succeeded", 1999, 0, "USD", False)]
     assert shop.payments(order_id)[0].payment_intent_id == attempt["intent_id"]
-    assert [kind for kind, *_ in outbox.take()] == ["status_update"]
+    assert [kind for kind, *_ in outbox.take()] == ["payment_received"]
     # Stock was taken when the order was placed and is not touched again.
     assert shop.stock(attempt["product"]) == 3
 
@@ -237,7 +237,7 @@ def test_checkout_session_completed_emails_the_buyer(shop, outbox):
     )
 
     assert response.json() == {"status": "processed", "applied": True}
-    assert outbox.take() == [("status_update", buyer.email, order["id"], "confirmed", "paid")]
+    assert outbox.take() == [("payment_received", buyer.email, order["id"], "confirmed", "paid")]
 
 
 def test_checkout_session_completed_with_no_payment_required_pays_the_order(shop, attempt, outbox):

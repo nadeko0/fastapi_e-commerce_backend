@@ -85,7 +85,7 @@ def test_an_event_whose_processing_failed_is_applied_when_the_worker_retries_it(
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
     assert _status_of(shop, event_id) == "processed"
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
     # Stripe delivering it again changes nothing.
     third = shop.intent_event("payment_intent.succeeded", payment, event_id=event_id)

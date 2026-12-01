@@ -65,7 +65,7 @@ def gdpr_mails(monkeypatch):
         "app.services.email.send_gdpr_deletion_confirmation",
         lambda *args: mails["deletion"].append(args),
     )
-    monkeypatch.setattr("app.api.v1.orders.create.send_order_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr("app.api.v1.orders.create.send_order_received_email", lambda *a, **k: True)
     return mails
 
 

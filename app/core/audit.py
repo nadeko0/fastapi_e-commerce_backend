@@ -8,7 +8,7 @@ WARNING, normal security-relevant changes INFO.
 
 Events: login.failed, refresh.replay, admin.denied, admin.action,
 password.reset, logout, gdpr.export_requested, gdpr.deletion_requested,
-rate_limit.exceeded.
+rate_limit.exceeded, payment.fraud_warning.
 """
 
 import logging

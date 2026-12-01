@@ -154,6 +154,7 @@ _DB_SENSITIVE_FILES = (
     "test_checkout_session*.py",
     "test_refund*.py",
     "test_disputes.py",
+    "test_fraud_warnings.py",
     "test_webhook*.py",
     "test_tasks*.py",
     "test_check_constraints.py",

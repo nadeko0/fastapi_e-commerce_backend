@@ -221,4 +221,4 @@ def test_a_failed_event_is_listed_replayed_and_applied(shop, admin, monkeypatch)
     done = _get(shop, admin, status="processed").json()["items"]
     assert [i["event_id"] for i in done] == [event_id]
     assert done[0]["processed_at"] is not None
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]

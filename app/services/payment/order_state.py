@@ -8,7 +8,7 @@ from app.core.clock import utc_now
 from app.models.order import Order
 from app.models.payment import Payment
 from app.schemas.order import OrderResponse, OrderStatus, PaymentStatus
-from app.services.email import send_order_status_update_email
+from app.services.email import send_payment_received_email
 from app.services.orders import (
     close_attempts_at_provider,
     is_anonymised_email,
@@ -83,7 +83,7 @@ def _apply_payment_success(
 
     if not is_anonymised_email(notify_email):
         background_tasks.add_task(
-            send_order_status_update_email,
+            send_payment_received_email,
             notify_email,
             OrderResponse.model_validate(order)
         )

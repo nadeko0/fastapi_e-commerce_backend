@@ -27,7 +27,10 @@ REVISION = "c5e2a8f4b196"
 
 # Constraints of tables created by later revisions with convention names
 # (see FOREIGN_KEYS_ADDED_LATER in tests/unit/test_constraint_naming.py).
-_ADDED_LATER = {"fk_refund_attempts_payment_id_payments"}
+_ADDED_LATER = {
+    "fk_refund_attempts_payment_id_payments",
+    "fk_payment_fraud_warnings_payment_id_payments",
+}
 
 
 def _migration():

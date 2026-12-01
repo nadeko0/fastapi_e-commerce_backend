@@ -29,9 +29,10 @@ from app.services.email.messages import (  # noqa: E402
     send_gdpr_request_received,
     send_low_stock_alert_email,
     send_order_cancellation_email,
-    send_order_confirmation_email,
+    send_order_received_email,
     send_order_status_update_email,
     send_password_reset_email,
+    send_payment_received_email,
     send_welcome_email,
 )
 
@@ -48,8 +49,9 @@ __all__ = [
     "send_gdpr_request_received",
     "send_low_stock_alert_email",
     "send_order_cancellation_email",
-    "send_order_confirmation_email",
+    "send_order_received_email",
     "send_order_status_update_email",
     "send_password_reset_email",
+    "send_payment_received_email",
     "send_welcome_email",
 ]

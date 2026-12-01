@@ -181,10 +181,10 @@ To integrate with Stripe test mode:
    ```bash
    stripe listen --forward-to http://localhost:8000/api/v1/orders/webhooks/stripe
    ```
-   To receive only the 16 event types the API handles, add `--events`:
+   To receive only the 18 event types the API handles, add `--events`:
    ```bash
    stripe listen \
-     --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled,checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,refund.created,refund.updated,refund.failed,charge.refunded,charge.dispute.created,charge.dispute.updated,charge.dispute.closed,charge.dispute.funds_withdrawn,charge.dispute.funds_reinstated \
+     --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled,checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,refund.created,refund.updated,refund.failed,charge.refunded,charge.dispute.created,charge.dispute.updated,charge.dispute.closed,charge.dispute.funds_withdrawn,charge.dispute.funds_reinstated,radar.early_fraud_warning.created,radar.early_fraud_warning.updated \
      --forward-to http://localhost:8000/api/v1/orders/webhooks/stripe
    ```
    `stripe listen` sends events in your account's default API version, and with `--latest` in Stripe's latest version. Payment and refund events in both `2024-11-20.acacia` and `2026-10-28.endive` were tested and processed alike; which version to give a production endpoint is in [OPERATIONS.md](docs/OPERATIONS.md#going-live-with-stripe).

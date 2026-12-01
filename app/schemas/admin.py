@@ -90,6 +90,13 @@ class AdminPaymentResponse(ResponseBody):
     )
     checkout_session_id: str | None = None
     requires_manual_review: bool
+    has_fraud_warning: bool = Field(
+        False,
+        description=(
+            "Stripe Radar reported an early fraud warning on this charge; see the order's "
+            "payments for details. Nothing was changed automatically."
+        ),
+    )
     created_at: datetime
     updated_at: datetime
 

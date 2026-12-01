@@ -47,14 +47,25 @@ def _order(status="new", with_items=True):
     )
 
 
-def test_send_order_confirmation_email(monkeypatch):
+def test_send_order_received_email(monkeypatch):
     calls = _no_real_smtp(monkeypatch)
 
-    result = email_module.send_order_confirmation_email("buyer@example.com", _order())
+    result = email_module.send_order_received_email("buyer@example.com", _order())
 
     assert result is True
     assert calls[0][0] == "buyer@example.com"
-    assert "Order Confirmation" in calls[0][1]
+    assert calls[0][1] == "Order #1 received - awaiting payment"
+    assert "Widget" in calls[0][2]
+
+
+def test_send_payment_received_email(monkeypatch):
+    calls = _no_real_smtp(monkeypatch)
+
+    result = email_module.send_payment_received_email("buyer@example.com", _order())
+
+    assert result is True
+    assert calls[0][0] == "buyer@example.com"
+    assert calls[0][1] == "Payment received - order #1 confirmed"
     assert "Widget" in calls[0][2]
 
 
@@ -70,19 +81,18 @@ def test_send_order_status_update_email(monkeypatch):
     assert "confirmed" in calls[0][2]
 
 
-def test_send_order_confirmation_email_accepts_plain_string_status(monkeypatch):
-    """Regression test, same bug as the status-update email below but in the
-    confirmation email: a real Order's .status is a plain str, and the
-    send_order_confirmation Celery task passes exactly that. Every
-    confirmation sent through Celery failed with AttributeError."""
+def test_send_order_received_email_accepts_plain_string_status(monkeypatch):
+    """Regression test: the order functions are also handed a raw
+    SQLAlchemy Order, whose .status is a plain str rather than an enum
+    member."""
     calls = _no_real_smtp(monkeypatch)
     order = _order()
     order.status = "new"  # plain str, as a real Order.status is
 
-    result = email_module.send_order_confirmation_email("buyer@example.com", order)
+    result = email_module.send_order_received_email("buyer@example.com", order)
 
     assert result is True
-    assert "Order Status: new" in calls[0][2]
+    assert "Order #1 received" in calls[0][2]
 
 
 def test_send_order_status_update_email_accepts_plain_string_status(monkeypatch):

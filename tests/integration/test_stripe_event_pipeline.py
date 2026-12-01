@@ -167,7 +167,7 @@ def test_the_task_applies_the_stored_event_and_marks_it_processed(shop, outbox):
     row = _event_row(shop, event_id)
     assert row.status == "processed" and row.attempts == 0 and row.last_error is None
     assert row.processed_at is not None
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 def test_a_duplicate_delivery_is_answered_and_changes_nothing(shop, outbox):
@@ -191,7 +191,7 @@ def test_a_duplicate_delivery_is_answered_and_changes_nothing(shop, outbox):
     assert third.json() == {"status": "already_processed"}
     assert published_ids().count(event_id) == 1
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 def test_a_bad_signature_stores_and_publishes_nothing(shop):
@@ -306,7 +306,7 @@ def test_the_sweeper_finds_an_event_the_broker_never_got_and_the_worker_applies_
 
     assert run_event(event_id) == {"status": "processed", "applied": True}
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
     # Done: the next sweep leaves it alone.
     assert tasks.sweep_stripe_events() == 0
 
@@ -415,7 +415,7 @@ def test_two_workers_with_the_same_event_apply_it_once(shop, outbox, monkeypatch
     assert results["first"] == {"status": "processed", "applied": True}
     assert applied == [1]
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 def test_a_message_delivered_twice_applies_the_event_once(shop, outbox):
@@ -429,7 +429,7 @@ def test_a_message_delivered_twice_applies_the_event_once(shop, outbox):
 
     assert first == {"status": "processed", "applied": True}
     assert second == {"status": "skipped"}
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
     assert _event_row(shop, event_id).attempts == 0
 
 
@@ -460,7 +460,7 @@ def test_events_applied_in_either_order_end_with_the_payment_the_provider_took(
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
     assert {_event_row(shop, i).status for i in ids.values()} == {"processed"}
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 # -- An event that overtook its payment attempt ---------------------------------------
@@ -513,7 +513,7 @@ def test_an_event_that_overtakes_its_pay_request_is_retried_with_a_backoff_then_
     assert row.status == "processed" and row.attempts == 1 and row.processed_at is not None
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
     assert payment_rows(shop, order["id"]) == [("succeeded", 1999, 0, "USD", False)]
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 # -- Processing that fails ---------------------------------------------------------------
@@ -571,7 +571,7 @@ def test_the_retry_applies_the_event_once_the_cause_is_gone(shop, outbox, monkey
     row = _event_row(shop, event_id)
     assert (row.status, row.attempts) == ("processed", 1)
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
-    assert [(e[0], e[4]) for e in outbox.take()] == [("status_update", "paid")]
+    assert [(e[0], e[4]) for e in outbox.take()] == [("payment_received", "paid")]
 
 
 def test_repeated_failures_back_off_and_end_in_failed(shop, outbox, monkeypatch, caplog,
@@ -626,7 +626,7 @@ def test_an_email_that_fails_after_the_commit_does_not_undo_the_event(
     def _smtp_down(*args, **kwargs):
         raise RuntimeError("smtp down")
 
-    monkeypatch.setattr("app.services.payment.order_state.send_order_status_update_email", _smtp_down)
+    monkeypatch.setattr("app.services.payment.order_state.send_payment_received_email", _smtp_down)
     event_id = _new_id()
     shop.webhook_raw("payment_intent.succeeded", _succeeded_object(payment), event_id=event_id)
 
