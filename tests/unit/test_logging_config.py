@@ -294,6 +294,21 @@ def test_uvicorn_log_config_formats_uvicorn_error_as_json(restore_uvicorn_logger
     assert records[0]["message"] == "Started server process [1]"
 
 
+def test_uvicorn_color_message_is_not_written_to_json(restore_uvicorn_loggers, capsys):
+    logging.config.dictConfig(logging_config.UVICORN_LOG_CONFIG)
+    capsys.readouterr()
+    logging.getLogger("uvicorn.error").info(
+        "Started server process [%d]",
+        1,
+        extra={"color_message": "Started server process [\x1b[36m%d\x1b[0m]"},
+    )
+    records = _stdout_records(capsys)
+    assert len(records) == 1
+    assert records[0]["message"] == "Started server process [1]"
+    assert "color_message" not in records[0].get("extra", {})
+    assert "\x1b" not in json.dumps(records[0])
+
+
 def test_non_ascii_message_is_written_without_unicode_escapes(configure, capsys):
     configure(ENVIRONMENT="production")
     capsys.readouterr()

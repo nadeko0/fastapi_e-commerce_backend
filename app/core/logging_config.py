@@ -15,6 +15,11 @@ _RESERVED_RECORD_ATTRS = frozenset(logging.LogRecord(
     "", 0, "", 0, "", (), None
 ).__dict__.keys()) | {"message", "asctime"}
 
+# Uvicorn puts its ANSI-colored console template in the record as
+# `color_message`. JSON has no color and `message` already carries the same
+# text, so the field is dropped instead of being duplicated with escape codes.
+_CONSOLE_ONLY_EXTRA = frozenset({"color_message"})
+
 
 class JSONFormatter(logging.Formatter):
     """Structured (one-line JSON per record) log formatter.
@@ -49,7 +54,7 @@ class JSONFormatter(logging.Formatter):
         extra = {
             key: value
             for key, value in record.__dict__.items()
-            if key not in _RESERVED_RECORD_ATTRS
+            if key not in _RESERVED_RECORD_ATTRS and key not in _CONSOLE_ONLY_EXTRA
         }
         if extra:
             payload["extra"] = extra
