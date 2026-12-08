@@ -58,13 +58,6 @@ def test_a_connection_accepted_on_the_shared_listener_has_nodelay():
     assert asyncio.run(_nodelay_of_accepted_connection(NoDelayH11Protocol)) != 0
 
 
-def test_plain_h11_on_the_shared_listener_leaves_nagle_on():
-    # The defect the protocol works around (uvicorn 0.54, CPython 3.13). If
-    # this starts failing, uvicorn's bind_socket now makes an IPPROTO_TCP
-    # socket and NoDelayH11Protocol could be dropped.
-    assert asyncio.run(_nodelay_of_accepted_connection("h11")) == 0
-
-
 def test_main_runs_uvicorn_with_this_protocol_and_without_its_server_header_and_access_log():
     with mock.patch.object(uvicorn, "run") as run:
         runpy.run_path(str(MAIN_PY), run_name="__main__")

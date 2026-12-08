@@ -13,8 +13,11 @@ client's delayed ACK, about 40 ms on every reused keep-alive connection
 Setting the option per connection here does not depend on how the listener
 was made, so it holds for the single-worker, multi-worker and reload paths
 alike, and survives a uvicorn upgrade that fixes or changes bind_socket.
-Re-check this class when uvicorn is upgraded: it overrides
-H11Protocol.connection_made (uvicorn/protocols/http/h11_impl.py).
+uvicorn 0.55 creates the listener with proto=IPPROTO_TCP (Config.bind_socket),
+so plain h11 no longer needs this class there; it stays for uvicorn below 0.55
+(pyproject.toml sets no lower bound) and can be dropped together with such a
+bound. It overrides H11Protocol.connection_made
+(uvicorn/protocols/http/h11_impl.py): re-check it when uvicorn is upgraded.
 """
 
 import asyncio
