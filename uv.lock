@@ -772,7 +772,7 @@ requires-dist = [
     { name = "redis" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "stripe" },
-    { name = "uvicorn" },
+    { name = "uvicorn", specifier = ">=0.55" },
 ]
 
 [package.metadata.requires-dev]

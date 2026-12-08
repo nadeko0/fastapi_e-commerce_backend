@@ -40,7 +40,7 @@ Performance was evaluated in Stage T7 using Locust 2.46.7 against release v4.0.1
 | limiter (Prod Limits) | 200 | 41.8 | 27 ms | 65 ms | 352 ms | 0 | 3,532 x 429 Too Many Requests |
 | soak2 (1-Hour Soak) | 200 | 41.3 | 15 ms | 139 ms | 534 ms | 0 | 15 x 503 (0.01% transient shed) |
 
-**Keep-alive latency with several workers.** Up to and including 6.0.0, with `WORKERS` above 1 the connections the workers accepted had Nagle's algorithm on (uvicorn's shared listener did not get `TCP_NODELAY`; see `app/core/http_protocol.py`), so a response on a reused connection waited about 40 ms for the client's delayed ACK. A November 2026 audit measured `/livez` through Caddy at p50 43 ms against a floor of 2 to 4 ms. The workers now set `TCP_NODELAY` on every connection; the proxied numbers have not been measured again since.
+**Keep-alive latency with several workers.** Up to and including 6.0.0, with `WORKERS` above 1 the connections the workers accepted had Nagle's algorithm on (uvicorn's shared listener did not get `TCP_NODELAY`), so a response on a reused connection waited about 40 ms for the client's delayed ACK. A November 2026 audit measured `/livez` through Caddy at p50 43 ms against a floor of 2 to 4 ms. Releases 6.1.0 to 7.1.0 set `TCP_NODELAY` on every connection in the application. uvicorn 0.55 creates the shared listener with `IPPROTO_TCP`, so the application no longer does and `pyproject.toml` requires `uvicorn>=0.55`; a test checks that a connection accepted on the shared listener has `TCP_NODELAY` (skipped on Windows). The proxied numbers have not been measured again since.
 
 ### Throughput Knee and Capacity Limits
 - **Sub-saturation (up to 400 users, ~82.5 rps):** Zero dropped requests, p95 latency under 90 ms.

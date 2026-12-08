@@ -5,7 +5,7 @@ description = "E-commerce backend API with FastAPI"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi",
-    "uvicorn",
+    "uvicorn>=0.55",
     "sqlalchemy[asyncio]",
     "alembic",
     "pydantic",

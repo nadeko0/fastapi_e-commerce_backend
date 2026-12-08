@@ -3,7 +3,6 @@ import sys
 import uvicorn
 
 from app.core.config import settings
-from app.core.http_protocol import NoDelayH11Protocol
 from app.core.logging_config import UVICORN_LOG_CONFIG
 
 if __name__ == "__main__":
@@ -25,10 +24,6 @@ if __name__ == "__main__":
         # (app/core/forwarded.py). uvicorn's own handling would rewrite the
         # client address first, by a list of its own.
         proxy_headers=False,
-        # h11 with TCP_NODELAY on each connection: with workers > 1 uvicorn
-        # 0.54's shared listener left Nagle on, +40 ms per keep-alive
-        # request (app/core/http_protocol.py).
-        http=NoDelayH11Protocol,
         # The application writes one JSON access line per request
         # (app/core/access_log.py); uvicorn's plain-text one would repeat it.
         access_log=False,

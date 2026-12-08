@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `uvicorn>=0.55` is required, and the application no longer sets `TCP_NODELAY` itself (`app/core/http_protocol.py` is gone): uvicorn 0.55 creates the shared listener with `IPPROTO_TCP`, which fixes the 40 ms keep-alive delay with `WORKERS` above 1 that 6.1.0 worked around. A test checks it on Linux.
 - JSON log lines no longer carry uvicorn's `color_message` field under `extra`: it duplicated `message` with ANSI escape codes.
 - Running `python main.py` with `DEBUG=true` makes uvicorn's auto-reload watch only `app/` (it polled every `.py` file under the working directory, `.venv` included, at about 0.8 of a core while idle).
 - Dependencies refreshed within the one-week age window: certifi 2026.11.20, charset-normalizer 3.5.3, redis 8.2.0, uvicorn 0.55.0, packaging 26.4; dev only: coverage 7.18.0, fakeredis 2.41.0, httpx2 and httpcore2 2.17.0, hypothesis 6.170.27, prek 0.6.0; opentelemetry-api 1.45.3 and wcwidth 0.9.5 as transitive packages.

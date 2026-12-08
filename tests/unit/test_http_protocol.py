@@ -1,4 +1,4 @@
-"""TCP_NODELAY on the connections uvicorn accepts (app/core/http_protocol.py).
+"""TCP_NODELAY on the connections uvicorn accepts.
 
 The server runs the way main.py runs it with workers > 1: uvicorn binds the
 listener with Config.bind_socket() and the worker serves the socket it is
@@ -9,12 +9,12 @@ socket on the server side.
 import asyncio
 import runpy
 import socket
+import sys
 from pathlib import Path
 from unittest import mock
 
+import pytest
 import uvicorn
-
-from app.core.http_protocol import NoDelayH11Protocol
 
 MAIN_PY = Path(__file__).resolve().parents[2] / "main.py"
 
@@ -54,30 +54,20 @@ async def _nodelay_of_accepted_connection(http) -> int:
         listener.close()
 
 
+# Guards against a uvicorn release that goes back to a listener without IPPROTO_TCP.
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="asyncio on Windows does not set TCP_NODELAY the way it does on Linux",
+)
 def test_a_connection_accepted_on_the_shared_listener_has_nodelay():
-    assert asyncio.run(_nodelay_of_accepted_connection(NoDelayH11Protocol)) != 0
+    assert asyncio.run(_nodelay_of_accepted_connection("h11")) != 0
 
 
-def test_main_runs_uvicorn_with_this_protocol_and_without_its_server_header_and_access_log():
+def test_main_runs_uvicorn_without_its_server_header_and_access_log():
     with mock.patch.object(uvicorn, "run") as run:
         runpy.run_path(str(MAIN_PY), run_name="__main__")
     kwargs = run.call_args.kwargs
-    assert kwargs["http"] is NoDelayH11Protocol
+    assert "http" not in kwargs
     assert kwargs["server_header"] is False
     # The application writes the access line (app/core/access_log.py).
     assert kwargs["access_log"] is False
-
-
-def test_a_transport_without_a_socket_is_accepted():
-    class NoSocketTransport:
-        def get_extra_info(self, name, default=None):
-            return default
-
-    config = uvicorn.Config(_app, lifespan="off")
-    loop = asyncio.new_event_loop()
-    protocol = NoDelayH11Protocol(config, uvicorn.server.ServerState(), {}, _loop=loop)
-
-    protocol.connection_made(NoSocketTransport())  # type: ignore[arg-type]
-
-    loop.close()
-    assert protocol in protocol.connections
