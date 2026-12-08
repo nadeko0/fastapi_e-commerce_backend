@@ -12,6 +12,10 @@ if __name__ == "__main__":
         host=settings.HOST,
         port=settings.PORT,
         reload=settings.DEBUG,
+        # Without watchfiles uvicorn polls every .py file under the working
+        # directory (.venv and worktrees included): measured at 0.83 of a core
+        # while idle. The code to reload lives in app/ and main.py.
+        reload_dirs=["app"] if settings.DEBUG else None,
         workers=settings.WORKERS,
         # psycopg's async mode (app.core.database.async_engine) cannot run on
         # Windows' ProactorEventLoop, which is what uvicorn picks there for a

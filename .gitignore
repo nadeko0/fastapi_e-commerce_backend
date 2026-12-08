@@ -9,9 +9,6 @@ develop-eggs/
 dist/
 downloads/
 eggs/
-# Private notes stay local; the public documentation in docs/ is tracked.
-docs/security-review.md
-docs/interview-prep/
 .eggs/
 lib/
 lib64/
@@ -61,8 +58,10 @@ coverage.xml
 .dmypy.json
 dmypy.json
 
-# pytest
+# pytest, hypothesis, ruff
 .pytest_cache/
+.hypothesis/
+.ruff_cache/
 
 # Redis
 *.rdb
@@ -71,15 +70,6 @@ dump.rdb
 # Database
 *.db
 *.sqlite3
-
-# Agent working notes (not for repo)
-.agent-notes/
-
-# Load-test output (scripts/loadtest/run_matrix.py --out)
-loadtest-results/
-
-# Local helper scripts (seed data, smoke tests, load tests) - not published
-/scripts/
 
 # pytest-benchmark results (the CI job keeps its baseline in the Actions cache)
 .benchmarks/
