@@ -33,7 +33,7 @@ Each arrow is a step you can explain:
 
 | Step | What it guarantees |
 |---|---|
-| `verify` | The tag is the version in `pyproject.toml`; the commit is reachable from `main`; `lint`, `test`, `integration` and `docker-build` of `ci.yml` are green **on that commit** (it waits up to 40 minutes for a CI run still in progress). |
+| `verify` | The tag is the version in `pyproject.toml`; the commit is reachable from `main`; `lint`, `test`, `integration` and `docker-build` of [`ci.yml`](../.github/workflows/ci.yml) are green **on that commit** (it waits up to 40 minutes for a CI run still in progress). |
 | `build` | The image is built from the tagged commit only. Its sha256 of `deploy/compose.prod.yml` is passed on to the deploy job. |
 | Approval | The `production` environment requires a reviewer and accepts only tags `v*.*.*`. Its secrets exist only for the `deploy` job. |
 | `deploy` | One SSH call. The key is bound on the server to a single command, so the text sent is data, not a shell command. |
@@ -69,7 +69,7 @@ internet
 - The api is **not** on the `proxy` network, so a compromised api cannot reach the other services.
 - Postgres and Redis publish no port and have no route to the internet.
 - No container mounts `docker.sock`, none is privileged, the application containers run with `cap_drop: ALL` and `no-new-privileges`.
-- Every container has `mem_limit`, `cpus` and `pids_limit`. The numbers come from the 2 vCPU run in [FINDINGS.md](../scripts/loadtest/FINDINGS.md) (section 14; peaks: api 168, worker 181, beat 95, db 62, redis 9 MiB):
+- Every container has `mem_limit`, `cpus` and `pids_limit`. The numbers come from a local load run on 2 vCPUs (peaks: api 168, worker 181, beat 95, db 62, redis 9 MiB; the working notes of that run are not in this repository) and from the first minutes on the server, where the api was resident at 247 MiB, so its limit was raised from 320 to 384 MiB. A measurement after a day is still to be made ([Watching it](#watching-it)):
 
 | Container | Memory | CPUs |
 |---|---|---|
@@ -204,11 +204,30 @@ To take the route away, remove the `api.nadeko.dev` block from the Caddyfile, `c
 
 ## Security notes
 
-- **The deploy key** can run one command. A stolen key can redeploy a tag that exists in the repository's own GHCR package (including an old one); it cannot push an image, open a shell, forward a port, or read `.env`. The command accepts only `vMAJOR.MINOR.PATCH <64 hex digits>`; the tests send dozens of malformed variants (separators, substitutions, newlines, Unicode digits, wrong hash lengths) and check that `docker` is never called.
+- **The deploy key** can run one command. A stolen key can redeploy a tag that exists in the repository's own GHCR package (including an old one); it cannot push an image, open a shell, or read `.env`. The `restrict` option on the key is meant to refuse port forwarding too; that refusal has not been tested here. The command accepts only `vMAJOR.MINOR.PATCH <64 hex digits>`; the tests send dozens of malformed variants (separators, substitutions, newlines, Unicode digits, wrong hash lengths) and check that `docker` is never called.
 - **The deploy user is in the `docker` group**, which is equivalent to root on the host if someone gets a shell as that user. The forced command and `restrict` are what prevent that; keep `/usr/local/bin/ecommerce-deploy` owned by root.
 - **The workflow** has no `pull_request_target`, minimal `permissions` per job, and every third-party action pinned to a commit SHA. A tag only deploys if it is on `main`, CI is green on it and a reviewer approves.
-- **A compromised api container** can reach Postgres (as the application role: no DDL) and Redis, the secrets in its own environment (a Stripe **test** key, random JWT and database passwords), and the internet. It cannot reach the other services or the Docker socket. The cloud metadata address is reachable from containers; block it with a firewall rule on the host if it matters.
-- **Not covered:** a second instance, backups of the demo database (it holds only test data), TLS between Caddy and the api (it is a private bridge network), and a Stripe webhook (register `https://api.nadeko.dev/...` in the Stripe dashboard and put its signing secret in `.env` to receive events).
+- **A compromised api container** can reach Postgres (as the application role: no DDL) and Redis, the secrets in its own environment (a Stripe **test** key, random JWT and database passwords), and the internet. It cannot reach the other services or the Docker socket. The cloud metadata address is reachable from containers (see [LIMITATIONS.md](LIMITATIONS.md)); block it with a firewall rule on the host if it matters.
+- **Not covered:** a second instance, backups of the demo database (it holds only test data), TLS between Caddy and the api (it is a private bridge network), and a payment made through the demo (the Stripe webhook below was checked with one test event, not with an order).
+
+## Stripe webhook
+
+Registered once in the Stripe **test** (sandbox) account: `https://api.nadeko.dev/api/v1/orders/webhooks/stripe`, with the 16 event types the handlers act on: `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refunded` and `charge.dispute.created`, `.updated`, `.closed`, `.funds_reinstated`, `.funds_withdrawn`. The signing secret is shown only in the response that creates the endpoint; it goes into the server's `.env` as `STRIPE_WEBHOOK_SECRET` (never printed, never committed), and the api, worker and beat are recreated so they read it:
+
+```bash
+# on the machine with the Stripe CLI (logged in to the test account): -d "enabled_events[]=<type>" once per type above
+stripe webhook_endpoints create --url https://api.nadeko.dev/api/v1/orders/webhooks/stripe -d "enabled_events[]=payment_intent.succeeded" ...  > response.json
+# put .secret of response.json into /opt/ecommerce-demo/.env, then delete response.json
+ssh root@SERVER 'cd /opt/ecommerce-demo && export IMAGE_TAG=$(cat state/current_tag) \
+  && docker compose -f compose.prod.yml up -d --force-recreate --wait api celery-worker \
+  && docker compose -f compose.prod.yml up -d --force-recreate celery-beat'
+```
+
+Checked with `stripe trigger payment_intent.succeeded`: the api log shows `Stripe event evt_... (payment_intent.succeeded) stored` and `POST /api/v1/orders/webhooks/stripe 200`, so the signature is accepted. That event matches no order; a payment through the demo has not been run. If you pipe the secret into `ssh` for a `read`, end it with a newline: `read` fails on input without one.
+
+## Demo data
+
+The catalog was filled once by a local helper script that is not in this repository (helper scripts are kept out of git, and the image contains only `app/` and `migrations/`). It was copied into the api container's `/tmp`, run there with `PYTHONPATH=/app` and removed. It created 27 categories, products and variants and also an admin and a user with random passwords printed once; those two accounts were deleted afterwards. The demo account was made through the public registration endpoint, and its email was marked verified with one `UPDATE users SET is_email_verified = true WHERE email = '...'` in the db container, because the mail goes to a stub and no confirmation link can arrive.
 
 ## Watching it
 
@@ -219,3 +238,12 @@ docker logs --since 10m caddy | grep -i error
 ```
 
 Compare `docker stats` with the limits after ten minutes and after a day; a container above about 80% of its limit needs a larger one.
+
+## See also
+
+- [OPERATIONS.md](OPERATIONS.md): production configuration, probes, backups and the downgrade rule that makes an image rollback safe.
+- [SECURITY.md](../SECURITY.md): the security design, including the release and deployment path.
+- [TESTING.md](TESTING.md): CI, the tests of the deploy command, the rollback drill row.
+- [RESILIENCE.md](RESILIENCE.md): what a failed release does to the demo.
+- [LIMITATIONS.md](LIMITATIONS.md): what the demo deliberately does not do.
+- [ARCHITECTURE.md](ARCHITECTURE.md): where the demo stack sits among the components.

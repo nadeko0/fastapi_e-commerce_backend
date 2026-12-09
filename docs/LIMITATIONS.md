@@ -22,8 +22,17 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
 ## Platform and Operations Limitations
 
 - **Container Image Signing and Provenance:**
-  - *Why not:* While OCI labels are built into the image (CI no longer produces an SBOM), Cosign/Sigstore signing and SLSA provenance require an external registry and deployment pipeline.
-  - *Where to start:* Add a GitHub Actions release workflow (there is none; images are not published) that pushes to a registry and signs with Sigstore keyless signing.
+  - *Why not:* Since 7.1.1 the release workflow ([`deploy.yml`](../.github/workflows/deploy.yml), described in [DEPLOYMENT.md](DEPLOYMENT.md)) pushes the image to GHCR, but it does not sign it and sets `provenance: false`; CI no longer produces an SBOM. The image carries OCI labels only, so nothing in the registry proves which workflow built it.
+  - *Where to start:* Add keyless Sigstore signing and build provenance to the `build` job of `deploy.yml`, and make the deploy command on the server verify the signature before it starts the image.
+- **The Demo Deployment Is Small and Shared (see [DEPLOYMENT.md](DEPLOYMENT.md)):**
+  - *Why not:* `https://api.nadeko.dev` is a demo on one VPS that also runs other services: one instance of every container, no staging environment, no backups of its database (it holds test data only), payments in Stripe **test mode**, and mail sent to a stub address, so no email ever arrives. A release needs a manual approval in the `production` environment.
+  - *Where to start:* A second host or a staging project for the same compose file, a database backup job, and a real SMTP provider, if the demo ever has to hold data that matters.
+- **A Failed Release Takes the Demo Down Until the Rollback Finishes:**
+  - *Why not:* The deploy command recreates the api container in place; there is no second copy running beside it. In the rollback drill on the live server (a release whose api exits at start) `/readyz` answered 502 for 5 min 44 s before the previous version was healthy again; the measurement and the log are in [DEPLOYMENT.md](DEPLOYMENT.md#rollback). Why the attempt outlasts the 180 s `--wait-timeout` has not been investigated.
+  - *Where to start:* Start the new api under a second name and switch Caddy only when it is healthy, or shorten the wait; either changes `deploy/ecommerce-deploy` and its tests.
+- **Containers on the Demo Host Can Reach the Provider's Metadata Address:**
+  - *Why not:* Checked while preparing the host: from inside a container, `169.254.169.254` (the cloud provider's metadata service) answers. The demo's own isolation (see [DEPLOYMENT.md](DEPLOYMENT.md#isolation)) does not block it, and whether a rule in Docker's `DOCKER-USER` chain should has not been decided.
+  - *Where to start:* Drop traffic to `169.254.169.254` from the demo's networks in `DOCKER-USER`, then check that the worker still reaches Stripe and that the other services on the host are unaffected.
 - **Kubernetes and Helm Manifests:**
   - *Why not:* The application is Twelve-Factor compliant (environment configuration, `/livez` and `/readyz` probes, graceful SIGTERM shutdown, stdout logging), but deployment manifests belong in infrastructure repositories.
   - *Where to start:* Author Helm charts defining PodDisruptionBudgets, resource quotas, and horizontal pod autoscalers.
@@ -158,7 +167,7 @@ Implemented: access and portability (Art. 15 and 20, `POST /legal/data-request` 
   - *Why not:* The worker writes export archives to `GDPR_EXPORT_DIR`, a Docker volume the `api` service mounts too, so both must run on one host. Several hosts need storage they all reach, which the project does not have.
   - *Where to start:* Write the archive to object storage (S3 or compatible) and have the download route stream it from there; the request record and the route stay as they are.
 - **Legal Document Templates Are Not Legal Advice:**
-  - *Why not:* The built-in `privacy-policy.md`, `terms-of-service.md`, and `cookie-policy.md` under `app/legal/` are starting templates, not legal advice or complete shop disclosures. Before opening a live shop, a lawyer must review them and add what cannot be generated generically by the backend: the official model withdrawal form and the online withdrawal function/button disclosures required by Directive (EU) 2023/2673, the harmonised legal-guarantee notice, the seller's phone number and national registration/consumer disclosures, and the competent supervisory authority.
+  - *Why not:* The built-in [`privacy-policy.md`](../app/legal/privacy-policy.md), [`terms-of-service.md`](../app/legal/terms-of-service.md), and `cookie-policy.md` under `app/legal/` are starting templates, not legal advice or complete shop disclosures. Before opening a live shop, a lawyer must review them and add what cannot be generated generically by the backend: the official model withdrawal form and the online withdrawal function/button disclosures required by Directive (EU) 2023/2673, the harmonised legal-guarantee notice, the seller's phone number and national registration/consumer disclosures, and the competent supervisory authority.
   - *Where to start:* Point `LEGAL_DOCS_DIR` to lawyer-reviewed Markdown files and update each document's front-matter `version` and `effective` date.
 
 ## Payment Reconciliation and Rate Limiting

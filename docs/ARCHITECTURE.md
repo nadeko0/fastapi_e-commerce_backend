@@ -48,6 +48,10 @@ flowchart TD
     end
 ```
 
+### Deployment View
+
+The same image runs in two arrangements. `docker-compose.yml` is for a developer machine and the CI smoke test; it builds the images. [`deploy/compose.prod.yml`](../deploy/compose.prod.yml) is the demo on a VPS at `https://api.nadeko.dev`; it pulls `ghcr.io/nadeko0/fastapi-ecommerce-backend` by release tag and runs the api, the Celery worker, Celery beat, PostgreSQL and Redis as their own Compose project behind the host's Caddy, on networks it does not share with the host's other services. The release flow, the isolation and the rollback are in [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Order and Payment Flow
 
 Order placement and payment execution enforce strict transactional boundaries and prevent double-charging through unique idempotency keys and asynchronous webhook reconciliation:
@@ -242,9 +246,10 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 - [API Reference and Conventions](API.md): Base paths, endpoint catalog, authentication lifecycle, and problem details.
 - [Resilience and Fault Recovery](RESILIENCE.md): Chaos test matrix, fail-closed semantics, and database reachability mapping.
 - [Operations and Runbooks](OPERATIONS.md): Deployment configuration, health probes, monitoring, and administrative procedures.
+- [Demo Deployment](DEPLOYMENT.md): Release tag to a running container, the compose file of the demo host, health check, rollback.
 - [Testing Strategy and Test Matrix](TESTING.md): Unit, integration, property-based, and mutation testing methodologies.
 - [Performance and Capacity](PERFORMANCE.md): Benchmark results, concurrency tuning, and load shedding characteristics.
 - [Known Limitations and Compromises](LIMITATIONS.md): Deliberate design boundaries and trade-offs.
 - [v4.0.0 Architecture Redesign Report](reports/release-4.0.0.md): Comprehensive log of the v4.0.0 architectural transition.
 
-See also: [API.md](API.md), [RESILIENCE.md](RESILIENCE.md), [OPERATIONS.md](OPERATIONS.md), [TESTING.md](TESTING.md), [PERFORMANCE.md](PERFORMANCE.md), [LIMITATIONS.md](LIMITATIONS.md), [reports/release-4.0.0.md](reports/release-4.0.0.md).
+See also: [API.md](API.md), [RESILIENCE.md](RESILIENCE.md), [OPERATIONS.md](OPERATIONS.md), [DEPLOYMENT.md](DEPLOYMENT.md), [TESTING.md](TESTING.md), [PERFORMANCE.md](PERFORMANCE.md), [LIMITATIONS.md](LIMITATIONS.md), [reports/release-4.0.0.md](reports/release-4.0.0.md).

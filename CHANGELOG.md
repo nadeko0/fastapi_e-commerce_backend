@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deploy/compose.prod.yml`: the api container's `mem_limit` is 384m (was 320m). On the demo server the api was resident at 247 MiB a few minutes after start. The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
 
 ### Documentation
+- `docs/DEPLOYMENT.md` is linked from the architecture, operations, security, setup, testing, resilience, performance and limitations documents and the README. `docs/LIMITATIONS.md` no longer says that no release workflow exists and lists the limits of the demo (a shared host, downtime while a failed release is rolled back, the provider's metadata address). `docs/DEPLOYMENT.md` records the Stripe webhook and the demo data, and no longer links a file that is not in the repository.
 - The OpenAPI description of `new_password` on `POST /users/password/reset/confirm` now states the password rules (at least 8 characters, at most 72 bytes in UTF-8, not a commonly used password), as `password` on registration already did. `docs/API.md` lists them under "Limits and Rules a Client Must Handle".
 
 ## [7.1.1] - 2026-12-09
