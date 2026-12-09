@@ -78,7 +78,7 @@ curl -s "$API/categories/tree"                            # the category tree
 curl -s https://api.nadeko.dev/readyz                     # database and Redis checks
 ```
 
-Pipe the output through `jq` for readable JSON. Ordering and the rest of the API need an account; the conventions are in [docs/API.md](docs/API.md).
+Pipe the output through `jq` for readable JSON. Ordering and the rest of the API need an account; the conventions are in [docs/API.md](docs/API.md). How the demo is deployed is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); what it deliberately does not do (one shared host, test-mode payments, no real mail, downtime during a failed release) is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## 📚 Documentation
 

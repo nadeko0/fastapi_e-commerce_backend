@@ -227,7 +227,7 @@ Checked with `stripe trigger payment_intent.succeeded`: the api log shows `Strip
 
 ## Demo data
 
-The catalog was filled once by running `scripts/seed_demo_data.py` inside the api container (copied to `/tmp` there, run with `PYTHONPATH=/app`, removed; the script is not part of the image). It created 27 categories, products and variants and also an admin and a user with random passwords printed once; those two accounts were deleted afterwards. The demo account was made through the public registration endpoint, and its email was marked verified with one `UPDATE users SET is_email_verified = true WHERE email = '...'` in the db container, because the mail goes to a stub and no confirmation link can arrive.
+The catalog was filled once by a local helper script that is not in this repository (helper scripts are kept out of git, and the image contains only `app/` and `migrations/`). It was copied into the api container's `/tmp`, run there with `PYTHONPATH=/app` and removed. It created 27 categories, products and variants and also an admin and a user with random passwords printed once; those two accounts were deleted afterwards. The demo account was made through the public registration endpoint, and its email was marked verified with one `UPDATE users SET is_email_verified = true WHERE email = '...'` in the db container, because the mail goes to a stub and no confirmation link can arrive.
 
 ## Watching it
 
