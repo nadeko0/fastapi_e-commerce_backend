@@ -34,6 +34,11 @@ x-app: &app
   environment:
     POSTGRES_USER: ${APP_DB_USER:?APP_DB_USER must be set in .env}
     POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
+  # A process that is PID 1 gets no default action for SIGTERM, so a worker
+  # stopped in its first seconds ignored it until its stop_grace_period (330 s)
+  # ran out, and the rollback of a failed release waited that long. With an init
+  # process in front, the stop takes about 1 s (docs/DEPLOYMENT.md).
+  init: true
   security_opt:
     - no-new-privileges:true
   cap_drop:
