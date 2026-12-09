@@ -24,10 +24,10 @@ The matrix above covers faults of a running system. A release that does not star
 
 | Fault | Behaviour | Measured |
 |---|---|---|
-| A release whose api exits at start (a local image of v7.1.1 with `CMD ["false"]`) | The migration runs first and changes nothing; the api is recreated in place and never becomes healthy; the command logs `deploy of vNEW FAILED`, starts the previous tag, passes the health check and exits 1 | `/readyz` answered 502 for 5 min 44 s; the previous api was healthy 11 s after its container started; `state/current_tag` stayed `v7.1.1` |
+| A release whose api exits at start (a local image of v7.1.1 with `CMD ["false"]`) | The migration runs first and changes nothing; the api is recreated in place and never becomes healthy; the command logs `deploy of vNEW FAILED`, starts the previous tag, passes the health check and exits 1 | `/readyz` answered 502 for 5 min 44 s: the roll-out failed in about 4 s, then the rollback waited 330 s for the failed release's worker to stop; the previous api was healthy 11 s after its container started; `state/current_tag` stayed `v7.1.1` |
 | A release that needs a setting missing from `.env` | Same path, expected from the settings validation at start | Not run; the procedure is the "Drill" in [DEPLOYMENT.md](DEPLOYMENT.md#rollback) |
 
-The downtime exists because there is no second copy of the api beside the one being replaced; see [LIMITATIONS.md](LIMITATIONS.md) for the options and what is not investigated.
+The downtime exists because there is no second copy of the api beside the one being replaced; most of the measured time is a worker that ignores SIGTERM in its first seconds (cause and local measurements in [DEPLOYMENT.md](DEPLOYMENT.md#rollback), options in [LIMITATIONS.md](LIMITATIONS.md)).
 
 ## Webhook Durability Architecture
 
