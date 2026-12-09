@@ -2663,6 +2663,7 @@
         "description": "Body of the reset-by-token route: the token proves the right to set\na password, so the current one is not sent. Both travel in the body:\na token in the path would end up in access logs. A current_password\n(what clients sent before 4.0.0, when it was ignored) is refused like\nany other unknown member.",
         "properties": {
           "new_password": {
+            "description": "At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8 (one non-ASCII character takes 2 to 4); not a commonly used password",
             "minLength": 8,
             "title": "New Password",
             "type": "string"
@@ -4129,7 +4130,7 @@
             "title": "Marketing Consent"
           },
           "password": {
-            "description": "At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8; not a commonly used password",
+            "description": "At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8 (one non-ASCII character takes 2 to 4); not a commonly used password",
             "minLength": 8,
             "title": "Password",
             "type": "string"

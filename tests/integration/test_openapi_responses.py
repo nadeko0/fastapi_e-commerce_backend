@@ -299,3 +299,12 @@ def test_a_route_with_only_a_header_parameter_documents_422():
     schema = operation["responses"]["422"]["content"]["application/problem+json"]["schema"]
     refs = {option.get("$ref") for option in schema.get("anyOf", [schema])}
     assert "#/components/schemas/ValidationProblem" in refs
+
+
+def test_both_new_password_fields_state_the_byte_limit(spec):
+    # maxLength counts characters, the limit is bytes, so it lives in the
+    # description. A client reading only the spec must still learn it.
+    schemas = spec["components"]["schemas"]
+    for model, field in (("UserCreate", "password"), ("PasswordResetConfirm", "new_password")):
+        description = schemas[model]["properties"][field]["description"]
+        assert "72 bytes" in description, model

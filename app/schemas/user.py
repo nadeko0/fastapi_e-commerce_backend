@@ -18,6 +18,16 @@ class ConsentType(str, Enum):
 
 
 
+# The rules validate_new_password enforces, as the OpenAPI description of every
+# field that sets a password. The limit is in bytes, not characters, so it is
+# stated in words: `maxLength` counts characters and would be wrong for Unicode.
+PASSWORD_RULES = (
+    "At least 8 characters, any characters including spaces and Unicode; "
+    "at most 72 bytes in UTF-8 (one non-ASCII character takes 2 to 4); "
+    "not a commonly used password"
+)
+
+
 def validate_new_password(v: str) -> str:
     """Rules for a password being set (registration, reset); never login.
     Returns the NFC form, which is what gets hashed."""
@@ -102,7 +112,7 @@ class UserCreate(RequestBody, UserBase):
 
     # No character-set or composition rule (NIST SP 800-63B-4 3.1.1.2); the
     # length floor is unchanged. Rules live in app.core.passwords.
-    password: str = Field(..., min_length=8, description="At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8; not a commonly used password")
+    password: str = Field(..., min_length=8, description=PASSWORD_RULES)
 
     @field_validator('email', mode="before")
     @classmethod
@@ -226,7 +236,7 @@ class TokenBody(RequestBody):
 
 
 class NewPassword(RequestBody):
-    new_password: str = Field(..., min_length=8)
+    new_password: str = Field(..., min_length=8, description=PASSWORD_RULES)
 
     @field_validator('new_password')
     @classmethod
