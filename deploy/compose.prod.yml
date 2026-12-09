@@ -44,8 +44,9 @@ x-app: &app
 services:
   api:
     <<: *app
-    # WORKERS=2 in .env: measured 168 MiB for the whole api at 2 workers.
-    mem_limit: 320m
+    # WORKERS=2 in .env: 168 MiB for the whole api in the load test, but 247 MiB
+    # resident a few minutes after start on the demo server; 320m left 23% headroom.
+    mem_limit: 384m
     cpus: 0.75
     pids_limit: 128
     stop_grace_period: 100s
