@@ -1,6 +1,6 @@
 [project]
 name = "fastapi-ecommerce-backend"
-version = "7.1.0"
+version = "7.1.1"
 description = "E-commerce backend API with FastAPI"
 requires-python = ">=3.13"
 dependencies = [
@@ -12,7 +12,6 @@ dependencies = [
     "pydantic-settings",
     "pyjwt",
     "bcrypt",
-    "cryptography",
     "python-multipart",
     "email-validator",
     "python-dotenv",

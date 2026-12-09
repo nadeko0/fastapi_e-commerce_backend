@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Forced command of the deploy key. Installed root-owned (mode 755) as
+# /usr/local/bin/ecommerce-deploy and bound to the key in authorized_keys:
+#
+#   restrict,command="/usr/local/bin/ecommerce-deploy" ssh-ed25519 AAAA... ecommerce-deploy
+#
+# sshd then ignores whatever the client asked to run and starts only this
+# script, passing the client's text in SSH_ORIGINAL_COMMAND. The only text it
+# accepts is "vMAJOR.MINOR.PATCH <sha256 of deploy/compose.prod.yml>". So a
+# stolen key can do one thing: redeploy a tag of this repository's own GHCR
+# image (it cannot push images, get a shell or run another command).
+#
+# The deploy updates the application image only. compose.prod.yml and .env on
+# the server are copies changed by hand. The sha256 is how the workflow says
+# which compose file this release was written for: if the server's copy
+# differs, the deploy stops before touching anything (exit 4) and says so,
+# instead of running a new image under an old compose file in silence.
+#
+# Flow: check compose -> pull -> migrate -> roll out -> health check -> on
+# failure roll back to the previous tag. Everything printed here ends up in
+# the GitHub Actions log, so nothing here prints the environment or
+# `docker compose config`.
+set -Eeuo pipefail
+export LC_ALL=C
+
+DEPLOY_DIR=/opt/ecommerce-demo
+IMAGE=ghcr.io/nadeko0/fastapi-ecommerce-backend
+HEALTH_HOST=api.nadeko.dev
+HEALTH_TRIES=20
+HEALTH_SLEEP=3
+STATE_FILE=$DEPLOY_DIR/state/current_tag
+LOCK_FILE=$DEPLOY_DIR/state/deploy.lock
+
+# Prints the tag if (and only if) the whole string is vMAJOR.MINOR.PATCH.
+# The regex is anchored and `[[ =~ ]]` has no multiline mode, so a trailing
+# newline, a space, `;`, `$(...)` or `../` all fail it. The length cap bounds
+# the digits.
+parse_tag() {
+  local raw=$1
+  if [[ $raw =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && (( ${#raw} <= 32 )); then
+    printf '%s\n' "$raw"
+  else
+    return 1
+  fi
+}
+
+# Prints "TAG SHA" if (and only if) the whole string is exactly
+# "vMAJOR.MINOR.PATCH <64 lowercase hex digits>": one space, nothing before or
+# after. The pattern is in a variable so the space is not read as shell syntax.
+parse_command() {
+  local raw=$1 re='^(v[0-9]+\.[0-9]+\.[0-9]+) ([0-9a-f]{64})$' tag sha
+  [[ $raw =~ $re ]] || return 1
+  # Copied out first: parse_tag runs its own regex and overwrites BASH_REMATCH.
+  tag=${BASH_REMATCH[1]} sha=${BASH_REMATCH[2]}
+  parse_tag "$tag" >/dev/null || return 1
+  printf '%s %s\n' "$tag" "$sha"
+}
+
+compose() {
+  docker compose -f "$DEPLOY_DIR/compose.prod.yml" "$@"
+}
+
+# The server's compose.prod.yml must be the one this release was written for.
+check_compose() {
+  local expected=$1 actual
+  actual=$(sha256sum "$DEPLOY_DIR/compose.prod.yml" 2>/dev/null | cut -d' ' -f1)
+  if [[ $actual == "$expected" ]]; then
+    return 0
+  fi
+  echo "compose.prod.yml on the server is not the one of this release" >&2
+  echo "  release expects sha256 ${expected:0:12}..., server has ${actual:-none}" >&2
+  echo "  nothing was changed. Update it by hand (docs/DEPLOYMENT.md, section" >&2
+  echo "  'compose.prod.yml changed') and run the deploy job again." >&2
+  return 4
+}
+
+# The api and the worker wait for their healthchecks. Beat has none, and
+# `--wait` fails on a service without one, so it starts without it.
+# Called inside `if`, where `set -e` is off: each step must return on its own.
+rollout() {
+  IMAGE_TAG=$1 compose up -d --wait --wait-timeout 180 api celery-worker || return 1
+  IMAGE_TAG=$1 compose up -d celery-beat
+}
+
+# Through Caddy and TLS on this host, not just inside the container: this is
+# what a visitor gets.
+healthy() {
+  local i
+  for ((i = 1; i <= HEALTH_TRIES; i++)); do
+    if curl --fail --silent --max-time 10 --resolve "$HEALTH_HOST:443:127.0.0.1" \
+        "https://$HEALTH_HOST/readyz" >/dev/null; then
+      echo "health check passed (attempt $i)"
+      return 0
+    fi
+    sleep "$HEALTH_SLEEP"
+  done
+  echo "health check failed after $HEALTH_TRIES attempts" >&2
+  return 1
+}
+
+deploy() {
+  local tag=$1 compose_sha=$2 previous=""
+  if [[ -f $STATE_FILE ]]; then
+    previous=$(<"$STATE_FILE")
+    parse_tag "$previous" >/dev/null || previous=""
+  fi
+
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || { echo "another deploy is running" >&2; return 1; }
+
+  check_compose "$compose_sha" || return $?
+
+  echo "deploying $tag (running now: ${previous:-nothing recorded})"
+  docker pull "$IMAGE:$tag"
+  docker image inspect --format 'image digest: {{index .RepoDigests 0}}' "$IMAGE:$tag"
+
+  # db and redis do not depend on the tag; this only makes sure they are up
+  # for the migration. A failed migration stops here: the running containers
+  # were not touched.
+  IMAGE_TAG=$tag compose up -d --wait db redis
+  IMAGE_TAG=$tag compose --profile migrate run --rm migrate
+
+  if rollout "$tag" && healthy; then
+    printf '%s\n' "$tag" > "$STATE_FILE.tmp"
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+    echo "deployed $tag"
+    return 0
+  fi
+
+  echo "deploy of $tag FAILED" >&2
+  if [[ -n $previous ]]; then
+    echo "rolling back to $previous" >&2
+    if rollout "$previous" && healthy; then
+      echo "rolled back to $previous; $tag is not live" >&2
+      return 1
+    fi
+    echo "ROLLBACK TO $previous FAILED: manual action needed" >&2
+    return 3
+  fi
+  # First deploy: nothing to go back to. Stop (not remove) the three processes.
+  IMAGE_TAG=$tag compose stop api celery-worker celery-beat
+  return 1
+}
+
+main() {
+  local parsed tag compose_sha
+  parsed=$(parse_command "${SSH_ORIGINAL_COMMAND-}") || {
+    echo "rejected: the only accepted command is 'vMAJOR.MINOR.PATCH <sha256 of compose.prod.yml>'" >&2
+    exit 2
+  }
+  read -r tag compose_sha <<<"$parsed"
+  deploy "$tag" "$compose_sha"
+}
+
+# Sourced by the test, run by sshd.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main
+fi

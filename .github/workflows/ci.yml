@@ -53,6 +53,8 @@ jobs:
         run: |
           long=$(find app -name '*.py' -print0 | xargs -0 wc -l | awk '$2 != "total" && $1 > 800')
           if [ -n "$long" ]; then echo "$long"; exit 1; fi
+      - name: Deploy command tests
+        run: bash deploy/test_ecommerce_deploy.sh
       - name: Known vulnerabilities in uv.lock
         run: |
           uv export -q --all-groups --all-extras --no-emit-project --no-header --format requirements-txt -o "$RUNNER_TEMP/req.txt"

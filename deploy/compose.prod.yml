@@ -1,0 +1,253 @@
+# Production-like demo stack for the shared VPS (api.nadeko.dev).
+#
+# Differences from docker-compose.yml, and why:
+#  - The api image comes from GHCR by tag (IMAGE_TAG); nothing is built on the
+#    server. A build with no_cache on 2 vCPU / 3.7 GB would push the other
+#    services on the host into swap.
+#  - Nothing is published on the host. Caddy reaches the api over the
+#    "ecommerce-edge" network; Postgres and Redis live on an internal network
+#    with no route out.
+#  - Every container has a memory, CPU and process cap. The numbers come from
+#    the 2 vCPU run in scripts/loadtest/FINDINGS.md section 14 (peaks: api 168,
+#    worker 181, beat 95, db 62, redis 9 MiB), with headroom.
+#  - Compose project name and all volume/network names carry "ecommerce-demo",
+#    so nothing here can collide with the vaultwarden, music or caddy projects.
+#
+# Run as: IMAGE_TAG=vX.Y.Z docker compose -f compose.prod.yml <command>
+# The secrets are in .env next to this file (mode 600, never in git).
+name: ecommerce-demo
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Settings shared by the three processes that run the application image.
+# cap_drop ALL: they run as an unprivileged user and bind a port above 1024.
+x-app: &app
+  image: ghcr.io/nadeko0/fastapi-ecommerce-backend:${IMAGE_TAG:?IMAGE_TAG must be set, e.g. v7.2.0}
+  env_file:
+    - .env
+  # The unprivileged role (docker/postgres/initdb/10-app-role.sh), not the
+  # superuser from .env.
+  environment:
+    POSTGRES_USER: ${APP_DB_USER:?APP_DB_USER must be set in .env}
+    POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  logging: *default-logging
+
+services:
+  api:
+    <<: *app
+    # WORKERS=2 in .env: measured 168 MiB for the whole api at 2 workers.
+    mem_limit: 320m
+    cpus: 0.75
+    pids_limit: 128
+    stop_grace_period: 100s
+    volumes:
+      - api_logs:/app/logs
+      - gdpr_exports:/app/exports
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      data:
+      edge:
+        # The name Caddy proxies to (see the Caddyfile).
+        aliases:
+          - ecommerce-api
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  celery-worker:
+    <<: *app
+    # --concurrency=1: the default is one child per CPU, and the 4.0.1 soak
+    # measured ~536 MiB for a worker with several children.
+    command: ["celery", "-A", "app.tasks", "worker", "--loglevel=info", "--concurrency=1"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    stop_grace_period: 330s
+    volumes:
+      - gdpr_exports:/app/exports
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # data: Postgres and Redis. egress: Stripe and the SMTP relay.
+    networks:
+      - data
+      - egress
+    # `timeout 9` ends the check before Docker's 10 s timeout; without it a
+    # slow check leaks a whole Celery process (FINDINGS.md section 14).
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 9 celery -A app.tasks inspect ping -d celery@$$HOSTNAME"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  celery-beat:
+    <<: *app
+    command:
+      - celery
+      - -A
+      - app.tasks
+      - beat
+      - --loglevel=info
+      - --schedule=/tmp/celerybeat-schedule
+    # 95 MiB measured; 128m left almost no room.
+    mem_limit: 160m
+    cpus: 0.1
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - data
+    # Beat has no HTTP server; the image's own HEALTHCHECK would always fail.
+    healthcheck:
+      disable: true
+
+  # Not started by `up`. As POSTGRES_USER (the schema owner):
+  #   IMAGE_TAG=vX.Y.Z docker compose -f compose.prod.yml --profile migrate run --rm migrate
+  migrate:
+    image: ghcr.io/nadeko0/fastapi-ecommerce-backend:${IMAGE_TAG:?IMAGE_TAG must be set, e.g. v7.2.0}
+    profiles:
+      - migrate
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - .env
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data
+    logging: *default-logging
+    healthcheck:
+      disable: true
+
+  db:
+    # The official image, pinned by digest: the one CI's integration job runs.
+    # Unlike docker/postgres/Dockerfile it has no `apk upgrade` layer, so it
+    # carries Alpine's packages as of the digest date; the digest is bumped by
+    # hand (one-week age rule).
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    # max_connections: 2 api workers x 2 pools x 15 plus the Celery worker
+    # stays under 100.
+    command: ["postgres", "-c", "max_connections=100",
+              "-c", "log_min_duration_statement=500ms", "-c", "log_parameter_max_length=0"]
+    mem_limit: 256m
+    cpus: 0.4
+    pids_limit: 128
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      # Creates APP_DB_USER on the first start (empty data directory only).
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    # Only the database's own variables, not the whole .env (JWT and Stripe
+    # secrets have no business in this container).
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      - APP_DB_USER=${APP_DB_USER:?APP_DB_USER must be set in .env}
+      - APP_DB_PASSWORD=${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:8.8-alpine@sha256:1273af45b299d2b8b60d0e400d90aa6c2c5b1794f01d6a7ca60ff3ba6e65efb5
+    # maxmemory below the container limit; noeviction and AOF as in
+    # docker-compose.yml (see the reasons there).
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+    mem_limit: 96m
+    cpus: 0.1
+    pids_limit: 64
+    volumes:
+      - redis_data:/data
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  # Postgres and Redis only (plus the processes that use them). internal: no
+  # route to the internet and none from it.
+  data:
+    name: ecommerce-demo-data
+    internal: true
+  # The worker's way out (Stripe, SMTP). No ports, no other project on it.
+  egress:
+    name: ecommerce-demo-egress
+  # Shared with Caddy and nothing else: created once by hand
+  # (docs/DEPLOYMENT.md), so the api never joins the "proxy" network that
+  # vaultwarden and navidrome are on.
+  edge:
+    external: true
+    name: ecommerce-edge
+
+volumes:
+  postgres_data:
+    name: ecommerce-demo-postgres-data
+  redis_data:
+    name: ecommerce-demo-redis-data
+  api_logs:
+    name: ecommerce-demo-api-logs
+  gdpr_exports:
+    name: ecommerce-demo-gdpr-exports

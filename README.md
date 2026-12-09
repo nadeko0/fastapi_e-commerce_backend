@@ -73,6 +73,7 @@ uv run pytest tests/ -n 2 -m "not timing_sensitive"   # the fast local run
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, flows, state machine, design decisions |
 | [docs/API.md](docs/API.md) | Conventions: errors, status codes, idempotency, money, pagination, caching |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Production configuration, proxies, probes, logging, Celery, backups, time zones |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The demo deployment: release tag to a running container, health check, automatic rollback, how to stop it |
 | [docs/TESTING.md](docs/TESTING.md) | Test strategy, how to run the suites, CI and coverage gates, mutation results |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Load and soak results, overload behaviour, tuning |
 | [docs/RESILIENCE.md](docs/RESILIENCE.md) | What happens when Redis, PostgreSQL or a worker fails |
