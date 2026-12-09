@@ -25,7 +25,7 @@ Setting `ENVIRONMENT=production` (or `staging`) activates fail-closed deployment
 
 ## Reverse Proxy and Network Edge
 
-Deploy the application behind a reverse proxy (such as Nginx, Caddy, or an AWS ALB) that terminates TLS.
+Deploy the application behind a reverse proxy (such as Nginx, Caddy, or an AWS ALB) that terminates TLS. The demo at `https://api.nadeko.dev` runs behind Caddy on a shared VPS; its stack, release flow and rollback are in [DEPLOYMENT.md](DEPLOYMENT.md), and the `.env` settings it changes from `.env.example` are listed under [Settings that differ from `.env.example`](DEPLOYMENT.md#settings-that-differ-from-envexample).
 
 ```mermaid
 flowchart LR
@@ -212,9 +212,11 @@ Development setup (test keys, Stripe CLI) is in [SETUP.md](../SETUP.md#real-stri
 
 ### Legal Documents
 
-The privacy policy, terms of service, and cookie policy served by `GET /api/v1/legal/*` are loaded from Markdown files in `app/legal/` (`privacy-policy.md`, `terms-of-service.md`, `cookie-policy.md`). To supply custom documents without rebuilding the image, set `LEGAL_DOCS_DIR` to a directory containing your own `.md` files with the same front matter (`version`, `effective`) and `{placeholder}` fields; bump the `version` (and `effective` date) in the front matter whenever a document's text changes. The built-in texts are starting templates only and must be reviewed and completed by a lawyer before opening a live shop.
+The privacy policy, terms of service, and cookie policy served by `GET /api/v1/legal/*` are loaded from Markdown files in `app/legal/` ([`privacy-policy.md`](../app/legal/privacy-policy.md), [`terms-of-service.md`](../app/legal/terms-of-service.md), [`cookie-policy.md`](../app/legal/cookie-policy.md)). To supply custom documents without rebuilding the image, set `LEGAL_DOCS_DIR` to a directory containing your own `.md` files with the same front matter (`version`, `effective`) and `{placeholder}` fields; bump the `version` (and `effective` date) in the front matter whenever a document's text changes. The built-in texts are starting templates only and must be reviewed and completed by a lawyer before opening a live shop.
 
 ## Capacity and Scaling Knobs
+
+For one real host sized with these knobs (2 workers, per-container memory and CPU limits, measured against `docker stats`), see the table in [DEPLOYMENT.md](DEPLOYMENT.md#isolation). The defaults below are not sized for that host.
 
 Tune the following settings in `.env` based on instance resources. The defaults are the code's; `.env.example` sets `MAX_IN_FLIGHT_REQUESTS=15`, so a `.env` copied from it has that limit. With `ENVIRONMENT=development`, `WORKERS` is forced to 1 and `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` are halved (at least 5 each).
 

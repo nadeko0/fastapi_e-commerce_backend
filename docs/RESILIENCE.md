@@ -18,6 +18,17 @@ Resilience was verified during Stage T8 chaos engineering experiments under a su
 
 **Redis socket timeouts.** A load and chaos run on 6.0.0 (November 2026) froze Redis for 75 s while the catalog was under load. The clients then had no socket timeout of their own, so redis-py's default of 5 s per command applied: catalog requests took 15 s at the median (up to 34 s), and requests waiting on Redis kept their database transactions open. Both Redis clients now give up after `REDIS_SOCKET_TIMEOUT` and `REDIS_SOCKET_CONNECT_TIMEOUT` (1 s each by default). The frozen-Redis case has not been measured again since that change.
 
+## Failed Release Rollout (measured on v7.1.1)
+
+The matrix above covers faults of a running system. A release that does not start is a different fault. The demo's deploy command ([DEPLOYMENT.md](DEPLOYMENT.md#rollback)) checks that the new version becomes healthy and, if it does not, starts the previous tag again.
+
+| Fault | Behaviour | Measured |
+|---|---|---|
+| A release whose api exits at start (a local image of v7.1.1 with `CMD ["false"]`) | The migration runs first and changes nothing; the api is recreated in place and never becomes healthy; the command logs `deploy of vNEW FAILED`, starts the previous tag, passes the health check and exits 1 | `/readyz` answered 502 for 5 min 44 s; the previous api was healthy 11 s after its container started; `state/current_tag` stayed `v7.1.1` |
+| A release that needs a setting missing from `.env` | Same path, expected from the settings validation at start | Not run; the procedure is the "Drill" in [DEPLOYMENT.md](DEPLOYMENT.md#rollback) |
+
+The downtime exists because there is no second copy of the api beside the one being replaced; see [LIMITATIONS.md](LIMITATIONS.md) for the options and what is not investigated.
+
 ## Webhook Durability Architecture
 
 Stripe webhook processing uses a persistent outbox pattern with database-backed idempotency:

@@ -95,7 +95,7 @@ The API will be available at `http://localhost:8000` (docs at `http://localhost:
 
 ## Docker Compose Setup
 
-Docker Compose provides a complete, isolated environment matching production topology.
+Docker Compose provides a complete, isolated environment matching production topology. `docker-compose.yml` is the file for this machine and for the CI smoke test; the demo on a VPS uses another one, [`deploy/compose.prod.yml`](deploy/compose.prod.yml), which pulls a released image by tag instead of building it. That deployment, with its release flow and rollback, is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ### 1. Compose Configuration and Roles
 
