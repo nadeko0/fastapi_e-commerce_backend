@@ -158,14 +158,18 @@ Use it once to see the rollback work, and again after changing the deploy script
 
 1. **Do not** add the new setting to the server's `.env`.
 2. Tag the new release, approve the deploy.
-3. Expected log, in order: `deploying vNEW (running now: vOLD)`, the image digest, the migration, a failure of `up --wait` or of the health check (up to about 3 minutes), `deploy of vNEW FAILED`, `rolling back to vOLD`, `health check passed`, `rolled back to vOLD; vNEW is not live`. The job is red.
-4. Check the demo kept serving the old version:
+3. Expected log, in order: `deploying vNEW (running now: vOLD)`, the image digest, the migration, a failure of `up --wait` or of the health check (measured: about 5.5 minutes, see "Measured run" below), `deploy of vNEW FAILED`, `rolling back to vOLD`, `health check passed`, `rolled back to vOLD; vNEW is not live`. The job is red.
+4. Check the demo is back on the old version (it was not serving during the attempt, see "Measured run"):
    ```bash
    curl -fsS https://api.nadeko.dev/readyz
    ssh root@SERVER 'cat /opt/ecommerce-demo/state/current_tag; docker ps --filter name=ecommerce-demo --format "{{.Names}} {{.Image}} {{.Status}}"'
    ```
    The tag is `vOLD`, the images are `vOLD`, nothing restarts in a loop.
 5. Add the setting to `.env` and re-run the deploy job. It now ends with `deployed vNEW`.
+
+**Measured run (2026-12-09, v7.1.1 live).** The real `ecommerce-deploy`, run as the `deploy` user with the argument `v9.9.9 <sha256>`, on a local image `FROM` v7.1.1 with `CMD ["false"]` (the api has no `command:` in the compose file, so it fails at start; migrate, worker and beat have their own). Two stand-ins, both printed as `[drill]` lines in the log: `docker pull` skipped (the image is not in the registry) and the `image digest` line replaced (a local image has no digest, and `set -e` would stop the script). Result: exit code 1, log `deploying v9.9.9 (running now: v7.1.1)`, `container ecommerce-demo-api-1 is unhealthy`, `deploy of v9.9.9 FAILED`, `rolling back to v7.1.1`, `health check passed (attempt 1)`, `rolled back to v7.1.1; v9.9.9 is not live`. `state/current_tag` stayed `v7.1.1`, the five containers ended on the old images and healthy.
+
+What the log does not say: the api is recreated in place (no second copy runs beside it), so while the new version fails to start and until the rollback is healthy, `https://api.nadeko.dev/readyz` answers 502. A probe every 2 seconds saw 166 of them, from 21:05:22 to 21:11:06 (5 min 44 s). The failed attempt ran about 5.5 minutes (bad api created 21:05:26, rolled-back api started 21:10:57); the rolled-back api was healthy at 21:11:08. Why the wait outlasts the 180 s `--wait-timeout` was not investigated. Shortening this means a smaller `--wait-timeout`, or starting the new api beside the old one before switching Caddy; neither is done.
 
 Why it works, and where it stops: the old image ignores variables it does not know (`extra="ignore"` in `app/core/config.py`) and does not need the new one, and CI checks that the old release runs on the new schema. A change that makes the **old** image fail too (for example `BCRYPT_ROUNDS=4`, which production refuses) breaks both versions: the rollback then fails (exit 3) and you fix `.env` by hand. The script's own logic is tested without a server by `deploy/test_ecommerce_deploy.sh`.
 
