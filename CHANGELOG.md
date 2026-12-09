@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.1.1] - 2026-12-09
+
 ### Added
 - Continuous deployment of a demo to a VPS ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)): a `vX.Y.Z` tag on a commit of `main` with green CI is built into an image, pushed to GHCR and rolled out after approval in the `production` environment; the migration runs first, a failed health check puts the previous version back. `deploy/compose.prod.yml` is the stack with per-container memory, CPU and process limits and no published ports; `deploy/ecommerce-deploy` is the single command the deploy key can run, and CI runs its tests (`deploy/test_ecommerce_deploy.sh`).
 
