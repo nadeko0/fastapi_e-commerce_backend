@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `deploy/compose.prod.yml`: the api, the Celery worker and beat run with `init: true`. A worker that is PID 1 ignored SIGTERM for its first seconds, so the rollback of a failed release waited out its 330 s `stop_grace_period` (5 min 44 s of downtime in the live rollback drill). In a local copy of the stack the rollback took 13 s instead of 341 s. The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
 - `deploy/compose.prod.yml`: the api container's `mem_limit` is 384m (was 320m). On the demo server the api was resident at 247 MiB a few minutes after start. The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
 
 ### Documentation
