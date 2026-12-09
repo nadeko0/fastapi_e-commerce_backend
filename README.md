@@ -65,6 +65,21 @@ uv sync
 uv run pytest tests/ -n 2 -m "not timing_sensitive"   # the fast local run
 ```
 
+## Try the demo API
+
+The demo runs at `https://api.nadeko.dev` with `ENVIRONMENT=production`, where the interactive `/api/v1/docs` page is switched off on purpose (see [SECURITY.md](SECURITY.md)). The API contract is in the repository instead: [open `openapi.json` in Swagger UI](https://petstore.swagger.io/?url=https://raw.githubusercontent.com/nadeko0/fastapi_e-commerce_backend/main/tests/snapshots/openapi.json). That view is for reading only: the file declares no server, so "Try it out" there would call GitHub, not the demo. Use curl for live calls. The catalog endpoints are public and need no login:
+
+```bash
+API=https://api.nadeko.dev/api/v1
+curl -s "$API/products?page=1&size=3&sort_by=price_asc"   # a page of products, cheapest first
+curl -s "$API/products/search?query=desk"                 # search by name and description
+curl -s "$API/products/1"                                 # one product, with its variants
+curl -s "$API/categories/tree"                            # the category tree
+curl -s https://api.nadeko.dev/readyz                     # database and Redis checks
+```
+
+Pipe the output through `jq` for readable JSON. Ordering and the rest of the API need an account; the conventions are in [docs/API.md](docs/API.md).
+
 ## 📚 Documentation
 
 | Document | What you will find |
