@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Running `python main.py` with `DEBUG=true` makes uvicorn's auto-reload watch only `app/` (it polled every `.py` file under the working directory, `.venv` included, at about 0.8 of a core while idle).
 - Dependencies refreshed within the one-week age window: certifi 2026.11.20, charset-normalizer 3.5.3, redis 8.2.0, uvicorn 0.55.0, packaging 26.4; dev only: coverage 7.18.0, fakeredis 2.41.0, httpx2 and httpcore2 2.17.0, hypothesis 6.170.27, prek 0.6.0; opentelemetry-api 1.45.3 and wcwidth 0.9.5 as transitive packages.
 
+### Removed
+- `cryptography` is no longer a direct dependency: nothing in the application or the tests imported it, and no other locked package needs it (JWTs use HS256, HS384 or HS512 only). `cffi` and `pycparser` left the image with it, three packages in all.
+
 ## [7.1.0] - 2026-12-01
 
 ### Added

@@ -12,7 +12,6 @@ dependencies = [
     "pydantic-settings",
     "pyjwt",
     "bcrypt",
-    "cryptography",
     "python-multipart",
     "email-validator",
     "python-dotenv",
