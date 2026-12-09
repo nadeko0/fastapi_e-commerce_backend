@@ -73,7 +73,7 @@ internet
 
 | Container | Memory | CPUs |
 |---|---|---|
-| api (2 workers) | 320 MiB | 0.75 |
+| api (2 workers) | 384 MiB | 0.75 |
 | celery-worker (concurrency 1) | 256 MiB | 0.5 |
 | celery-beat | 160 MiB | 0.1 |
 | db | 256 MiB | 0.4 |
