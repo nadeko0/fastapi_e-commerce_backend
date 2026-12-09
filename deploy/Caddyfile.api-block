@@ -1,0 +1,20 @@
+
+# Demo API of github.com/nadeko0/fastapi_e-commerce_backend. Reaches the api
+# over the "ecommerce-edge" network, never over "proxy".
+api.nadeko.dev {
+	import common
+	# The app answers 413 above MAX_REQUEST_BODY_BYTES (1 MiB); the proxy
+	# refuses earlier and never forwards the body.
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy ecommerce-api:8000 {
+		transport http {
+			# uvicorn closes an idle keep-alive connection after 5 s; a proxy that
+			# reuses it later sends a POST into a closed socket (see
+			# scripts/loadtest/FINDINGS.md section 14). Idle upstream
+			# connections are dropped sooner than that.
+			keepalive 4s
+		}
+	}
+}

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Continuous deployment of a demo to a VPS ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)): a `vX.Y.Z` tag on a commit of `main` with green CI is built into an image, pushed to GHCR and rolled out after approval in the `production` environment; the migration runs first, a failed health check puts the previous version back. `deploy/compose.prod.yml` is the stack with per-container memory, CPU and process limits and no published ports; `deploy/ecommerce-deploy` is the single command the deploy key can run, and CI runs its tests (`deploy/test_ecommerce_deploy.sh`).
+
 ### Changed
 - `uvicorn>=0.55` is required, and the application no longer sets `TCP_NODELAY` itself (`app/core/http_protocol.py` is gone): uvicorn 0.55 creates the shared listener with `IPPROTO_TCP`, which fixes the 40 ms keep-alive delay with `WORKERS` above 1 that 6.1.0 worked around. A test checks it on Linux.
 - JSON log lines no longer carry uvicorn's `color_message` field under `extra`: it duplicated `message` with ANSI escape codes.

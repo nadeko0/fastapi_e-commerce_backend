@@ -1,3 +1,5 @@
 # Shell scripts run inside Linux containers (docker/postgres/initdb): a
 # Windows checkout with core.autocrlf must not turn them into CRLF.
 *.sh text eol=lf
+# The deploy command has no extension; it runs on the server under bash.
+deploy/ecommerce-deploy text eol=lf

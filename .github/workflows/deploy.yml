@@ -1,0 +1,156 @@
+# Release tag vX.Y.Z -> check -> image in GHCR -> deploy to the VPS -> health check -> rollback.
+#
+# Three jobs, each with only the permissions it uses:
+#   verify  contents: read, checks: read   the tag is a release of main whose CI is green
+#   build   contents: read, packages: write   build the image and push it to GHCR
+#   deploy  no token permissions at all     SSH to the VPS (secrets of the "production" environment)
+#
+# No pull_request_target and no workflow_run: this file is started only by a
+# tag push, by someone with write access to the repository.
+name: Deploy
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+# Two tags pushed close together deploy one after the other, never at once.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/nadeko0/fastapi-ecommerce-backend
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge-base check needs main's history
+          persist-credentials: false
+      - name: The tag matches pyproject.toml
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match pyproject.toml version $version"
+            exit 1
+          fi
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_SHA is not reachable from main; only commits of main are deployed"
+            exit 1
+          fi
+      - name: CI is green on that commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # lint, test, integration and docker-build are the jobs of ci.yml. The
+          # tag may be pushed while CI of the merge is still running: wait for it.
+          for attempt in $(seq 1 80); do
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name | IN("lint","test","integration","docker-build")) | {name, status, conclusion}]')
+            failed=$(jq -r '[.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped")] | length' <<<"$runs")
+            passed=$(jq -r '[.[] | select(.conclusion == "success") | .name] | unique | length' <<<"$runs")
+            echo "attempt $attempt: $passed of 4 jobs green, $failed failed"
+            if [ "$failed" -gt 0 ]; then
+              echo "::error::CI failed on $GITHUB_SHA"
+              exit 1
+            fi
+            if [ "$passed" -eq 4 ]; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::CI did not finish on $GITHUB_SHA within 40 minutes"
+          exit 1
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      # sha256 of the compose file this release was written for. The deploy
+      # job sends it with the tag; the server refuses to deploy if its own
+      # copy differs (docs/DEPLOYMENT.md, "compose.prod.yml changed").
+      compose_sha: ${{ steps.compose.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: sha256 of deploy/compose.prod.yml
+        id: compose
+        run: echo "sha=$(sha256sum deploy/compose.prod.yml | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+      - name: Date for the OCI labels
+        id: meta
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - name: Build and push the app image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ steps.meta.outputs.created }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Secrets and variables of this environment only. Its settings (required
+    # reviewer, allowed tags) are what stands between a tag push and the server.
+    environment:
+      name: production
+      url: https://api.nadeko.dev
+    permissions: {}
+    env:
+      TAG: ${{ github.ref_name }}
+      COMPOSE_SHA: ${{ needs.build.outputs.compose_sha }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Deploy over SSH (the key can run only the deploy script)
+        run: |
+          # Host key pinned from a variable: no trust on first use.
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # The server does not run this text as a command: its forced command
+          # takes it as "tag sha256-of-compose" and rejects anything else. It
+          # then checks the compose copy, pulls, migrates, rolls out, checks
+          # health and rolls back on failure. Exit 4 = the server's
+          # compose.prod.yml is out of date (nothing was changed).
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$DEPLOY_USER@$DEPLOY_HOST" "$TAG $COMPOSE_SHA"
+      - name: Check the public endpoint from outside
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors https://api.nadeko.dev/readyz
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
