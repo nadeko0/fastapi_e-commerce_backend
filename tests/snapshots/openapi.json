@@ -13475,7 +13475,7 @@
                 }
               }
             },
-            "description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product with variants was added without a variant, or the user already holds MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel one first",
+            "description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product with variants was added without a variant, the cart has already been ordered (another request got there first), or the user already holds MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel one first",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",

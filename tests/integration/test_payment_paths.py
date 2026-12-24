@@ -1064,6 +1064,7 @@ def test_pay_unknown_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_
             product = shop.product(price="19.99", stock=5)
             buyer = shop.buyer()
             order_22h = shop.order_of(buyer, product)
+            clock.tick()  # another cart, not the one just ordered
             order_24h = shop.order_of(buyer, product)
             key_22h = new_key()
             key_24h = new_key()
