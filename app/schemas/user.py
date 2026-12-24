@@ -207,11 +207,13 @@ class Token(ResponseBody):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    expires_in: int = Field(..., description="Seconds the access token is valid for (RFC 6749, section 5.1).")
 
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
         "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
         "token_type": "bearer",
+        "expires_in": 900,
     }]})
 
 class RefreshTokenRequest(RequestBody):
