@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -238,10 +238,14 @@ def send_password_reset_email(to_email: str, reset_token: str) -> bool:
 
 
 def send_gdpr_deletion_confirmation(to_email: str, request_id: str) -> bool:
+    requested_at = utc_now()
     html_content = render(
         "gdpr_deletion_confirmation.html",
         request_id=request_id,
-        scheduled_at=utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        requested_at=_utc_text(requested_at),
+        # The grace period, then the next run of the daily task that erases
+        # (app/tasks.py).
+        completed_by=_utc_text(requested_at + timedelta(days=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1)),
         dpo_email=settings.DPO_EMAIL,
         project_name=settings.PROJECT_NAME,
         dpo_name=settings.DPO_NAME,
