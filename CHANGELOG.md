@@ -7,16 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- `deploy/compose.prod.yml`: the api, the Celery worker and beat run with `init: true`. A worker that is PID 1 ignored SIGTERM for its first seconds, so the rollback of a failed release waited out its 330 s `stop_grace_period` (5 min 44 s of downtime in the live rollback drill). In the same drill on the live demo after the change, the downtime was about 10 s and the script ran 21 s; a worker stopped one second after its start took 0.18 s to stop (exit 143) instead of the whole timeout (exit 137). The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
-- `deploy/compose.prod.yml`: the api container's `mem_limit` is 384m (was 320m). On the demo server the api was resident at 247 MiB a few minutes after start. The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
-- Dependency patch updates within the one-week age window: redis 8.2.1, psycopg 3.3.10, idna 3.22, wcwidth 0.9.6 (transitive).
-- Dev dependencies updated within the one-week age window: ruff 0.17.7, mypy 2.5.0, pytest-xdist 3.9.0, pytest-randomly 5.1.0, hypothesis 6.177.1, lupa 2.9, prek 0.6.1.
+## [7.2.0] - 2026-12-24
 
-### Documentation
-- The rollback drill's 5 min 44 s of downtime is explained: the failed roll-out is detected in about 4 s, and the rollback waited out the 330 s `stop_grace_period` of the failed release's worker, which ignores SIGTERM in its first seconds. `docs/DEPLOYMENT.md`, `docs/LIMITATIONS.md`, `docs/RESILIENCE.md` and `docs/TESTING.md` give the cause, the local measurements, the fix (`init: true` in `deploy/compose.prod.yml`) and the repeated live drill with its numbers.
-- `docs/DEPLOYMENT.md` is linked from the architecture, operations, security, setup, testing, resilience, performance and limitations documents and the README. `docs/LIMITATIONS.md` no longer says that no release workflow exists and lists the limits of the demo (a shared host, downtime while a failed release is rolled back, the provider's metadata address). `docs/DEPLOYMENT.md` records the Stripe webhook and the demo data, and no longer links a file that is not in the repository.
-- The OpenAPI description of `new_password` on `POST /users/password/reset/confirm` now states the password rules (at least 8 characters, at most 72 bytes in UTF-8, not a commonly used password), as `password` on registration already did. `docs/API.md` lists them under "Limits and Rules a Client Must Handle".
+### Upgrade notes
+- Replace the server's copy of `deploy/compose.prod.yml` before this release is deployed (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`): the images, the init process, the memory limits and the filesystem and capability settings changed.
+- These settings are now refused at startup; check `.env` against them first. Below 1: `WORKERS`, `DB_POOL_SIZE`, `DB_POOL_TIMEOUT`, `REDIS_POOL_SIZE`, `REDIS_POOL_TIMEOUT`, `REDIS_CART_TTL_DAYS`, `REDIS_PRODUCT_CACHE_TTL_HOURS`, `MAX_IN_FLIGHT_REQUESTS` (0 used to mean no limit: remove the line for that), `USER_DATA_RETENTION_DAYS`, `GDPR_EXPORT_EXPIRY_HOURS`, `SMTP_TIMEOUT_SECONDS`, `EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS`, `STRIPE_WEBHOOK_TOLERANCE_SECONDS`. `DB_MAX_OVERFLOW` and `DATA_DELETION_GRACE_PERIOD_DAYS` below 0, `DB_POOL_RECYCLE` below -1. `STRIPE_EVENT_SWEEP_AFTER_MINUTES` must be longer than `STRIPE_EVENT_RETRY_MAX_SECONDS`.
+- Development only: a `WORKERS`, `DEBUG`, `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` that is set is now used as set. A `.env` copied from the old example has `DEBUG=False` and `WORKERS=4`, so it gets 4 workers and no auto-reload; delete the two lines for the old behaviour.
+- If `EMAILS_FROM_NAME` was put in quotes to work around a name with a comma or non-ASCII letters, remove the quotes: they are now part of the visible name.
+- The local Compose stack runs one image for `api`, the worker, beat and `migrate`. After `git pull`, run `docker compose up -d --build` before `run --rm migrate`.
+
+### Added
+- Login and refresh responses carry `expires_in`, the lifetime of the access token in seconds (RFC 6749, section 5.1).
+- `POSTGRES_PORT` (default 5432), used when `DATABASE_URI` is built from the `POSTGRES_*` settings.
+- A weekly "Scheduled scan" workflow runs pip-audit on `uv.lock` and Trivy on the latest released image and the server's PostgreSQL and Redis images. A release is scanned with Trivy before its image is pushed.
+- CI checks the production Compose file, runs ShellCheck, Hadolint, zizmor and gitleaks, and checks that a pull request title is a Conventional Commits header.
+
+### Changed
+- Request bodies are read more strictly, each case answered 422: boolean fields take only `true` and `false` (not `"true"`, `"yes"` or `1`); spaces around street, city, state, country, full name, category name and product name and description are dropped before the length limits are checked, so a value made of spaces is refused; a postal code needs a letter or a digit; `payment_method_token`, `confirmation_token` and the replayed webhook `event_id` are at most 255 characters.
+- `start_date` and `end_date` of `GET /api/v1/admin/orders` take an ISO 8601 date and time only, not a Unix timestamp.
+- `GET /api/v1/products`: a product with active variants is found by the price filter when one variant's price is in the range, and `price_asc` and `price_desc` sort it by its lowest variant price. A `characteristics` value must be a string, a number or a boolean (422 otherwise), and 5 matches a stored 5.0. Equal sales in the admin statistics are ordered by product id.
+- The phone number of an account may be written with spaces, hyphens, dots and brackets; the leading `+` is still required.
+- An erasure request answers an `estimated_completion_time` of the grace period plus one day, not 24 hours. The mail about it states when it was requested and by when it is expected to be completed; the order mails show the SKU of a variant.
+- `GET /api/v1/legal/data-retention` and the retention task use one rule: the current `USER_DATA_RETENTION_DAYS`, counted from the last activity. The period stored with the account at sign-up is no longer read. Privacy policy 1.3 states that account data is kept while the account is open and that the limit applies to deactivated accounts.
+- The GDPR export holds the shipping address snapshot and the product names, variant SKUs and attributes of each order.
+- Staging and production log a warning naming the company, DPO and admin address settings that are still the built-in placeholders. The API writes one startup line, and `/health` logs only when it is degraded.
+- The OpenAPI document says that an `Idempotency-Key` is compared exactly as sent, names the draft the RateLimit headers follow (`draft-ietf-httpapi-ratelimit-headers-11`) and states the password rules of `new_password`, as `password` on registration already did.
+- `docker-compose.yml`: one application image for `api`, `celery-worker`, `celery-beat` and `migrate`, each long-running one with an init process. PostgreSQL health is checked over TCP, here and in CI.
+- PostgreSQL 18.7 and Redis 8.12.2, in Compose, CI and the deployment.
+- Nested `.env` files and caches stay out of the image build context, and the build fails if `uv.lock` does not match `pyproject.toml`.
+- Dependencies updated within the one-week age window: fastapi 0.168.1, uvicorn 0.58.0, opentelemetry-api 1.46.1, pydantic-settings 2.16.4, redis 8.2.1, psycopg 3.3.10, idna 3.22, wcwidth 0.9.6, uv 0.13.17. Dev only: httpx2 2.18.1, ruff 0.17.7, mypy 2.5.0, pytest-xdist 3.9.0, pytest-randomly 5.1.0, hypothesis 6.177.1, lupa 2.9, prek 0.6.1.
+- `deploy/compose.prod.yml`: every container has a read-only root filesystem; `db` and `redis` drop all capabilities except those their entrypoints need; the api keeps 10 log files of 10 MB; the worker's `mem_limit` is 320m and its healthcheck runs every 60 s.
+- `deploy/compose.prod.yml`: the api, the Celery worker and beat run with `init: true`. A worker that is PID 1 ignored SIGTERM for its first seconds, so the rollback of a failed release waited out its 330 s `stop_grace_period` (5 min 44 s of downtime in the live rollback drill). In the same drill on the live demo after the change, the downtime was about 10 s and the script ran 21 s; a worker stopped one second after its start took 0.18 s to stop (exit 143) instead of the whole timeout (exit 137). The server's copy of the file must be replaced before the release that carries this change (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`).
+- `deploy/compose.prod.yml`: the api container's `mem_limit` is 384m (was 320m). On the demo server the api was resident at 247 MiB a few minutes after start.
+- Documentation: the rollback drill's 5 min 44 s of downtime is explained: the failed roll-out is detected in about 4 s, and the rollback waited out the 330 s `stop_grace_period` of the failed release's worker, which ignores SIGTERM in its first seconds. `docs/DEPLOYMENT.md`, `docs/LIMITATIONS.md`, `docs/RESILIENCE.md` and `docs/TESTING.md` give the cause, the local measurements, the fix (`init: true` in `deploy/compose.prod.yml`) and the repeated live drill with its numbers.
+- Documentation: `docs/DEPLOYMENT.md` is linked from the architecture, operations, security, setup, testing, resilience, performance and limitations documents and the README. `docs/LIMITATIONS.md` no longer says that no release workflow exists and lists the limits of the demo (a shared host, downtime while a failed release is rolled back, the provider's metadata address). `docs/DEPLOYMENT.md` records the Stripe webhook and the demo data, and no longer links a file that is not in the repository.
+- Documentation: `docs/API.md` lists the password rules under "Limits and Rules a Client Must Handle" and says what SemVer covers here.
+
+### Removed
+- The unreachable "Order not found" answer of `POST /api/v1/admin/payments/{payment_id}/refund`; its 404 is "Payment not found".
+
+### Fixed
+- The in-flight limit frees a slot when the response is sent, not when the request's background tasks (mails) finish.
+- `PUT`/`PATCH /users/me`, `POST /legal/consent` and `POST /legal/data-request` answer 503 with `Retry-After` when the database is lost, not 500; an export archive that cannot be deleted after an erasure no longer turns the request into a 500.
+- Two administrators erasing themselves at once can no longer leave the shop without one, and two consent changes at once keep both history entries.
+- Erasing a batch of accounts redacts stored Stripe events page by page, so it no longer runs into `statement_timeout`. Anonymising an account deletes its cart.
+- Registration reports an error instead of answering 202 when the account could not be stored for a reason other than a taken email.
+- The category tree is built in one pass and kept cached when products change.
+- The low stock alert counts variant stock.
+- Creating an address no longer reads it back only to log it.
+- Sender names with commas or non-ASCII letters are encoded correctly, and recipients at a non-ASCII domain are sent in its ASCII form.
+- Migrations run with a percent-encoded database password.
+- An amount of `-0` is read as zero.
 
 ## [7.1.1] - 2026-12-09
 
@@ -719,6 +760,13 @@ Three independent audits of 4.0.3 reviewed the code, ran it under load and fuzzi
 - Structured JSON logging across all application components.
 - Automated CI pipeline with linting, unit/integration testing (85% coverage gate), and Docker container builds.
 
+[Unreleased]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.2.0...HEAD
+[7.2.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.1.1...v7.2.0
+[7.1.1]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.1.0...v7.1.1
+[7.1.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.0.0...v7.1.0
+[7.0.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v6.2.0...v7.0.0
+[6.2.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v6.1.0...v6.2.0
+[6.1.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v6.0.0...v6.1.0
 [6.0.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v5.1.0...v6.0.0
 [5.1.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v4.1.2...v5.0.0

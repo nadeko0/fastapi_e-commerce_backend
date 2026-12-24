@@ -3,19 +3,19 @@
 [![CI](https://github.com/nadeko0/fastapi_e-commerce_backend/actions/workflows/ci.yml/badge.svg)](https://github.com/nadeko0/fastapi_e-commerce_backend/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nadeko0/fastapi_e-commerce_backend?sort=semver)](https://github.com/nadeko0/fastapi_e-commerce_backend/releases)
 ![Python](https://img.shields.io/badge/python-3.13-3776AB)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.168-009688)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1)
-![Redis](https://img.shields.io/badge/Redis-8.8-DC382D)
+![Redis](https://img.shields.io/badge/Redis-8.12-DC382D)
 [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE)
 
-![tests](https://img.shields.io/badge/tests-7%2C320%20cases-brightgreen)
+![tests](https://img.shields.io/badge/tests-7%2C432%20cases-brightgreen)
 ![coverage](https://img.shields.io/badge/coverage%20(7.1.0)-99.4%25-brightgreen)
 ![payment layer](https://img.shields.io/badge/payment%20layer-100%25%20lines%20%2B%20branches-brightgreen)
 ![mutation score](https://img.shields.io/badge/mutation%20score%20(7.1.0%2C%20all%20of%20app%2F)-83.8%25-brightgreen)
 
 A backend for an online shop: catalog, carts, orders, Stripe payments, refunds and disputes, an admin API and GDPR tooling. It is a **foundation to build a store on**, not a demo: the catalog is product-neutral, and there is deliberately no frontend.
 
-What makes it worth a look is less the feature list than how it was checked. The test suite runs 7,320 cases from 3,115 test functions on SQLite and PostgreSQL, including 54 live Stripe cases. The 4.0 line went through a full release campaign: fuzzing from the OpenAPI schema, end-to-end runs against Stripe's test mode, load and soak tests, chaos experiments (pull the plug on Redis, freeze PostgreSQL, kill a worker mid-payment), a DAST scan, mutation testing and a deployment on a real server. Release 7.1 was checked with a fresh mutation run over all of `app/`, a stand on PostgreSQL 18.6 and Redis 8.8 with live Stripe test mode and migration compatibility, 25 random-order runs at CI's 4 workers, Hypothesis with random seeds (100 runs of every `@given` test and 20 stateful runs), a production deployment smoke test, and a two-server load and soak run. Defects found were fixed or are listed in docs/LIMITATIONS.md, and the reports are in this repository.
+What makes it worth a look is less the feature list than how it was checked. The test suite runs 7,432 cases from 3,168 test functions on SQLite and PostgreSQL, including 54 live Stripe cases. The 4.0 line went through a full release campaign: fuzzing from the OpenAPI schema, end-to-end runs against Stripe's test mode, load and soak tests, chaos experiments (pull the plug on Redis, freeze PostgreSQL, kill a worker mid-payment), a DAST scan, mutation testing and a deployment on a real server. Release 7.1 was checked with a fresh mutation run over all of `app/`, a stand on PostgreSQL 18.6 and Redis 8.8 with live Stripe test mode and migration compatibility, 25 random-order runs at CI's 4 workers, Hypothesis with random seeds (100 runs of every `@given` test and 20 stateful runs), a production deployment smoke test, and a two-server load and soak run. Defects found were fixed or are listed in docs/LIMITATIONS.md, and the reports are in this repository.
 
 ## ✨ Features
 
@@ -104,10 +104,10 @@ Each row says which release it was measured on; the test count is the number of 
 
 | | |
 |---|---|
-| Tests | 7,320 cases from 3,115 test functions on SQLite and PostgreSQL, 54 live Stripe cases |
+| Tests | 7,432 cases from 3,168 test functions on SQLite and PostgreSQL, 54 live Stripe cases |
 | Coverage | 99.4 % overall (measured on 7.1.0), lines and branches combined; 100 % on the payment-layer files, the mock provider excluded (enforced in CI) |
 | Mutation testing | 83.8 % strict score on 7.1.0: 10,493 of 12,720 mutants killed by a failing test, 2,024 survived, 203 in mutmut's timeout category; formula 10,493 / (10,493 + 2,024). The fresh-process check of 672 new survivors killed 587 (80 survived, 5 timed out), which brings the score to 88.5 %: 11,080 / (11,080 + 1,437). The survivor triage is in [docs/TESTING.md](docs/TESTING.md): about 455 test gaps, about 520 equivalent mutants, about 1,000 log-text or Stripe-double changes, about 75 exact boundaries and about 40 PostgreSQL-only behaviours, with the PostgreSQL-only ones killed by the lock pass |
-| CI | 4 jobs: lint (Ruff with its security rules, mypy, pip-audit), tests with coverage gates, integration on PostgreSQL 18.6 and Redis 8.8 (with migration round-trips and the previous release on the new migrations), image build with a Trivy scan. gitleaks runs as a pre-commit hook |
+| CI | 4 jobs: lint (Ruff with its security rules, mypy, pip-audit, gitleaks, zizmor, ShellCheck, Hadolint, a check of the production Compose file), tests with coverage gates, integration on PostgreSQL 18.7 and Redis 8.12.2 (with migration round-trips and the previous release on the new migrations), image build with a Trivy scan. A weekly workflow scans the lock file and the released and deployed images |
 | Load (two-server run, measured on 7.1.0) | Stage 1 production smoke: 1,290 requests, p95 254.9 ms; its 10-user real-Stripe part: 1,263 requests, 2.11 req/s, p50/p95/p99 13.5/164.7/530.5 ms. Stage 2 capacity: steady 11,068 requests, p95 36.5 ms; overload 47,578 requests, p95 36.5 ms; 120-user soak 74,149 requests in the checks (74,443 in the summary), 24.81 req/s, p50/p95/p99 10.7/37.5/279.3 ms. Every stage: 0 5xx, no unprocessed webhook, stock exact |
 | Chaos (measured on 4.0.x) | Redis or PostgreSQL down: 503 with Retry-After, recovery on its own, no webhook lost or applied twice |
 | Security (measured on 4.0.3) | ZAP and a manual OWASP API Top 10 review: no open high or medium issues |
@@ -117,7 +117,7 @@ Details and the conditions behind each number: [docs/reports/final-test-campaign
 
 ## 🧱 Tech stack
 
-Python 3.13 · FastAPI 0.165 and Starlette · Pydantic 2 · SQLAlchemy 2 (async) and Alembic · PostgreSQL 18 · Redis 8.8 (what CI tests and Compose runs; redis-py 8.1) · Celery 5.7 · Stripe (SDK 17) · PyJWT and bcrypt · uv · pytest and Hypothesis in the suite; Schemathesis, mutmut and Locust for the release campaign · Docker · GitHub Actions.
+Python 3.13 · FastAPI 0.168 and Starlette · Pydantic 2 · SQLAlchemy 2 (async) and Alembic · PostgreSQL 18 · Redis 8.12 (what CI tests and Compose runs; redis-py 8.2) · Celery 5.7 · Stripe (SDK 17) · PyJWT and bcrypt · uv · pytest and Hypothesis in the suite; Schemathesis, mutmut and Locust for the release campaign · Docker · GitHub Actions.
 
 ## 📌 About this project
 

@@ -4,7 +4,7 @@ Architecture is the art of deciding which trade-offs you would prefer to defend 
 
 ## System Overview and Boundaries
 
-The platform is a headless, production-ready e-commerce backend exposing a uniform REST API. The codebase intentionally contains no frontend user interface; customer web shops and administrative tools integrate externally via JSON endpoints over TLS. The core system boundary comprises an asynchronous FastAPI web application running on Uvicorn, backed by PostgreSQL 18 for relational ACID persistence and Redis 8.8 for caching, rate limiting, and task queues. Asynchronous background jobs, scheduled maintenance, and webhook ingestion run through Celery workers and a Celery beat daemon. External third-party boundaries are confined to Stripe (for card payments, payment intents, checkout sessions, refunds, and webhooks) and an SMTP relay (for transactional customer and administrative email notifications).
+The platform is a headless, production-ready e-commerce backend exposing a uniform REST API. The codebase intentionally contains no frontend user interface; customer web shops and administrative tools integrate externally via JSON endpoints over TLS. The core system boundary comprises an asynchronous FastAPI web application running on Uvicorn, backed by PostgreSQL 18 for relational ACID persistence and Redis 8.12 for caching, rate limiting, and task queues. Asynchronous background jobs, scheduled maintenance, and webhook ingestion run through Celery workers and a Celery beat daemon. External third-party boundaries are confined to Stripe (for card payments, payment intents, checkout sessions, refunds, and webhooks) and an SMTP relay (for transactional customer and administrative email notifications).
 
 ## Component and Container Architecture
 
@@ -35,7 +35,7 @@ flowchart TD
     end
 
     Services --> DB[(PostgreSQL 18)]
-    Services --> Cache[(Redis 8.8)]
+    Services --> Cache[(Redis 8.12)]
     Services --> StripeExt[Stripe API]
 
     subgraph AsyncWorkers ["Background Processing Stack"]
@@ -200,7 +200,7 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 - **Consequence:** Centralized exception handlers rewrite all exceptions and translate OpenAPI schema responses to `application/problem+json`.
 
 ### 6. Idempotency-Key with Request Fingerprints
-- **Decision:** Mutation endpoints (`POST /orders`, `POST /orders/{id}/pay`, `/checkout-session`, `/refund`, `POST /admin/payments/{payment_id}/refund`) require an `Idempotency-Key` header. Orders and payment attempts are stored with a SHA-256 fingerprint of the operation and the validated request fields next to the key (order keys are unique per user and expire after `IDEMPOTENCY_KEY_TTL_HOURS`; payment keys are unique per order and do not expire (an attempt whose outcome is still unknown is retried at the provider only for 23 hours, Stripe's idempotency window being at least 24)). Refund keys are not stored: they are forwarded to Stripe, which rejects one reused with different parameters (409 `idempotency-key-in-use`).
+- **Decision:** Mutation endpoints (`POST /orders`, `POST /orders/{id}/pay`, `/checkout-session`, `/refund`, `POST /admin/payments/{payment_id}/refund`) require an `Idempotency-Key` header. Orders and payment attempts are stored with a SHA-256 fingerprint of the operation and the validated request fields next to the key (order keys are unique per user and expire after `IDEMPOTENCY_KEY_TTL_HOURS`; payment keys are unique per order and do not expire (an attempt whose outcome is still unknown is retried at the provider only for 23 hours, Stripe's idempotency window being at least 24)). A refund attempt is recorded in `refund_attempts` with its key and the amount sent, before Stripe is called, so a retry sends the same amount; the key is also forwarded to Stripe, which rejects one reused with different parameters (409 `idempotency-key-in-use`).
 - **Alternatives:** Key-only storage without body fingerprinting; client-supplied database nonces; volatile in-memory idempotency caches.
 - **Reason:** Network retries or double-submissions must never duplicate payments or inventory decrements. Payload fingerprinting prevents reuse of identical keys with mutated request bodies (returning HTTP 422 `idempotency-key-reused`).
 - **Consequence:** A request whose key belongs to an attempt still in flight receives HTTP 409 `idempotency-key-in-use`, with `Retry-After: 5` while that attempt is being processed.
@@ -220,7 +220,7 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 ### 9. In-Flight Concurrency Limiting (`InFlightLimitMiddleware`)
 - **Decision:** `InFlightLimitMiddleware` enforces `MAX_IN_FLIGHT_REQUESTS` per worker process. Surging requests receive an immediate HTTP 503 with `Retry-After: 1` before invoking route handlers or acquiring database connections.
 - **Alternatives:** Unbounded Uvicorn socket queues; expanding connection pool sizes indefinitely; relying solely on reverse proxy rate limits.
-- **Reason:** When concurrency exceeds database connection pool capacity, async event loops stall waiting for connections that blocked loops cannot release, resulting in 30-second complete process outages. Load shedding maintains low latency and high availability for admitted requests.
+- **Reason:** Requests beyond the database connection pool's capacity wait for a connection, up to `DB_POOL_TIMEOUT` (30 s). On the 3.x synchronous data access that wait blocked the event loop and stopped the whole process (see reports/load-testing-3x.md). Load shedding maintains low latency and high availability for admitted requests. A request is counted until its response has been sent; its background tasks are not counted.
 - **Consequence:** Traffic spikes shed cleanly with standard retry guidance without destabilizing the application or exhausting database memory.
 
 ### 10. Strict Input Parsing (`extra = "forbid"`)
@@ -230,7 +230,7 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 - **Consequence:** Client requests must strictly conform to documented schemas. Input and output schemas must be decoupled where request and response structures differ.
 
 ### 11. Hermetic Local Tests with Multi-Service CI Validation
-- **Decision:** Local and unit tests run hermetically without external dependencies (mocked Stripe, isolated SQLite/Redis with `REDIS_PORT=1`). CI validates integration against the real services Compose deploys (PostgreSQL 18 and Redis 8.8, one job). Live Stripe and chaos runs were manual campaign stages (T4, T8).
+- **Decision:** Local and unit tests run hermetically without external dependencies (mocked Stripe, isolated SQLite/Redis with `REDIS_PORT=1`). CI validates integration against the real services Compose deploys (PostgreSQL 18 and Redis 8.12, one job). Live Stripe and chaos runs were manual campaign stages (T4, T8).
 - **Alternatives:** Executing all tests solely against SQLite in CI; mocking database engines universally; relying on shared remote staging environments.
 - **Reason:** SQLite ignores foreign keys by default and does not support PostgreSQL row-level locks (`SELECT ... FOR UPDATE`). Real-service CI jobs found defects that SQLite did not, including deadlocks and pool recovery behavior. Hermetic local defaults prevent test contamination of developer services.
 - **Consequence:** Rapid local development feedback combined with real-service CI validation (one workflow, 4 jobs). Other PostgreSQL majors and process time zones are not run: an application is deployed in one configuration, and naive local time is rejected by Ruff's DTZ rules in the code (until 6.2.0 CI also ran PostgreSQL 16 and 17 and a 7-zone matrix).
