@@ -9,6 +9,14 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+# As in deploy/compose.prod.yml: the application runs as an unprivileged user
+# on a port above 1024 and needs no capability; no process may gain one.
+x-hardening: &app-hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 services:
   api:
     build:
@@ -29,10 +37,11 @@ services:
       # real server: the container ran and reported healthy startup, but
       # nothing was reachable on the mapped host port because uvicorn was
       # listening on a different port than the one being forwarded to.
-      # DOCKER_API_BIND is the host address it is published on: the default
-      # is every interface; set 127.0.0.1 when the reverse proxy runs on the
-      # same host.
-      - "${DOCKER_API_BIND:-0.0.0.0}:${DOCKER_API_PORT:-8000}:8000"
+      # DOCKER_API_BIND is the host address it is published on. Loopback by
+      # default: .env.example starts in development, where the secrets are not
+      # checked, and its JWT_SECRET_KEY is public. Docker's own iptables rules
+      # also put a published port in front of the host's firewall.
+      - "${DOCKER_API_BIND:-127.0.0.1}:${DOCKER_API_PORT:-8000}:8000"
     # `docker stop` sends SIGTERM and, after stop_grace_period (default 10 s),
     # SIGKILL. A /pay request can wait on Stripe 76.5 s in the worst case
     # ((5 s connect + 20 s read) x 3 tries + backoff), so uvicorn is told to
@@ -57,6 +66,7 @@ services:
         condition: service_healthy
     networks:
       - backend
+    <<: *app-hardening
     restart: unless-stopped
     logging: *default-logging
     # Python, not curl: the runtime image is python:3.13-slim with nothing
@@ -104,6 +114,7 @@ services:
         condition: service_healthy
     networks:
       - backend
+    <<: *app-hardening
     restart: unless-stopped
     logging: *default-logging
     # Each check starts a whole Celery process (70-120 MB: it imports the
@@ -154,6 +165,7 @@ services:
         condition: service_healthy
     networks:
       - backend
+    <<: *app-hardening
     restart: unless-stopped
     logging: *default-logging
     # Without this, celery-beat inherits the Dockerfile's HEALTHCHECK (an
@@ -184,6 +196,7 @@ services:
         condition: service_healthy
     networks:
       - backend
+    <<: *app-hardening
     logging: *default-logging
     healthcheck:
       disable: true
@@ -226,8 +239,8 @@ services:
       # Run once, on an empty data directory: creates APP_DB_USER, the role
       # the api and Celery connect as.
       - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
-    env_file:
-      - .env
+    security_opt:
+      - no-new-privileges:true
     ports:
       # Loopback only: for a developer's own tools. Without an address Docker
       # listens on every interface, past the host's firewall (it writes its
@@ -243,6 +256,8 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    # Only the database's own variables, not the whole .env (JWT and Stripe
+    # secrets have no business in this container).
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
@@ -307,6 +322,8 @@ services:
       - "127.0.0.1:${DOCKER_REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
+    security_opt:
+      - no-new-privileges:true
     networks:
       - backend
     restart: unless-stopped

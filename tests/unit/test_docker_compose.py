@@ -103,6 +103,31 @@ def test_postgres_and_redis_are_published_on_loopback_only():
         assert published == f"127.0.0.1:${{{variable}:-{port}}}:{port}", (service, published)
 
 
+def test_the_api_is_published_on_loopback_unless_asked_otherwise():
+    # .env.example runs as development with a JWT secret everyone can read:
+    # published on every interface, whoever reached the port could sign an
+    # administrator's token.
+    api = _without_comments(service_block("api"))
+    assert '"${DOCKER_API_BIND:-127.0.0.1}:${DOCKER_API_PORT:-8000}:8000"' in api
+    assert re.search(r"^DOCKER_API_BIND=127\.0\.0\.1$", _read(".env.example"), re.M)
+
+
+def test_the_database_container_gets_only_its_own_variables():
+    db = _without_comments(service_block("db"))
+    assert "env_file" not in db
+
+
+def test_no_container_may_gain_privileges():
+    compose = _without_comments(_read("docker-compose.yml"))
+    hardening = compose[compose.index("x-hardening: &app-hardening"):compose.index("services:")]
+    assert "no-new-privileges:true" in hardening
+    assert re.search(r"cap_drop:\s*\n\s*- ALL", hardening)
+    for service in ("api", "celery-worker", "celery-beat", "migrate"):
+        assert "<<: *app-hardening" in service_block(service), service
+    for service in ("db", "redis"):
+        assert "no-new-privileges:true" in service_block(service), service
+
+
 def test_the_application_connects_as_its_own_role_not_the_superuser():
     # POSTGRES_USER is the superuser the image creates and the owner of the
     # schema (migrations); the api and Celery services override it with the
