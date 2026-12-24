@@ -23,8 +23,17 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+# The audit events are in the api's stdout (app/core/audit.py), so a flood of
+# requests must push more than 30 MB to rotate them away.
+x-api-logging: &api-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "10"
+
 # Settings shared by the three processes that run the application image.
 # cap_drop ALL: they run as an unprivileged user and bind a port above 1024.
+# read_only: they write only to their volumes and /tmp.
 x-app: &app
   image: ghcr.io/nadeko0/fastapi-ecommerce-backend:${IMAGE_TAG:?IMAGE_TAG must be set, e.g. v7.2.0}
   env_file:
@@ -43,12 +52,16 @@ x-app: &app
     - no-new-privileges:true
   cap_drop:
     - ALL
+  read_only: true
+  tmpfs:
+    - /tmp
   restart: unless-stopped
   logging: *default-logging
 
 services:
   api:
     <<: *app
+    logging: *api-logging
     # WORKERS=2 in .env: 168 MiB for the whole api in the load test, but 247 MiB
     # resident a few minutes after start on the demo server; 320m left 23% headroom.
     mem_limit: 384m
@@ -85,7 +98,9 @@ services:
     # --concurrency=1: the default is one child per CPU, and the 4.0.1 soak
     # measured ~536 MiB for a worker with several children.
     command: ["celery", "-A", "app.tasks", "worker", "--loglevel=info", "--concurrency=1"]
-    mem_limit: 256m
+    # 253 of 256 MiB were in use on an idle stack: each healthcheck starts a
+    # second Celery process in this container.
+    mem_limit: 320m
     cpus: 0.5
     pids_limit: 128
     stop_grace_period: 330s
@@ -104,7 +119,8 @@ services:
     # slow check leaks a whole Celery process (FINDINGS.md section 14).
     healthcheck:
       test: ["CMD-SHELL", "timeout 9 celery -A app.tasks inspect ping -d celery@$$HOSTNAME"]
-      interval: 30s
+      # The check costs a whole process start on 0.5 CPU; once a minute halves that.
+      interval: 60s
       timeout: 10s
       retries: 3
       start_period: 40s
@@ -146,6 +162,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     mem_limit: 192m
     cpus: 0.5
     pids_limit: 64
@@ -185,12 +204,27 @@ services:
       - APP_DB_PASSWORD=${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
     security_opt:
       - no-new-privileges:true
+    # What the entrypoint needs to own the data directory and become "postgres".
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
     networks:
       - data
     restart: unless-stopped
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # -h: the temporary server that runs the init scripts listens on the
+      # socket only, and must not count as healthy.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -221,6 +255,17 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
     security_opt:
       - no-new-privileges:true
+    # What the entrypoint needs to own /data and become "redis".
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp
     networks:
       - data
     restart: unless-stopped
