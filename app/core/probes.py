@@ -110,13 +110,37 @@ async def database_is_up(limit_seconds: float | None = None) -> bool:
     # time (tests point it at their own database). The synchronous engine
     # used here before blocked the event loop, and with it every other
     # request on this worker, for the whole round trip.
-    try:
-        async with asyncio.timeout(limit_seconds), database.AsyncSessionLocal() as session:
+    async def ask() -> None:
+        async with database.AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
+
+    # Not asyncio.timeout: it waits until the cancelled query has ended, and
+    # psycopg takes up to 10 seconds for that when the server does not answer
+    # (it asks the server to cancel, then waits for the reply).
+    query = asyncio.create_task(ask())
+    try:
+        done, _ = await asyncio.wait({query}, timeout=limit_seconds)
+        if not done:
+            raise TimeoutError
+        query.result()
     except (SQLAlchemyError, OSError, TimeoutError) as e:
         logger.error("Database health check failed: %r", e)
         return False
+    finally:
+        if not query.done():
+            _abandoned_queries.add(query)  # the event loop keeps only a weak reference
+            query.add_done_callback(_forget_query)
+            query.cancel()
     return True
+
+
+_abandoned_queries: set[asyncio.Task[None]] = set()
+
+
+def _forget_query(query: asyncio.Task[None]) -> None:
+    _abandoned_queries.discard(query)
+    if not query.cancelled():
+        query.exception()  # read, or asyncio logs it as never retrieved
 
 
 async def redis_is_up(limit_seconds: float | None = None) -> bool:
