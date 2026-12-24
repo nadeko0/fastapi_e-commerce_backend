@@ -66,7 +66,9 @@ FRAUD_WARNING_TYPES = (
 
 
 def _to_cents(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("0.01"))
+    # Adding zero drops the sign of "-0": PostgreSQL has no negative zero, but
+    # SQLite keeps it and would send "-0.00" back.
+    return value.quantize(Decimal("0.01")) + 0
 
 
 # What a client may send for an amount: digits, and at most two fraction

@@ -18,6 +18,7 @@ from app.schemas.order import (
     PaymentCreate,
     RefundCreate,
 )
+from app.schemas.product import ProductUpdate
 
 CREATED = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -105,6 +106,11 @@ def test_a_refund_amount_must_be_positive(amount):
 def test_amounts_are_normalised_to_cents():
     assert RefundCreate(amount="5").amount == Decimal("5.00")
     assert PaymentCreate(payment_method_token="pm_card_visa", amount="5").amount == Decimal("5.00")
+
+
+@pytest.mark.parametrize("sent", ["-0", "-0.00"])
+def test_negative_zero_is_read_as_zero(sent):
+    assert str(ProductUpdate(price=sent).price) == "0.00"
 
 
 @pytest.mark.parametrize(
