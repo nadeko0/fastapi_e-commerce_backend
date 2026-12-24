@@ -63,7 +63,7 @@ def _construct_settings(env_var, raw_value):
             "",  # empty string - what an unfilled-in .env line becomes
             "10.0.0.1,10.0.0.2" if env_var != "BACKEND_CORS_ORIGINS" else
             "http://localhost:3000,http://localhost:8080",  # comma-separated
-            '["a"]' if env_var != "BACKEND_CORS_ORIGINS" else
+            '["10.0.0.1"]' if env_var != "BACKEND_CORS_ORIGINS" else
             '["http://localhost:3000"]',  # JSON list, also valid
         )
     ],
