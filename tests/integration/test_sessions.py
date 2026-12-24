@@ -585,8 +585,8 @@ def test_a_reset_that_cannot_end_the_old_sessions_says_so_in_the_log(client, db_
     assert reset.status_code == 200, "the password has already changed"
     errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
     assert errors == [
-        f"Password reset of user {user.id}: second watermark not recorded",
-        f"Password reset of user {user.id}: refresh families not revoked",
+        f"New password of user {user.id}: second watermark not recorded",
+        f"New password of user {user.id}: refresh families not revoked",
     ]
 
 

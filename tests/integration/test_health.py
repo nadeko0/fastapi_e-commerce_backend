@@ -56,6 +56,7 @@ def test_only_a_degraded_health_check_is_logged(client, monkeypatch, caplog):
         return False
 
     monkeypatch.setattr(probes_module, "redis_is_up", _down)
+    monkeypatch.setattr(probes_module, "_last_check", None)  # as a second later
     client.get("/health")
     assert [r.levelname for r in health_lines()] == ["WARNING"]
 
