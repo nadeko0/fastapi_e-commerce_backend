@@ -194,14 +194,11 @@ services:
       disable: true
 
   db:
-    # The official postgres:18.6-alpine with Alpine's security updates applied
+    # The official postgres:18.7-alpine with Alpine's security updates applied
     # at build time (docker/postgres/Dockerfile, which pins the base by tag and
-    # digest). PostgreSQL 18, the newest major release psycopg 3.3 supports
-    # (10 to 18, its install docs). A pin is a release at least one week old,
-    # with one exception: a security patch of an official image that removes
-    # known CRITICAL/HIGH findings may be pinned earlier; the 2026-11-05 base
-    # is under it (the 15-alpine digest it replaced carried musl
-    # CVE-2026-107891 and zlib CVE-2026-85091, HIGH; Trivy 0.76.1, 2026-11-10).
+    # digest). A pin is a release at least one week old, with one exception: a
+    # security patch of an official image that removes known CRITICAL/HIGH
+    # findings may be pinned earlier.
     # no_cache: the security updates are a RUN layer (apk/apt upgrade), and a
     # cached layer would keep the packages of the first build for good. Every
     # `docker compose build` / `up --build` runs it again; the base images are
@@ -210,7 +207,7 @@ services:
     build:
       context: ./docker/postgres
       no_cache: true
-    image: ecommerce-postgres:18.6
+    image: ecommerce-postgres:18.7
     # max_connections: each API worker can open up to 2 x (DB_POOL_SIZE +
     # DB_MAX_OVERFLOW) connections (a sync and an async pool), so 4 workers
     # with the default 10 + 5 can reach 120, plus the Celery worker. The
@@ -256,18 +253,14 @@ services:
       - APP_DB_PASSWORD=${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
 
   redis:
-    # The official redis:8.8-alpine with Alpine's security updates applied at
-    # build time (docker/redis/Dockerfile pins the base). Redis 8.8: the newest
-    # release redis-py 8.1 lists as supported (its README, "Supported Redis
-    # Versions": 7.2 to 8.8); 8.10 is not listed yet. Redis 8's breaking
+    # The official redis:8.12.2-alpine with Alpine's security updates applied at
+    # build time (docker/redis/Dockerfile pins the base). Redis 8's breaking
     # change is to ACL categories of the module commands, and this instance
-    # has one password user and no ACL rules. The 2026-11-05 base is under
-    # the security exception (Trivy 0.76.1 finds no fixable HIGH or CRITICAL
-    # in it, 2026-11-10).
+    # has one password user and no ACL rules.
     build:
       context: ./docker/redis
       no_cache: true
-    image: ecommerce-redis:8.8
+    image: ecommerce-redis:8.12
     # One Redis holds the Celery broker queues, the token blacklist and
     # password-change watermarks, the rate-limit counters and every cart.
     # maxmemory: without it, growth (guest carts above all: anyone can make
