@@ -99,6 +99,9 @@ async def update_current_user(
     new_consent = update_data.get("marketing_consent")
     if new_consent is not None and new_consent != user.marketing_consent:
         await check_consent_change(user.id)
+        # consent_history is read, appended to and written back: hold the row
+        # so a change made at the same time is not lost (Art. 7(1) evidence).
+        await db.refresh(user, with_for_update={"key_share": True})
 
     try:
         consent = update_data.pop("marketing_consent", None)
