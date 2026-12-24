@@ -24,6 +24,10 @@ dependencies = [
     # without declaring it. OpenTelemetry brought it in until 7.1 removed it;
     # without this line the Celery worker and beat do not start in the image.
     "packaging",
+    # app/ imports starlette directly. The floor keeps a relock from going back
+    # below the denial-of-service fixes: CVE-2026-155725 (1.11.0),
+    # CVE-2026-155940 (1.11.1) and CVE-2026-156195 (1.11.2).
+    "starlette>=1.11.2",
 ]
 
 [dependency-groups]
@@ -54,6 +58,17 @@ dev = [
 # A security fix that cannot wait is let through per package with
 # exclude-newer-package (see the dependency-age-rule note), never by loosening this.
 exclude-newer = "1 week"
+
+# Security fixes let through before they were a week old. Each date admits the
+# fixed release and nothing later. Remove an entry at the first relock after its
+# date plus a week: the general rule admits the release by then.
+[tool.uv.exclude-newer-package]
+# 1.11.2: GHSA-g2cf-gvmv-xqv6 (CVE-2026-155725, one unauthenticated login form
+# stalls a worker), GHSA-c375-xmjr-3hg8, GHSA-r9ph-x68w-rx5r. Remove after 2026-12-27.
+starlette = "2026-12-20T00:00:00Z"
+# 0.0.36: GHSA-qj86-fwff-p8c8 (CVE-2026-149228, CPU use of the form parser on
+# login), GHSA-2mhv-3mch-9wvq. Remove after 2026-12-25.
+python-multipart = "2026-12-18T00:00:00Z"
 
 [tool.pytest]
 minversion = "9.0"
