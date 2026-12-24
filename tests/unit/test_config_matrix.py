@@ -268,8 +268,16 @@ def test_deployed_environments_still_run_the_deployability_check(value):
         ("SMTP_TIMEOUT_SECONDS", 0),
         ("MAX_IN_FLIGHT_REQUESTS", -1),
         ("STRIPE_EVENT_SWEEP_AFTER_MINUTES", 15),
+        ("WORKERS", 0),
+        ("DB_POOL_SIZE", 0),
+        ("DB_MAX_OVERFLOW", -1),
+        ("DB_POOL_TIMEOUT", 0),
+        ("DB_POOL_RECYCLE", -2),
+        ("REDIS_POOL_SIZE", 0),
+        ("REDIS_POOL_TIMEOUT", 0),
     ],
 )
 def test_a_value_that_cannot_work_is_refused(name, value):
+    # Not "development": that replaces the worker count and the pool sizes.
     with pytest.raises(ValidationError, match=name):
-        _settings(**{name: value})
+        _settings(**{"ENVIRONMENT": "test", name: value})
