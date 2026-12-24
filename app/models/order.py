@@ -89,7 +89,7 @@ class Order(Base):
         # auto-correlation only looks at the select directly around it (FROM
         # payment_disputes): without correlate_except it put `orders` into its
         # own FROM, and every order showed the newest dispute of any order.
-        # Both lookups use an index (idx_payment_order_id,
+        # Both lookups use an index (uix_payment_order_idempotency_key,
         # idx_payment_dispute_payment_id).
         latest = PaymentDispute.__table__.alias("latest_dispute")
         latest_id = (
@@ -145,7 +145,9 @@ class Order(Base):
             f"payment_status IN {tuple(s.value for s in PaymentStatus)}",
             name="ck_payment_status"
         ),
-        Index('idx_order_user_id', 'user_id'),
+        # The admin's list and a customer's own, newest first.
+        Index('idx_order_created_at', 'created_at', 'id'),
+        Index('idx_order_user_created_at', 'user_id', 'created_at', 'id'),
         Index('idx_order_status', 'status'),
         Index('idx_order_shipping_address_id', 'shipping_address_id'),
         # The unpaid-order expiry sweep (app/tasks.py): new orders placed

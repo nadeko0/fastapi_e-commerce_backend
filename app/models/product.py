@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -66,6 +67,25 @@ class Product(Base):
         Index('idx_product_price', 'price'),
         Index('idx_product_category', 'category_id'),
         Index('idx_product_active', 'is_active'),
+        # The catalog, newest first.
+        Index(
+            'idx_product_active_created_at',
+            'created_at', 'id',
+            postgresql_where=text('is_active'),
+            sqlite_where=text('is_active'),
+        ),
+        # The search is ILIKE '%x%', which only a trigram index serves. The
+        # operator class comes with the extension pg_trgm (migration
+        # 9f27c1d84b60).
+        *(
+            Index(
+                f'idx_product_{column}_trgm',
+                column,
+                postgresql_using='gin',
+                postgresql_ops={column: 'gin_trgm_ops'},
+            ).ddl_if(dialect='postgresql')
+            for column in ('name', 'description')
+        ),
     )
 
 

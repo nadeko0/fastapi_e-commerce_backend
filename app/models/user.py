@@ -59,10 +59,9 @@ class User(Base):
             f"role IN {tuple(r.value for r in UserRole)}",
             name="ck_user_role"
         ),
-        Index('idx_user_email_verified', 'is_email_verified'),
+        # None on last_login: with an index on it every login would have to
+        # write to all of them (no heap-only update).
         Index('idx_user_role', 'role'),
-        Index('idx_user_gdpr', 'gdpr_consent', 'privacy_policy_accepted', 'data_deletion_requested'),
-        Index('idx_user_activity', 'last_login', 'last_activity_date', 'is_active'),
         # One account per mailbox, whatever the case: ix_users_email above
         # is case-sensitive, and "Case@x.com" next to "case@x.com" were two
         # accounts. Created by migration 3f6c2a9d1b7e, which first refuses
