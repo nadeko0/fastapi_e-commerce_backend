@@ -56,7 +56,7 @@ from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
     close_attempts_at_provider,
-    has_live_payment_attempt,
+    has_unclosable_payment_attempt,
     is_anonymised_email,
     is_unpaid_and_new,
     open_payment_attempts,
@@ -520,15 +520,14 @@ def expire_unpaid_orders(db: Session) -> int:
             if order is None or not is_unpaid_and_new(order) or order.created_at >= cutoff:
                 db.rollback()
                 continue
-            if has_live_payment_attempt(db, order):
-                # Left for a later run: the attempt settles (webhook) or ages
-                # out together with its Checkout Session.
+            if has_unclosable_payment_attempt(db, order, spare_new_sessions=True):
+                # Left for a later run: the attempt settles or stops being recent.
                 db.rollback()
                 continue
             attempts = open_payment_attempts(db, order_id)
             if attempts:
-                # An attempt older than the window can still be paid at the
-                # provider: closed first, so nothing is charged for an order
+                # An open attempt can still be paid at the provider. It does not
+                # extend the hold on the stock: closed first, so nothing is charged for an order
                 # already restocked. No lock is held across those calls, and
                 # an order whose attempt cannot be closed waits for a later run.
                 db.rollback()

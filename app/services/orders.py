@@ -100,43 +100,32 @@ def is_unpaid_and_new(order: Order) -> bool:
 LIVE_ATTEMPT_STATUSES = ("processing", "requires_action", "unknown")
 
 
-def has_live_payment_attempt(db: Session, order: Order) -> bool:
-    """True while one of the order's payment attempts can still be paid
-    (an open Checkout Session, 3D Secure, a request whose outcome is
-    unknown) and is younger than CHECKOUT_SESSION_EXPIRE_MINUTES, the
-    lifetime given to the Checkout Session at Stripe. Cancelling such an
-    order would let the customer pay for an order already restocked."""
-    started_after = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
-    return db.scalars(
-        select(Payment.id).where(
-            Payment.order_id == order.id,
-            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
-            Payment.created_at > started_after,
-        ).limit(1)
-    ).first() is not None
-
-
-def has_unclosable_payment_attempt(db: Session, order: Order) -> bool:
-    """True while an attempt of the order cannot be closed on request: one
-    sent to the provider moments ago (it is being carried out, or the customer
-    is in 3D Secure), or one whose answer never came, so there is no id to
-    close it by, while has_live_payment_attempt counts it as live. An open
-    Checkout Session can be expired at any time."""
+def has_unclosable_payment_attempt(
+    db: Session, order: Order, *, spare_new_sessions: bool = False
+) -> bool:
+    """True while an attempt of the order must be left alone: one sent to the
+    provider less than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago (it is being
+    carried out, or the customer is in 3D Secure), or one whose answer never
+    came, so there is no id to close it by, for CHECKOUT_SESSION_EXPIRE_MINUTES.
+    Any other can be closed at the provider (close_attempts_at_provider)
+    before the order is cancelled. An open Checkout Session can be expired at
+    any time: a customer's own cancel does; with `spare_new_sessions` a recent
+    one counts as well, for the expiry sweep, whose customer may be paying."""
     now = utc_now()
+    recent = Payment.last_sent_at > now - timedelta(
+        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
+    without_an_answer = and_(
+        Payment.checkout_session_id.is_(None),
+        Payment.payment_intent_id.like(f"{PENDING_INTENT_ID_PREFIX}%"),
+        Payment.created_at > now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES),
+    )
+    if not spare_new_sessions:
+        recent = and_(recent, Payment.checkout_session_id.is_(None))
     return db.scalars(
         select(Payment.id).where(
             Payment.order_id == order.id,
             Payment.status.in_(LIVE_ATTEMPT_STATUSES),
-            Payment.checkout_session_id.is_(None),
-            or_(
-                Payment.last_sent_at
-                > now - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES),
-                and_(
-                    Payment.payment_intent_id.like(f"{PENDING_INTENT_ID_PREFIX}%"),
-                    Payment.created_at
-                    > now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES),
-                ),
-            ),
+            or_(recent, without_an_answer),
         ).limit(1)
     ).first() is not None
 

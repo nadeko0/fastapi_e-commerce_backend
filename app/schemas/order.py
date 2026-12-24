@@ -464,7 +464,8 @@ class CheckoutSessionResponse(BaseModel):
     # The hosted page stops taking payment then (CHECKOUT_SESSION_EXPIRE_MINUTES
     # after the attempt was created); a new session is needed after it.
     expires_at: datetime = Field(
-        description="When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES"
+        description="When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES; "
+                    "it is closed earlier when its order is cancelled or expires unpaid"
     )
 
     model_config = ConfigDict(from_attributes=True)

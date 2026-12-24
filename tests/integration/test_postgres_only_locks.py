@@ -63,7 +63,7 @@ def _age_past_the_expiry_window(db_session, order_id):
 
 def _attach_an_abandoned_attempt(db_session, order):
     """An open attempt too old to still be paid (CHECKOUT_SESSION_EXPIRE_MINUTES
-    has passed, so has_live_payment_attempt is false), yet open_payment_attempts
+    has passed, so has_unclosable_payment_attempt is false), yet open_payment_attempts
     still returns it: the sweep closes it and then reads the order row a second
     time under FOR UPDATE. A "pending-" intent is one that never reached the
     provider, so closing it asks the provider nothing."""

@@ -1331,7 +1331,12 @@ def test_create_order_enforces_exact_max_pending_orders_limit(client, db_session
     assert product.stock_quantity == 5
 
 
-def test_create_order_ignores_cancelled_unpaid_orders_for_pending_limit(client, db_session):
+def test_create_order_ignores_cancelled_unpaid_orders_for_pending_limit(
+    client, db_session, monkeypatch
+):
+    # Cancelled orders have a limit of their own (test_stock_holding_limits.py).
+    monkeypatch.setattr(
+        settings, "MAX_LAPSED_ORDERS_PER_DAY", settings.MAX_PENDING_ORDERS_PER_USER + 1)
     token, address_id = _checkout_ready_buyer(client, db_session, email="cancelled-cap@example.com")
     user = db_session.query(User).filter(User.email == "cancelled-cap@example.com").one()
     category = _make_category(db_session)

@@ -629,6 +629,14 @@ class CartWorld(RuleBasedStateMachine):
             assert row.stock_quantity == self._stock(key), (key, row.stock_quantity, self._stock(key))
 
 
+@pytest.fixture(autouse=True)
+def _no_holding_limits(monkeypatch):
+    """The models are about stock and money; how much one customer may hold is
+    in tests/integration/test_stock_holding_limits.py."""
+    monkeypatch.setattr(settings, "MAX_UNPAID_UNITS_PER_PRODUCT", 10**6)
+    monkeypatch.setattr(settings, "MAX_LAPSED_ORDERS_PER_DAY", 10**6)
+
+
 def test_cart_world_matches_its_model(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "CART_MAX_LINES", CART_MAX_LINES)
     CartWorld.shop = Shop(client, db_session)
@@ -1316,7 +1324,7 @@ class PaymentWorld(RuleBasedStateMachine):
         if not act:
             return
         order = self._order(order_id)
-        window = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
+        window = utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
         payable = any(p.status in ("processing", "requires_action", "unknown")
                       and p.created_at.replace(tzinfo=None) > window.replace(tzinfo=None)
                       for p in self._payments(order_id))  # PAY-01: it could still be paid

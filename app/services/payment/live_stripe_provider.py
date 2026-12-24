@@ -381,6 +381,10 @@ class LiveStripePaymentProvider(PaymentProvider):
     ) -> CheckoutSession:
         params: dict[str, Any] = {
             "mode": "payment",
+            # As on /pay (create_payment_intent). A bank debit or a voucher
+            # also completes the session unpaid and settles days later, and
+            # the order would hold its stock until then.
+            "allowed_payment_method_types": ["card"],
             "line_items": [
                 {
                     "price_data": {

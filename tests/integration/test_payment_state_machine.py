@@ -365,6 +365,9 @@ def _quiet(monkeypatch):
     ):
         monkeypatch.setattr(name, lambda *a, **k: True)
     monkeypatch.setattr("app.tasks.send_order_cancellation_email", lambda *a, **k: True)
+    # The model is about money and stock, not about how often one may try.
+    for limit in ("MAX_LAPSED_ORDERS_PER_DAY", "MAX_FAILED_PAYMENTS_PER_DAY"):
+        monkeypatch.setattr(settings, limit, 10**6)
     yield
     reset_provider()
 

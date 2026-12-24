@@ -1,4 +1,6 @@
 import logging
+from collections import Counter
+from datetime import timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -23,6 +25,7 @@ from app.api.v1.orders._create import (
     _order_by_idempotency_key,
 )
 from app.api.v1.orders._router import router
+from app.core.clock import utc_now
 from app.core.config import settings
 from app.core.currencies import MINIMUM_CHARGE
 from app.core.dependencies import Cache, CurrentUser, DbSession
@@ -38,7 +41,7 @@ from app.models.order import Order
 from app.models.order_items import OrderItem
 from app.models.product import Product, ProductVariant
 from app.models.user import User
-from app.schemas.common import CartItem, cart_unit_price
+from app.schemas.common import Cart, CartItem, cart_unit_price
 from app.schemas.order import (
     ORDER_TOTAL_MAX,
     OrderCreate,
@@ -76,8 +79,9 @@ logger = logging.getLogger("app.api.v1.orders")
         409: {"description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product "
                              "with variants was added without a variant, the cart has already been "
                              "ordered (another request got there first), or the user already holds "
-                             "MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel "
-                             "one first"},
+                             "MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders, or would hold more "
+                             "than MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units of a product in them: "
+                             "pay for or cancel one first"},
         422: {"description": "The key was already used with a different shipping_address_id, "
                              "or the order total is above 21,474,836.47 or below the payment "
                              "provider's minimum charge for the store currency (MINIMUM_CHARGE: "
@@ -120,7 +124,9 @@ async def create_order(
     21,474,836.47 and must reach the payment provider's minimum charge for
     the store currency (0.50 for USD, 0.50 EUR, 0.30 GBP and others). A user
     can hold at most MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid
-    orders. An unpaid order is cancelled, and its stock returned,
+    orders, with at most MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units
+    of one product in them, and gets 429 once MAX_LAPSED_ORDERS_PER_DAY (10
+    by default) orders placed within 24 hours were cancelled unpaid. An unpaid order is cancelled, and its stock returned,
     UNPAID_ORDER_EXPIRE_MINUTES (30 by default) after it was placed. This
     route is limited per user by RATE_LIMIT_CHECKOUT (10/minute by default).
     """
@@ -198,6 +204,8 @@ async def create_order(
         )
 
     await _check_pending_order_limit(db, current_user.id)
+    await _check_lapsed_order_limit(db, current_user.id)
+    await _check_units_held(db, current_user.id, cart)
 
     address = await _shipping_address(db, current_user.id, shipping_address_id)
 
@@ -336,6 +344,62 @@ async def _check_pending_order_limit(db: AsyncSession, user_id: int) -> None:
                 "pay for or cancel one before placing another"
             ),
         )
+
+
+async def _check_lapsed_order_limit(db: AsyncSession, user_id: int) -> None:
+    """429 for a user with MAX_LAPSED_ORDERS_PER_DAY orders placed within 24
+    hours that were cancelled unpaid, by the expiry or by the user."""
+    day = timedelta(days=1)
+    oldest_counted = await db.scalar(
+        select(Order.created_at)
+        .where(
+            Order.user_id == user_id,
+            Order.status == OrderStatus.CANCELLED,
+            Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
+            Order.created_at > utc_now() - day,
+        )
+        .order_by(Order.created_at.desc())
+        .offset(settings.MAX_LAPSED_ORDERS_PER_DAY - 1)
+        .limit(1)
+    )
+    if oldest_counted is not None:
+        raise Problem(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            type=ProblemType.RATE_LIMITED,
+            detail="Too many orders were placed and not paid; try again later",
+            retry_after=int((oldest_counted + day - utc_now()).total_seconds()) + 1,
+        )
+
+
+async def _check_units_held(db: AsyncSession, user_id: int, cart: Cart) -> None:
+    """409 when this cart would leave the user holding more than
+    MAX_UNPAID_UNITS_PER_PRODUCT units of a product in unpaid orders."""
+    units: Counter[int] = Counter()
+    for item in cart.items.values():
+        units[item.product_id] += item.quantity
+    held = await db.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(
+            Order.user_id == user_id,
+            Order.status == OrderStatus.NEW,
+            Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
+            OrderItem.product_id.in_(list(units)),
+        )
+        .group_by(OrderItem.product_id)
+    )
+    for product_id, quantity in held:
+        units[product_id] += quantity
+    limit = settings.MAX_UNPAID_UNITS_PER_PRODUCT
+    for product_id, quantity in units.items():
+        if quantity > limit:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"At most {limit} units of product {product_id} can be in unpaid "
+                    "orders at once: order fewer, or pay for the earlier orders first"
+                ),
+            )
 
 
 async def _shipping_address(db: AsyncSession, user_id: int, shipping_address_id: int) -> Address:

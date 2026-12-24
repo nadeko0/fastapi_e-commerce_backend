@@ -121,8 +121,11 @@ async def create_checkout_session(
     then it is a 409 (payment-attempt-unresolved).
 
     The session expires CHECKOUT_SESSION_EXPIRE_MINUTES (60 by default)
-    after the attempt was created, and until then the customer cannot cancel
-    the order (409). While an attempt is open, a new attempt with another key
+    after the attempt was created. It is closed earlier when the customer
+    cancels the order, or when the order expires unpaid
+    (UNPAID_ORDER_EXPIRE_MINUTES after it was placed), except in the first
+    PAYMENT_ATTEMPT_STALE_AFTER_MINUTES of the session. Cards only, as on
+    /pay. While an attempt is open, a new attempt with another key
     is a 409 for up to PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by default).
     The amount is always the order's total. This route is limited per user by
     RATE_LIMIT_CHECKOUT (10/minute by default).
