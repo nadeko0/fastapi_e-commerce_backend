@@ -44,6 +44,7 @@ from app.services.email import (
     send_low_stock_alert_email,
     send_order_cancellation_email,
 )
+from app.services.gdpr import retention_has_passed
 from app.services.gdpr_export import (
     build_export,
     delete_expired_exports,
@@ -442,9 +443,8 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     and keeping a live customer's account for N days from sign-up would
     delete everyone. The narrowest reading is applied: an account that is
     deactivated (is_active false: closed, not merely quiet) and has shown no
-    activity (last_login, last_activity_date, which any change to the row
-    refreshes) for the user's own data_retention_period days (the setting's
-    value when unset) is anonymised exactly like an erasure request:
+    activity for that long (app/services/gdpr.py retention_has_passed, which
+    GET /legal/data-retention answers from too) is anonymised like an erasure request:
     personal identifiers go, orders and invoices stay (Art. 17(3)(b)), and
     the stored Stripe events about its payments are redacted. Active
     accounts and administrators are never touched. Accounts already
@@ -462,20 +462,7 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     ).order_by(User.id)
     now = utc_now()
 
-    def retention_has_passed(account: User) -> bool:
-        # The period is per user (their own data_retention_period, the
-        # setting's value when unset), so the comparison is made here, not in
-        # SQL: the candidates are only the deactivated, not yet anonymised
-        # accounts, and every purge shrinks that set.
-        days = account.data_retention_period or settings.USER_DATA_RETENTION_DAYS
-        last_seen = max(
-            moment for moment in (
-                account.last_login, account.last_activity_date, account.created_at
-            ) if moment is not None
-        )
-        return now - last_seen > timedelta(days=days)
-
-    purged = _anonymise_pending(db, pending, batch_size, retention_has_passed)
+    purged = _anonymise_pending(db, pending, batch_size, lambda a: retention_has_passed(a, now))
     logger.info("Retention purge anonymised %d account(s)", purged)
     return purged
 

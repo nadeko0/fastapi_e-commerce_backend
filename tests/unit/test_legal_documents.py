@@ -11,7 +11,7 @@ from app.services.legal_documents import load_legal_document
 @pytest.mark.parametrize(
     "name, version, effective",
     [
-        ("privacy-policy", "1.2", datetime(2026, 12, 1, tzinfo=UTC)),
+        ("privacy-policy", "1.3", datetime(2026, 12, 24, tzinfo=UTC)),
         ("terms-of-service", "1.1", datetime(2026, 11, 28, tzinfo=UTC)),
         ("cookie-policy", "1.1", datetime(2026, 11, 28, tzinfo=UTC)),
     ],

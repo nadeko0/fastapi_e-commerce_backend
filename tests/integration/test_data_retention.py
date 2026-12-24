@@ -97,9 +97,11 @@ def test_retention_purges_exactly_the_deactivated_idle_accounts(db_session):
         assert db_session.get(User, kept.id).full_name == "Jane Roe"
 
 
-def test_retention_uses_the_users_own_period_and_the_latest_activity(db_session):
-    short = _user(db_session, "short@example.com", idle_days=40, period=30)
-    long = _user(db_session, "long@example.com", idle_days=40, period=60)
+def test_retention_uses_the_current_setting_and_the_latest_activity(db_session, monkeypatch):
+    # Both rows hold the copy taken at sign-up; the setting was shortened since.
+    idle = _user(db_session, "idle@example.com", idle_days=100, period=365)
+    recent = _user(db_session, "recent@example.com", idle_days=40, period=30)
+    monkeypatch.setattr(settings, "USER_DATA_RETENTION_DAYS", 90)
     # Old sign-up and old login, but touched recently: still within retention.
     touched = _user(db_session, "touched@example.com", idle_days=RETENTION + 50)
     touched.last_activity_date = utc_now() - timedelta(days=2)
@@ -111,10 +113,27 @@ def test_retention_uses_the_users_own_period_and_the_latest_activity(db_session)
 
     assert tasks.purge_expired_retention(db_session) == 2
 
-    assert _is_anonymised(db_session, short)
+    assert _is_anonymised(db_session, idle)
     assert _is_anonymised(db_session, never_logged_in)
-    assert not _is_anonymised(db_session, long)
+    assert not _is_anonymised(db_session, recent)
     assert not _is_anonymised(db_session, touched)
+
+
+def test_the_retention_endpoint_counts_from_the_last_activity_like_the_purge(client, db_session):
+    # It used to count from sign-up: a customer in daily use was told the
+    # retention period was over.
+    user = _user(db_session, "regular@example.com", idle_days=RETENTION + 35, is_active=True)
+    login = client.post(
+        "/api/v1/users/login", data={"username": user.email, "password": "Str0ngPass1"}
+    )
+    assert login.status_code == 200, login.text
+
+    response = client.get(
+        "/api/v1/legal/data-retention",
+        headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+    )
+
+    assert response.json() == {"within_retention_period": True, "retention_days": RETENTION}
 
 
 def test_retention_is_idempotent_batched_and_logged(db_session, caplog):

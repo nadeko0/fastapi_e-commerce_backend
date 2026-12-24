@@ -1096,14 +1096,16 @@ def test_retention_purge_needs_more_than_the_retention_period(db_session, clock,
         assert tasks.purge_expired_retention(db_session) == (1 if purged else 0)
 
 
-@pytest.mark.parametrize("period,days", [(30, 30), (1, 1)])
+@pytest.mark.parametrize("days", [30, 1])
 @pytest.mark.parametrize("offset,purged", [(-US, True), (US, False)], ids=["T-1us", "T+1us"])
-def test_retention_purge_uses_the_users_own_period(db_session, clock, period, days, offset,
-                                                   purged):
+def test_retention_purge_uses_the_setting_in_force_now(db_session, clock, monkeypatch, days,
+                                                       offset, purged):
+    """Not the copy of it the row got at sign-up (data_retention_period)."""
     now = T0
     last_seen = now - timedelta(days=days) + offset
     make_user(db_session, active=False, last_login=last_seen, last_activity_date=last_seen,
-              created_at=last_seen, data_retention_period=period)
+              created_at=last_seen, data_retention_period=365)
+    monkeypatch.setattr(settings, "USER_DATA_RETENTION_DAYS", days)
     with clock(now):
         assert tasks.purge_expired_retention(db_session) == (1 if purged else 0)
 
@@ -1114,7 +1116,7 @@ def test_retention_purge_uses_the_users_own_period(db_session, clock, period, da
 ])
 def test_data_retention_status_inside_the_period(client, db_session, clock, age, within):
     now = T0
-    user = make_user(db_session, created_at=now - age)
+    user = make_user(db_session, created_at=now - age, last_activity_date=now - age)
     with clock(now):
         body = client.get(f"{API}/legal/data-retention", headers=auth(user.id)).json()
     assert body["within_retention_period"] is within
@@ -1125,12 +1127,14 @@ def test_data_retention_status_inside_the_period(client, db_session, clock, age,
 def test_bug_data_retention_status_truncates_age_to_whole_days(client, db_session, clock,
                                                                past):
     """GET /legal/data-retention ("Check if user data is within the retention
-    period") computes (now - created_at).days <= retention: the age is floored
-    to whole days, so an account up to 23h59m59.999999s PAST its 365 days is
+    period") computed (now - created_at).days <= retention: the age was floored
+    to whole days, so an account up to 23h59m59.999999s PAST its 365 days was
     still reported "within" - while purge_expired_retention treats anything
-    past `timedelta(days=365)` as expired."""
+    past `timedelta(days=365)` as expired. Both now count from the last
+    activity."""
     now = T0
-    user = make_user(db_session, created_at=now - timedelta(days=365) - past)
+    seen = now - timedelta(days=365) - past
+    user = make_user(db_session, created_at=seen, last_activity_date=seen)
     with clock(now):
         body = client.get(f"{API}/legal/data-retention", headers=auth(user.id)).json()
     assert body["within_retention_period"] is False
