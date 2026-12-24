@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # old login setting that exists so that setting it fails startup.
 _READ_IN_CONFIG = {
     "POSTGRES_SERVER", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
-    "RATE_LIMIT_LOGIN_FAILURES",
+    "POSTGRES_PORT", "RATE_LIMIT_LOGIN_FAILURES",
 }
 
 

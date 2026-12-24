@@ -45,7 +45,7 @@ RUN apt-get update && \
 # do not apply to it. python:3.13-slim installs no setuptools or wheel.
 RUN python -m pip uninstall --yes --root-user-action=ignore pip
 
-RUN adduser --disabled-password --gecos '' --no-create-home appuser && \
+RUN adduser --disabled-password --gecos '' --no-create-home --uid 1000 appuser && \
     mkdir -p /app/logs /app/exports && \
     chown appuser:appuser /app/logs /app/exports
 

@@ -152,6 +152,14 @@ def test_database_uri_is_assembled_unless_given():
     assert given.DATABASE_URI.get_secret_value() == "postgresql+psycopg://other@elsewhere/db"
 
 
+def test_postgres_port_goes_into_the_assembled_database_uri():
+    from sqlalchemy.engine import make_url
+
+    built = _settings(POSTGRES_SERVER="h", POSTGRES_PORT="5433")
+
+    assert make_url(built.DATABASE_URI.get_secret_value()).port == 5433
+
+
 @pytest.mark.parametrize(
     "value,expected",
     [

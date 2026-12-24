@@ -1,0 +1,27 @@
+# A pull request is squash-merged, so its title becomes the commit subject on
+# main: it has to be a Conventional Commits header. A workflow of its own, so
+# that editing the title runs the check again.
+name: PR title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The title is a Conventional Commits header
+        env:
+          # Through the environment: the title is text anyone can choose.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+          if ! [[ $TITLE =~ ^($types)(\([a-z0-9,/_-]+\))?!?:\ .+ ]]; then
+            echo "::error::the title must look like 'type(scope): summary', type one of $types"
+            exit 1
+          fi
