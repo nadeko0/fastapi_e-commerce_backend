@@ -1331,7 +1331,7 @@ def test_pay_paid_response_and_replay_preserve_client_secret_and_fields(shop):
     assert replay_body["client_secret"] == first_body["client_secret"]
 
 
-def test_pay_sends_order_id_metadata_to_provider(shop):
+def test_pay_names_the_order_and_the_attempt_in_the_metadata(shop):
     product = shop.product(price="19.99")
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
@@ -1340,7 +1340,8 @@ def test_pay_sends_order_id_metadata_to_provider(shop):
 
     assert response.status_code == 200, response.text
     intent = StripePaymentProvider._intents_by_id[response.json()["transaction_id"]]
-    assert intent.metadata == {"order_id": str(order["id"])}
+    assert intent.metadata == {
+        "order_id": str(order["id"]), "payment_id": str(response.json()["id"])}
 
 
 def test_pay_provider_idempotency_error_returns_idempotency_key_in_use_problem(shop, monkeypatch):

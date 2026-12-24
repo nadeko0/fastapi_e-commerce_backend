@@ -47,6 +47,7 @@ from app.schemas.order import (
 )
 from app.services.payment.attempts import (
     _PENDING_INTENT_ID_PREFIX,
+    _PENDING_NAMED_ID_PREFIX,
     _PENDING_ONE_CALL_ID_PREFIX,
     _decimal_to_cents,
     _is_checkout_attempt,
@@ -61,6 +62,7 @@ from app.services.payment.exceptions import (
 from app.services.payment.order_state import (
     _apply_payment_failure,
     _apply_payment_success,
+    _record_attempt_status,
 )
 from app.services.payment.types import PaymentIntentStatus
 
@@ -248,7 +250,7 @@ async def process_payment(
         payment_row = Payment(
             order_id=order.id,
             provider="stripe",
-            payment_intent_id=f"{_PENDING_ONE_CALL_ID_PREFIX}{uuid.uuid4().hex[:24]}",
+            payment_intent_id=f"{_PENDING_NAMED_ID_PREFIX}{uuid.uuid4().hex[:24]}",
             idempotency_key=idempotency_key,
             idempotency_fingerprint=fingerprint,
             amount=amount_cents,
@@ -311,6 +313,9 @@ async def _dispatch_provider_charge(
         # https://docs.stripe.com/api/payment_intents/create,
         # https://docs.stripe.com/api/confirmation_tokens): create and
         # confirm in one request using the attempt's provider idempotency key.
+        metadata = {"order_id": str(order.id)}
+        if payment_row.payment_intent_id.startswith(_PENDING_NAMED_ID_PREFIX):
+            metadata["payment_id"] = str(payment_row.id)
         intent = await run_in_threadpool(
             provider.create_payment_intent,
             amount=amount_cents,
@@ -320,7 +325,7 @@ async def _dispatch_provider_charge(
             confirmation_token=payment.confirmation_token,
             confirm=True,
             return_url=return_url,
-            metadata={"order_id": str(order.id)},
+            metadata=metadata,
         )
         payment_row.payment_intent_id = intent.id
         payment_row.client_secret = intent.client_secret
@@ -399,8 +404,7 @@ async def _charge(
         # it blocks other attempts meanwhile (_guard_no_attempt_in_flight).
         # Regression test for: a transport failure silently leaving the
         # order half-updated.
-        payment_row.status = "unknown"
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         _log_attempt_left_unknown(e, "pay", payment_row, provider_idempotency_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -409,13 +413,10 @@ async def _charge(
         ) from e
     except IdempotencyError:
         await db.rollback()
-        # Refused before it was carried out: still not settled. The
-        # rollback expired the attempt's row; it is reloaded before it
-        # is written. Fresh attempts as well as retried attempts must
-        # be marked unknown so they do not get stuck as processing.
-        await db.refresh(payment_row)
-        payment_row.status = "unknown"
-        await db.commit()
+        # Refused before it was carried out: still not settled. Fresh
+        # attempts as well as retried attempts must be marked unknown so
+        # they do not get stuck as processing.
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         raise Problem(
             status.HTTP_409_CONFLICT,
             type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
@@ -426,9 +427,8 @@ async def _charge(
         # non-positive amount, or a currency code that isn't a real ISO
         # 4217 code) - the request was never "sent to the processor", so
         # this attempt is a hard failure, not a retryable transport issue.
-        payment_row.status = "failed"
         order.updated_at = utc_now()
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "failed")
         # The provider's wording ("No such PaymentMethod: 'pm_...'") is for
         # developers: logged, and answered in ours.
         logger.warning(
@@ -474,8 +474,7 @@ async def _answer(
         # client_secret to complete authentication, after which either a
         # follow-up confirm or the payment_intent.succeeded webhook
         # finalizes it.
-        payment_row.status = "requires_action"
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "requires_action")
         return PaymentResponse(
             order_id=order.id,
             payment_method="stripe",

@@ -62,6 +62,7 @@ from app.models.payment_discrepancy import (
     PaymentDiscrepancy,
 )
 from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
+from app.services.payment.attempts import _PENDING_ONE_CALL_ID_PREFIX
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import CardError, PaymentProviderError
 from app.services.payment.types import (
@@ -376,9 +377,17 @@ def reconcile_payments(
             )
         )
         query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_dispute_discrepancy))
-    query = query.where(
-        ~(Payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX) & Payment.checkout_session_id.is_(None))
-    )
+    # A placeholder with no session has nothing to ask the provider about. It
+    # is left out, except a /pay attempt still open: Stripe may have charged
+    # it, so it is reported for a person to look up in the Dashboard.
+    query = query.where(or_(
+        ~Payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX),
+        Payment.checkout_session_id.isnot(None),
+        and_(
+            Payment.payment_intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX),
+            Payment.status.in_(("processing", "unknown")),
+        ),
+    ))
     # Least recently compared first (never compared before all), so above the
     # cap every payment of the window still comes round on a later run.
     # One more than the cap, to know whether the cap cut anything off.
@@ -398,19 +407,19 @@ def reconcile_payments(
     for payment_id in ids[:limit]:
         payment = db.get(Payment, payment_id)
         assert payment is not None, "payment_id was selected from Payment table"
-        session_id = None
         ours_status = payment.status
-        if payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX):
-            # A Checkout attempt whose checkout.session.completed never arrived
-            # still looks pending: the session is the only place that shows it.
-            # (A pending row with no session is left out by the query above.)
-            session_id = payment.checkout_session_id
+        no_provider_id = payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX)
+        # A Checkout attempt whose checkout.session.completed never arrived
+        # still looks pending: the session is the only place that shows it.
+        session_id = payment.checkout_session_id if no_provider_id else None
         snapshot = snapshot_payment(payment)
         # End the read transaction: no connection waits on the provider.
         db.commit()
         try:
             if session_id is not None:
                 found = _compare_session(provider, session_id, ours_status)
+            elif no_provider_id:
+                found = [Difference(KIND_STATUS, "", ours_status, None)]
             else:
                 intent, refunds = _ask_provider(provider, snapshot.payment_intent_id)
                 found = compare(snapshot, intent, refunds, now=now)

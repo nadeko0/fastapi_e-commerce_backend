@@ -32,7 +32,6 @@ from app.models.payment import (
     WebhookEvent,
 )
 from app.services.payment.attempts import (
-    _PENDING_CHECKOUT_ID_PREFIX,
     _PENDING_INTENT_ID_PREFIX,
     _is_checkout_row,
 )
@@ -75,12 +74,15 @@ def _attempt_still_storing_its_id(db: Session, object_data: dict[str, Any]) -> b
     Whether an event that matched no Payment row is nevertheless for an
     attempt of ours that has not stored its provider id yet: the object's
     metadata names one of our orders (both flows send order_id), and that
-    order has an attempt still in flight (processing, recent) carrying
-    only the "pending-..." placeholder, with no Checkout Session id. The
-    metadata alone is not enough - another deployment sharing the Stripe
-    account numbers its orders the same way - and an attempt in flight for
-    longer than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (its request died) does
-    not hold events back.
+    order has an attempt whose outcome is open (processing, unknown)
+    carrying only the "pending-..." placeholder, with no Checkout Session
+    id. The metadata alone is not enough: another deployment sharing the
+    Stripe account numbers its orders the same way.
+
+    The attempt's age does not matter: one whose request died may have
+    charged the card, and this event may be the only record of it. The event
+    is retried STRIPE_EVENT_MAX_RETRIES times and then marked failed, which an
+    admin sees and can replay; it used to be acknowledged and lost.
     """
     metadata = object_data.get("metadata")
     if not isinstance(metadata, dict):
@@ -91,9 +93,6 @@ def _attempt_still_storing_its_id(db: Session, object_data: dict[str, Any]) -> b
         return False
     if not 0 < order_id < 2 ** 31:
         return False
-    started_after = utc_now() - timedelta(
-        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES
-    )
     return db.scalars(
         select(Payment.id)
         .where(
@@ -101,23 +100,23 @@ def _attempt_still_storing_its_id(db: Session, object_data: dict[str, Any]) -> b
             Payment.status.in_(("processing", "unknown")),
             Payment.checkout_session_id.is_(None),
             Payment.payment_intent_id.like(f"{_PENDING_INTENT_ID_PREFIX}%"),
-            Payment.created_at > started_after,
         )
         .limit(1)
     ).first() is not None
 
 
-def _checkout_attempt_named_by_metadata(db: Session, object_data: dict[str, Any]) -> Payment | None:
+def _attempt_named_by_metadata(db: Session, object_data: dict[str, Any]) -> Payment | None:
     """
-    The Checkout Session attempt a payment_intent.* event is about, for an
-    event whose PaymentIntent id is not stored on any Payment row. Such an
-    attempt holds the "pending-cs-..." placeholder until its
+    The attempt a payment_intent.* event is about, for an event whose
+    PaymentIntent id is not stored on any Payment row. A Checkout attempt
+    holds the "pending-cs-..." placeholder until its
     checkout.session.completed event arrives, and that event may be late or
-    lost. create_checkout_session copies {order_id, payment_id} onto the
-    session's PaymentIntent (payment_intent_data.metadata), so the event
+    lost; a /pay attempt holds "pending-1c-p-..." until Stripe's answer
+    arrives, and an answer lost on the way never does. Both flows send
+    {order_id, payment_id} as the PaymentIntent's metadata, so the event
     names its own attempt. Both ids must agree with one row that still holds
-    the placeholder: metadata alone is not trusted (another deployment on the
-    same Stripe account numbers its rows the same way), and a Session created
+    a placeholder: metadata alone is not trusted (another deployment on the
+    same Stripe account numbers its rows the same way), and an attempt made
     before this metadata was sent carries none, so it is not found here.
     """
     metadata = object_data.get("metadata")
@@ -135,7 +134,7 @@ def _checkout_attempt_named_by_metadata(db: Session, object_data: dict[str, Any]
         .where(
             Payment.id == payment_id,
             Payment.order_id == order_id,
-            Payment.payment_intent_id.like(f"{_PENDING_CHECKOUT_ID_PREFIX}%"),
+            Payment.payment_intent_id.like(f"{_PENDING_INTENT_ID_PREFIX}%"),
         )
         .limit(1)
     ).first()
@@ -213,25 +212,29 @@ def _find_payment_row(db: Session, event_type: str, object_data: dict[str, Any])
         else None
     )
     if payment_row is None and event_type.startswith("payment_intent."):
-        payment_row = _checkout_attempt_named_by_metadata(db, object_data)
+        payment_row = _attempt_named_by_metadata(db, object_data)
     return payment_row
+
+
+def _store_intent_id(payment_row: Payment, object_data: dict[str, Any]) -> None:
+    """Give an attempt found through its metadata the event's PaymentIntent id
+    in place of the placeholder (re-read under the lock in apply_event, so an
+    id stored meanwhile by the request or by another event is kept)."""
+    intent_id = object_data.get("id")
+    if payment_row.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX) and (
+        isinstance(intent_id, str) and intent_id
+    ):
+        payment_row.payment_intent_id = intent_id
 
 
 def _apply_intent_succeeded(
     db: Session, event_type: str, order: Order, payment_row: Payment,
     object_data: dict[str, Any], background_tasks: TaskQueue, event_id: str | None,
 ) -> dict[str, Any]:
-    # A Checkout attempt found through its metadata still holds the
-    # placeholder: store the real PaymentIntent id, as
-    # checkout.session.completed does (re-read under the lock in apply_event,
-    # so a session event that got there first has already stored it).
+    # For a Checkout attempt checkout.session.completed stores the id too.
     # Whichever of the two events runs second finds the attempt succeeded and
     # changes nothing (_apply_payment_success).
-    intent_id = object_data.get("id")
-    if payment_row.payment_intent_id.startswith(_PENDING_CHECKOUT_ID_PREFIX) and (
-        isinstance(intent_id, str) and intent_id
-    ):
-        payment_row.payment_intent_id = intent_id
+    _store_intent_id(payment_row, object_data)
     # A success for a cancelled order, or for one another attempt
     # already paid, is flagged rather than applied inside
     # _apply_payment_success (the same rule for /pay's own outcome).
@@ -260,6 +263,7 @@ def _apply_intent_failed(
     object_data: dict[str, Any], background_tasks: TaskQueue, event_id: str | None,
 ) -> dict[str, Any]:
     if not _is_checkout_row(payment_row):
+        _store_intent_id(payment_row, object_data)
         return _apply_attempt_ended(
             db, event_type, order, payment_row, object_data, background_tasks, event_id
         )

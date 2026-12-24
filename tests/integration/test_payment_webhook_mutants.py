@@ -9,7 +9,7 @@ alerted on), and which attempts still hold back an event that matched nothing.
 """
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -22,7 +22,6 @@ from payment_support import (
 )
 
 from app.core.clock import utc_now
-from app.core.config import settings
 from app.models.address import Address
 from app.models.order import Order
 from app.models.payment import Payment
@@ -351,22 +350,13 @@ def test_an_attempt_that_is_not_waiting_for_its_ids_does_not(db_session, overrid
     assert _attempt_still_storing_its_id(db_session, _event(41)) is False
 
 
-def test_an_attempt_in_flight_for_longer_than_the_stale_limit_does_not(db_session):
-    stale = utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
-    _attempt(db_session, 41, created_at=stale)
+@pytest.mark.parametrize("status", ["processing", "unknown"])
+def test_an_old_attempt_without_an_id_still_holds_the_event_back(db_session, status):
+    # It used to be let go after PAYMENT_ATTEMPT_STALE_AFTER_MINUTES, and the
+    # only record of a charge whose answer was lost went with it.
+    _attempt(db_session, 41, status=status, created_at=utc_now() - timedelta(days=2))
 
-    assert _attempt_still_storing_its_id(db_session, _event(41)) is False
-
-
-def test_an_attempt_exactly_at_the_stale_limit_does_not(db_session, monkeypatch):
-    now = datetime(2030, 1, 1, 12, 0, 0, tzinfo=UTC)
-    monkeypatch.setattr("app.services.stripe_events.utc_now", lambda: now)
-    limit = now - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
-    _attempt(db_session, 41, created_at=limit)
-    assert _attempt_still_storing_its_id(db_session, _event(41)) is False
-
-    _attempt(db_session, 42, created_at=limit + timedelta(seconds=1))
-    assert _attempt_still_storing_its_id(db_session, _event(42)) is True
+    assert _attempt_still_storing_its_id(db_session, _event(41)) is True
 
 
 @pytest.mark.parametrize("order_id,expected", [
