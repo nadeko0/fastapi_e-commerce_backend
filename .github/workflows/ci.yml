@@ -127,7 +127,7 @@ jobs:
           POSTGRES_PASSWORD: ci
           POSTGRES_DB: ci
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U ci -d ci" --health-interval 5s --health-retries 12
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U ci -d ci" --health-interval 5s --health-retries 12
       redis:
         image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports: ["6379:6379"]
