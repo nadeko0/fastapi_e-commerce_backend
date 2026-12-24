@@ -530,7 +530,7 @@ def test_a_consent_update_with_a_missing_field_is_422(client):
     token = _register_and_login(client, _valid_registration_payload())
 
     response = client.post(
-        f"{LEGAL_PREFIX}/consent", json={"marketing_consent": True}, headers=_auth_headers(token)
+        f"{LEGAL_PREFIX}/consent", json={"privacy_policy_accepted": True}, headers=_auth_headers(token)
     )
 
     assert response.status_code == 422
@@ -632,5 +632,5 @@ def test_every_consent_record_names_the_privacy_policy_version_shown(client):
     assert changed.status_code == 200
     history = client.get(f"{LEGAL_PREFIX}/consent-status", headers=headers).json()["consent_history"]
 
-    assert len(history) == 4  # three at registration, one marketing change
+    assert len(history) == 3  # two at registration, one marketing change
     assert {entry["privacy_policy_version"] for entry in history} == {version}

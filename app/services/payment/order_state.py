@@ -65,6 +65,7 @@ def _apply_payment_success(
     """
     _lock_order_and_reload(db, order, payment_row)
     if payment_row.status == "succeeded":
+        payment_row.client_secret = None  # /pay stores Stripe's answer after the event paid it
         db.commit()
         return True
     if order.status == OrderStatus.CANCELLED:
@@ -77,6 +78,7 @@ def _apply_payment_success(
         return False
 
     payment_row.status = "succeeded"
+    payment_row.client_secret = None  # only a browser finishing the payment needs it
     order.payment_status = PaymentStatus.PAID
     # A refund or a lost dispute may have been recorded before this success:
     # Stripe does not deliver events in order.
@@ -207,6 +209,7 @@ def _flag_payment_for_manual_review(db: Session, payment_row: Payment, reason: s
     payment_status are left exactly as they are.
     """
     payment_row.status = "succeeded"
+    payment_row.client_secret = None
     payment_row.requires_manual_review = True
     db.commit()
     logger.warning(

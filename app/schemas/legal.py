@@ -16,7 +16,11 @@ from app.schemas.user import ConsentHistory
 
 class ConsentUpdate(RequestBody):
     marketing_consent: bool = Field(description="Whether marketing emails are allowed.")
-    privacy_policy_accepted: bool = Field(description="Whether the privacy policy is accepted.")
+    privacy_policy_accepted: Literal[True] | None = Field(None, description=(
+        "true records that the current version of the privacy policy was acknowledged. It cannot be "
+        "taken back (false is a 422): the account and its orders are processed for the contract and by "
+        "law, not by consent. To end that, request the deletion of the account."
+    ))
 
     model_config = ConfigDict(
         json_schema_extra={

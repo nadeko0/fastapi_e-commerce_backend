@@ -604,5 +604,4 @@ async def _answer(
         status=PaymentStatus.PAID,
         created_at=payment_row.created_at,
         transaction_id=intent.id,
-        client_secret=intent.client_secret,
     )

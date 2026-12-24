@@ -11,7 +11,7 @@ from app.schemas.common import E164_PHONE_PATTERN, RequestBody, ResponseBody, in
 
 
 class ConsentType(str, Enum):
-    GDPR = "gdpr"
+    GDPR = "gdpr"  # only on accounts from before registration stopped asking for it
     MARKETING = "marketing"
     COOKIES = "cookies"
     PRIVACY_POLICY = "privacy_policy"
@@ -130,31 +130,25 @@ class UserCreate(RequestBody, UserBase):
             raise ValueError(BLOCKED_MESSAGE)
         return self
 
-    gdpr_consent: bool = Field(..., description="GDPR consent is required")
-    privacy_policy_accepted: bool = Field(..., description="Privacy policy must be accepted")
+    gdpr_consent: bool | None = Field(None, deprecated=True, description=(
+        "Accepted and ignored: an account is processed for the contract and by law, which takes no consent."
+    ))
+    privacy_policy_accepted: bool = Field(
+        ..., description="Must be true: the privacy policy was read. Recorded with its version."
+    )
     marketing_consent: bool | None = Field(default=False)
 
-    # The two consents are required booleans that must be true (the validators
-    # below refuse false): a registration is not made by declining them.
     model_config = ConfigDict(json_schema_extra=input_schema(
-        rules={"gdpr_consent": {"const": True}, "privacy_policy_accepted": {"const": True}},
+        rules={"privacy_policy_accepted": {"const": True}},
         model={"examples": [{
             "email": "jane.doe@example.com",
             "password": "correct horse battery staple 42",
             "full_name": "Jane Doe",
             "phone": "+14155550123",
-            "gdpr_consent": True,
             "privacy_policy_accepted": True,
             "marketing_consent": False,
         }]},
     ))
-
-    @field_validator('gdpr_consent')
-    @classmethod
-    def validate_gdpr_consent(cls, v):
-        if not v:
-            raise ValueError('GDPR consent is required')
-        return v
 
     @field_validator('privacy_policy_accepted')
     @classmethod

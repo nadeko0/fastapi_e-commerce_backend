@@ -31,24 +31,28 @@ def _stored(db_session):
     return db_session.query(User).filter(User.email == EMAIL).one()
 
 
-def test_withdrawing_the_privacy_policy_is_stored_in_its_column_and_in_the_history(
+def test_an_account_that_had_withdrawn_the_privacy_policy_can_acknowledge_it_again(
     client, db_session, headers
 ):
-    # privacy_policy used to be written to a "privacy_policy_consent"
-    # attribute the model does not have: the history said "withdrawn", the
-    # stored flag stayed "accepted", and the answer was a 200.
+    # Withdrawing was possible until registration and /consent told an
+    # acknowledgement from a consent; such accounts are still there.
+    user = _stored(db_session)
+    user.privacy_policy_accepted = False
+    user.privacy_policy_accepted_date = None
+    db_session.commit()
+
     response = client.post(
         f"{LEGAL}/consent",
-        json={"marketing_consent": False, "privacy_policy_accepted": False},
+        json={"marketing_consent": False, "privacy_policy_accepted": True},
         headers=headers,
     )
 
     assert response.status_code == 200
     user = _stored(db_session)
-    assert user.privacy_policy_accepted is False
+    assert user.privacy_policy_accepted is True
     assert user.privacy_policy_accepted_date is not None
     assert user.consent_history[-1]["type"] == "privacy_policy"
-    assert user.consent_history[-1]["granted"] is False
+    assert user.consent_history[-1]["granted"] is True
 
 
 # --- erasure --------------------------------------------------------------

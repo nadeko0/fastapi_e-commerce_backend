@@ -8,7 +8,8 @@ from app.core import database
 from app.core.clock import utc_now
 from app.models.user import User
 from app.schemas.legal import ConsentUpdate
-from app.services.gdpr import GDPRService
+from app.schemas.user import ConsentType
+from app.services.gdpr import GDPRService, consent_entry
 from app.services.redis_async import AsyncRedisService
 
 # The write methods take an AsyncSession. These tests open one from
@@ -36,7 +37,7 @@ async def _make_user(session, email="gdpr.user@example.com", **overrides):
         "gdpr_consent": True,
         "privacy_policy_accepted": True,
         "marketing_consent": False,
-        "consent_history": [],
+        "consent_history": [consent_entry(ConsentType.PRIVACY_POLICY, True, utc_now(), None, None)],
         "is_active": True,
         "created_at": utc_now(),
     }
@@ -44,7 +45,13 @@ async def _make_user(session, email="gdpr.user@example.com", **overrides):
     user = User(**defaults)
     session.add(user)
     await session.commit()
+    return await _with_history(session, user)
+
+
+async def _with_history(session, user):
+    """`user` as stored, with the deferred column the consent routes undefer."""
     await session.refresh(user)
+    await session.refresh(user, ["consent_history"])
     return user
 
 
@@ -57,14 +64,14 @@ def test_update_user_consent_updates_fields_and_history():
             ip_address="1.2.3.4",
             user_agent="pytest",
         )
+        await _with_history(session, user)
         return result, user.marketing_consent, list(user.consent_history)
 
     result, marketing, history = _run(scenario)
 
     assert result == {"marketing": True, "privacy_policy": True}
     assert marketing is True
-    assert len(history) == 1
-    assert history[0]["type"] == "marketing"
+    assert [e["type"] for e in history] == ["privacy_policy", "marketing"]
 
 
 def test_update_user_consent_no_changes_adds_no_history_entry():
@@ -74,9 +81,9 @@ def test_update_user_consent_no_changes_adds_no_history_entry():
             user=user,
             consent_update=ConsentUpdate(marketing_consent=True, privacy_policy_accepted=True),
         )
-        return user.consent_history
+        return (await _with_history(session, user)).consent_history
 
-    assert _run(scenario) == []
+    assert [e["type"] for e in _run(scenario)] == ["privacy_policy"]
 
 
 def test_process_data_export_queues_the_build_and_the_received_mail(monkeypatch, export_builds):
@@ -170,22 +177,25 @@ def test_validate_retention_period_true_when_no_created_at():
 # --- failure paths: nothing half-done, and a clear 500 ----------------------
 
 
-def test_withdrawing_privacy_policy_acceptance_is_recorded_with_its_date():
+def test_the_first_acknowledgement_of_the_policy_is_recorded_with_its_date():
     async def scenario(session):
-        user = await _make_user(session)
+        # As an account from before the version was recorded.
+        old = {"type": "privacy_policy", "granted": True, "timestamp": utc_now().isoformat()}
+        user = await _make_user(session, consent_history=[old])
         result = await GDPRService(session).update_user_consent(
             user=user,
-            consent_update=ConsentUpdate(marketing_consent=False, privacy_policy_accepted=False),
+            consent_update=ConsentUpdate(marketing_consent=False, privacy_policy_accepted=True),
             ip_address="1.2.3.4",
         )
+        await _with_history(session, user)
         return result, user.privacy_policy_accepted_date, list(user.consent_history)
 
     result, accepted_date, history = _run(scenario)
 
-    assert result == {"marketing": False, "privacy_policy": False}
+    assert result == {"marketing": False, "privacy_policy": True}
     assert accepted_date is not None
-    assert [(e["type"], e["granted"], e["ip_address"]) for e in history] == [
-        ("privacy_policy", False, "1.2.3.4"),
+    assert [(e["type"], e["granted"], e.get("ip_address")) for e in history] == [
+        ("privacy_policy", True, None), ("privacy_policy", True, "1.2.3.4"),
     ]
 
 

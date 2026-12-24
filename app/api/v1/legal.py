@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from app.api.v1.cart import guest_cart_cookie_name
 from app.core.audit import audit
@@ -92,7 +93,8 @@ def get_cookie_policy():
     )
 
 async def _load_user(db: AsyncSession, user_id: int) -> User:
-    """Load the authenticated user in this route's session.
+    """Load the authenticated user in this route's session, with the consent
+    history (a deferred column).
 
     current_user (from get_current_active_user) is a detached snapshot:
     get_current_user expunges it, so changing it and committing `db`
@@ -102,7 +104,7 @@ async def _load_user(db: AsyncSession, user_id: int) -> User:
     here attaches it to that session, and the service's commit stores the
     change. Same pattern as update_current_user in app/api/v1/users/profile.py.
     """
-    user = await db.get(User, user_id)
+    user = await db.get(User, user_id, options=[undefer(User.consent_history)])
     if user is None:
         # Authenticated a moment ago, gone now (hard-deleted in between).
         raise HTTPException(status_code=404, detail="User not found")
@@ -127,14 +129,11 @@ async def update_user_consent(
     current_user: CurrentUser
 ):
     """
-    Update user's consent preferences for marketing and analytics.
+    Give or withdraw the consent to marketing emails, and record that the
+    current privacy policy was acknowledged.
 
-    This endpoint allows users to update their consent preferences for:
-    * Marketing communications
-    * Analytics tracking
-    * Privacy policy acceptance
-
-    The endpoint also maintains a complete history of consent changes.
+    Every change is kept in the consent history with its time and the policy
+    version. A version already acknowledged is not recorded again.
 
     Every call counts against RATE_LIMIT_CONSENT (10/hour by default, per
     user), whether or not a value changes; the same limit covers a change of
@@ -198,7 +197,9 @@ async def request_personal_data(
     * Request deletion of their account and personal data - with the
       account's current password
 
-    The process is asynchronous and returns a request ID for tracking.
+    Both are finished after the response. The request_id of an export is what
+    downloads it; the one of a deletion is only named in the mails, there is
+    no route that follows it.
 
     `request_type` is `export` or `deletion` (since 6.0.0 any other value is
     a 422 from the schema, before 6.0.0 it was a 400). An export is built in
@@ -285,9 +286,16 @@ async def download_personal_data(
     return FileResponse(path, media_type="application/zip", filename=f"{request_id}.zip",
                         headers={"Cache-Control": "no-store"})
 
-@router.get("/consent-status", response_model=UserConsent)
+@router.get(
+    "/consent-status",
+    response_model=UserConsent,
+    responses={
+        404: {"description": "User not found (the account was removed after the token was issued)"},
+    },
+)
 async def get_consent_status(
-    current_user: CurrentUser
+    current_user: CurrentUser,
+    db: DbSession,
 ):
     """
     Retrieve current consent status and history for the user.
@@ -298,7 +306,7 @@ async def get_consent_status(
     * Complete consent history
     """
     gdpr_service = GDPRService()
-    return UserConsent(**gdpr_service.get_consent_status(current_user))
+    return UserConsent(**gdpr_service.get_consent_status(await _load_user(db, current_user.id)))
 
 @router.get("/data-retention", response_model=DataRetentionStatus)
 async def check_data_retention(

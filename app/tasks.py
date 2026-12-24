@@ -25,7 +25,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.orm import Session, selectinload, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker, undefer
 
 from app.core import celery_context
 from app.core.clock import utc_now
@@ -279,7 +279,7 @@ def purge_expired_deletion_requests(db: Session, batch_size: int = PURGE_BATCH_S
     anonymised_email = (
         literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
     )
-    pending = select(User).options(selectinload(User.addresses)).where(
+    pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - `not User.is_active` evaluates in
         # Python immediately instead of building a SQL clause and silently
         # produces an always-false filter; explicit `== False` is required.
@@ -459,7 +459,7 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     anonymised_email = (
         literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
     )
-    pending = select(User).options(selectinload(User.addresses)).where(
+    pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - see purge_expired_deletion_requests
         User.role != "admin",
         User.email != anonymised_email,

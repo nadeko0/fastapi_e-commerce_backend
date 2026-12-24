@@ -275,10 +275,10 @@ def test_consent_user_agent_is_stored_truncated(client, valid_registration_paylo
 
     history = client.get(f"{API}/legal/consent-status", headers=headers).json()["consent_history"]
     agents = [entry["user_agent"] for entry in history]
-    # Three registration entries, then the three changes above.
-    assert len(agents) == 6
-    assert agents[:5] == ["A" * 512] * 5
-    assert agents[5] == short_agent
+    # Two registration entries, then the three changes above.
+    assert len(agents) == 5
+    assert agents[:4] == ["A" * 512] * 4
+    assert agents[4] == short_agent
 
 
 def test_auth_routes_are_limited_per_address_whoever_is_named(client, limits):

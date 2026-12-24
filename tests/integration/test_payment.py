@@ -938,6 +938,7 @@ def test_webhook_success_for_cancelled_order_is_flagged_not_applied(client, db_s
 
     payments = _get_payments(db_session, order["id"])
     assert payments[0].requires_manual_review is True
+    assert payments[0].client_secret is None
 
 
 # -- Late failure events never un-pay an order --------------------------------
