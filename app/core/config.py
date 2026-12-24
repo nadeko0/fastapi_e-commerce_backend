@@ -87,6 +87,10 @@ _JWT_KEY_MIN_BYTES = {"HS256": 32, "HS384": 48, "HS512": 64}
 _PLACEHOLDER_MARKERS = ("change-me", "changeme", "placeholder")
 # The repository's own mock Stripe values, whatever follows the prefix.
 _PLACEHOLDER_PREFIXES = ("sk_test_mock", "whsec_mock")
+# Their defaults are invented; a deployment should say who runs the store.
+_STORE_DETAIL_SETTINGS = (
+    "COMPANY_EMAIL", "COMPANY_ADDRESS", "COMPANY_VAT", "DPO_NAME", "DPO_EMAIL", "ADMIN_EMAIL",
+)
 
 
 def _looks_like_placeholder(value: str) -> bool:
@@ -637,6 +641,16 @@ class Settings(BaseSettings):
         if problems:
             raise ValueError(
                 f"ENVIRONMENT={self.ENVIRONMENT!r} is not deployable: " + "; ".join(problems)
+            )
+        # A warning, not a problem above: a demo deployment runs with them.
+        unchanged = [
+            name for name in _STORE_DETAIL_SETTINGS
+            if getattr(self, name) == type(self).model_fields[name].default
+        ]
+        if unchanged:
+            logger.warning(
+                "Still the built-in placeholder, shown in the legal documents or used for alerts: %s",
+                ", ".join(unchanged),
             )
         return self
 
