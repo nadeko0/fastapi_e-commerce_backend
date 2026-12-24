@@ -25,6 +25,7 @@ from app.schemas.order import (
     OrderStatus,
     PaymentStatus,
 )
+from app.services.payment.attempts import _cents_to_decimal
 
 
 def _cents(value) -> Decimal:
@@ -242,7 +243,9 @@ async def get_statistics(
     """Retrieve order/revenue statistics and popular products for a time period.
 
     Only orders that are paid and not cancelled, created within the period,
-    are counted. The result is cached for 5 minutes, so it can lag behind
+    are counted. `total_revenue` is what was kept: refunds and lost disputes
+    are taken off. `average_order_value` and the revenue of a product are at
+    the prices ordered, refunds included. The result is cached for 5 minutes, so it can lag behind
     new payments. `popular_products` lists up to 10 products by quantity
     sold."""
 
@@ -272,13 +275,25 @@ async def get_statistics(
     )
 
 
+    gross = await db.scalar(select(func.sum(Order.total_amount)).where(*paid_in_period))
+    # Of the charge that paid the order; a flagged one was never revenue.
+    paying = (*paid_in_period, Payment.status == "succeeded", ~Payment.requires_manual_review)
+    returned = await db.scalar(
+        select(func.sum(Payment.amount_refunded))
+        .join(Order, Order.id == Payment.order_id).where(*paying)
+    )
+    lost = await db.scalar(
+        select(func.sum(PaymentDispute.amount))
+        .join(Payment, Payment.id == PaymentDispute.payment_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(*paying, PaymentDispute.status == "lost", PaymentDispute.currency == Payment.currency)
+    )
+
     stats: dict[str, Any] = {
         "period": period,
         "currency": settings.STORE_CURRENCY,
         "order_count": await db.scalar(select(func.count()).select_from(Order).where(*paid_in_period)),
-        "total_revenue": _cents(
-            await db.scalar(select(func.sum(Order.total_amount)).where(*paid_in_period))
-        ),
+        "total_revenue": _cents(gross) - _cents_to_decimal((returned or 0) + (lost or 0)),
         "average_order_value": _cents(
             await db.scalar(select(func.avg(Order.total_amount)).where(*paid_in_period))
         ),

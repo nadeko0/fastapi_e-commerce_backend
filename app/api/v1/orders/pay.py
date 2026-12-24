@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.orders._payment_helpers import (
+    _charged_but_not_applied,
     _ensure_same_request_in_flow,
     _payment_by_key,
     _payment_row_to_response,
@@ -591,13 +592,7 @@ async def _answer(
         _apply_payment_success, order, payment_row, background_tasks, user_email
     )
     if not applied:
-        raise Problem(
-            status.HTTP_409_CONFLICT,
-            detail=(
-                "The payment was taken but the order could not be completed "
-                "(cancelled or already paid); it has been flagged for a refund"
-            ),
-        )
+        raise _charged_but_not_applied()
 
     return PaymentResponse(
         order_id=order.id,

@@ -1,7 +1,7 @@
 """
 The order status state machine, every pair of statuses, through the admin
 endpoint (PUT /orders/{id}/status): an allowed transition changes the
-status (and, into cancelled, returns the stock exactly once); a forbidden
+status (and, into cancelled, returns the stock exactly once, unless it was sent); a forbidden
 one is 409 and changes nothing.
 
 new -> confirmed -> processing -> sent -> delivered, and any of the first
@@ -107,8 +107,9 @@ def test_admin_status_change_for_every_pair(client, db_session, old, new):
         assert response.status_code == 200, response.text
         assert response.json()["status"] == new
         assert order.status == new
-        # Into cancelled returns the order's 3 units; nothing else touches stock.
-        assert stock == (10 if new == "cancelled" else 7)
+        # Into cancelled returns the order's 3 units, except from sent: they are
+        # not in the shop. Nothing else touches stock.
+        assert stock == (10 if new == "cancelled" and old != "sent" else 7)
     else:
         assert response.status_code == 409, response.text
         assert response.json()["detail"] == "Invalid status transition"
@@ -148,7 +149,7 @@ def test_an_unpaid_order_can_still_be_cancelled(client, db_session, old, payment
     assert response.status_code == 200, response.text
     db_session.expire_all()
     assert db_session.get(Order, order_id).status == "cancelled"
-    assert db_session.get(Product, product_id).stock_quantity == 10
+    assert db_session.get(Product, product_id).stock_quantity == (7 if old == "sent" else 10)
 
 
 @pytest.mark.parametrize("old,new", [("new", "sent"), ("new", "delivered"), ("confirmed", "delivered")])

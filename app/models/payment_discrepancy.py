@@ -33,6 +33,7 @@ KIND_REFUND_AMOUNT = "refund_amount"              # one refund's amount
 KIND_REFUND_NOT_RECORDED = "refund_not_recorded"  # the provider has a refund we do not
 KIND_REFUND_UNKNOWN = "refund_unknown_to_provider"  # we record a refund the provider does not have
 KIND_DISPUTE_PAST_DUE = "dispute_past_due"        # local open dispute past its evidence due date
+KIND_CANCELLED_NOT_REFUNDED = "cancelled_not_refunded"  # the order is cancelled, its money was kept
 
 
 class PaymentDiscrepancy(Base):

@@ -664,7 +664,8 @@ def test_cart_world_matches_its_model(client, db_session, monkeypatch):
 # Stock model (app/api/v1/orders.py create_order, app/services/orders.py
 # cancel_order_and_restock): stock_quantity is the AVAILABLE count. It is
 # decremented when an order is placed (whether or not it is ever paid) and
-# incremented only when an order is cancelled (customer, admin, expiry).
+# incremented only when an order not yet sent is cancelled (customer, admin,
+# expiry); one cancelled on its way counts as sold until its parcel is back.
 # Payment, refunds and disputes never move stock. The requested formula
 #     initial == current + reserved + sold - refunded
 # therefore maps to, per stock unit (product or variant):
@@ -717,6 +718,7 @@ class PaymentWorld(RuleBasedStateMachine):
         self.buyers = [self.shop.buyer(), self.shop.buyer()]
         self.admin = self.shop.admin()
         self.order_ids = []
+        self.cancelled_on_the_way = set()
         self.owner = {}
         self.order_keys = []  # (order_id, buyer, key)
         self.pay_keys = []  # (order_id, key, token)
@@ -1295,13 +1297,12 @@ class PaymentWorld(RuleBasedStateMachine):
     @rule(index=st.integers(0, 20))
     def admin_replays_a_refund(self, index):
         order_id, key, value, refund_id = self.refund_keys[index % len(self.refund_keys)]
-        order = self._order(order_id)
         before = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
         response = check(self.shop.refund(self.admin, order_id, amount=value, key=key),
                          200, 409)
-        if order.payment_status == "paid" and not self._open_dispute(order_id, include_inquiries=False):
-            assert response.status_code == 200, response.text
-            assert response.json()["id"] == refund_id
+        # Whatever the order has become since.
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == refund_id
         after = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
         assert after == before, "a refund replay recorded a new refund"
         self._observe("admin_replays_a_refund")
@@ -1315,6 +1316,8 @@ class PaymentWorld(RuleBasedStateMachine):
             expected = 409
         else:
             expected = 200
+            if order.status == "sent" and status == "cancelled":
+                self.cancelled_on_the_way.add(order_id)
         response = check(self.shop.set_status(self.admin, order_id, status), 200, 409)
         assert response.status_code == expected, (order.status, order.payment_status, status,
                                                   response.text)
@@ -1363,7 +1366,7 @@ class PaymentWorld(RuleBasedStateMachine):
         held = dict.fromkeys(self.lines, 0)
         for order_id in self.order_ids:
             order = db.get(Order, order_id)
-            if order.status == "cancelled":
+            if order.status == "cancelled" and order_id not in self.cancelled_on_the_way:
                 continue
             for item in order.items:
                 held[(item.product_id, item.variant_id)] += item.quantity

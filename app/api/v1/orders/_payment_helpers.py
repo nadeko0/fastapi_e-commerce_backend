@@ -98,6 +98,22 @@ def _ensure_same_request_in_flow(
 _ATTEMPT_RETRY_AFTER = 5
 
 
+def _charged_but_not_applied() -> Problem:
+    return Problem(
+        status.HTTP_409_CONFLICT,
+        detail=(
+            "The payment was taken but the order could not be completed "
+            "(cancelled or already paid); it has been flagged for a refund"
+        ),
+    )
+
+
+def _refuse_replay_of_a_flagged_charge(payment_row: Payment) -> None:
+    """The charge did not pay the order: not to be answered as "paid"."""
+    if payment_row.status == "succeeded" and payment_row.requires_manual_review:
+        raise _charged_but_not_applied()
+
+
 def _replay_payment(payment_row: Payment, order: Order) -> PaymentResponse:
     """
     /pay's answer to a key this order has already used with the same
@@ -119,6 +135,7 @@ def _replay_payment(payment_row: Payment, order: Order) -> PaymentResponse:
             ),
             retry_after=_ATTEMPT_RETRY_AFTER,
         )
+    _refuse_replay_of_a_flagged_charge(payment_row)
     return _payment_row_to_response(payment_row, order)
 
 
@@ -136,6 +153,7 @@ def _replay_checkout_session(payment_row: Payment, order: Order):
     to retry later, or to start a new attempt with a new key.
     """
     if payment_row.checkout_session_id:
+        _refuse_replay_of_a_flagged_charge(payment_row)
         return _checkout_session_row_to_response(payment_row, order)
     raise Problem(
         status.HTTP_409_CONFLICT,

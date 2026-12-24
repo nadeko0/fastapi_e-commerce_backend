@@ -47,9 +47,11 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import as_utc, utc_now
 from app.core.config import settings
+from app.models.enums import OrderStatus
 from app.models.payment import Payment
 from app.models.payment_discrepancy import (
     KIND_AMOUNT,
+    KIND_CANCELLED_NOT_REFUNDED,
     KIND_CURRENCY,
     KIND_DISPUTE_PAST_DUE,
     KIND_PAYMENT_MISSING,
@@ -136,6 +138,7 @@ class PaymentSnapshot:
     currency: str
     refunds: tuple[RefundSnapshot, ...]
     disputes: tuple[DisputeSnapshot, ...] = ()
+    owed: int = 0             # what a cancelled order's customer has not got back
 
 
 @dataclass
@@ -175,7 +178,19 @@ def snapshot_payment(payment: Payment) -> PaymentSnapshot:
             DisputeSnapshot(d.dispute_id, d.status, d.evidence_due_by)
             for d in sorted(getattr(payment, "disputes", ()), key=lambda d: d.id)
         ),
+        owed=_owed_to_customer(payment),
     )
+
+
+def _owed_to_customer(payment: Payment) -> int:
+    """What is left of the charge that paid an order since cancelled: nothing
+    else reminds of it (a flagged charge has its own list)."""
+    if (payment.order.status != OrderStatus.CANCELLED or payment.status != "succeeded"
+            or payment.requires_manual_review):
+        return 0
+    lost = sum(d.amount for d in payment.disputes
+               if d.status == "lost" and d.currency == payment.currency)
+    return max(payment.amount - payment.amount_refunded - lost, 0)
 
 
 def provider_refunded_total(refunds: list[Refund]) -> int:
@@ -256,6 +271,8 @@ def compare(
             if ours_r.amount != theirs_r.amount:
                 found.append(Difference(
                     KIND_REFUND_AMOUNT, refund_id, str(ours_r.amount), str(theirs_r.amount)))
+    if payment.owed:
+        found.append(Difference(KIND_CANCELLED_NOT_REFUNDED, "", str(payment.owed), None))
     found.extend(_past_due_dispute_differences(payment.disputes, now or utc_now()))
     return found
 
@@ -369,14 +386,16 @@ def reconcile_payments(
                 PaymentDispute.evidence_due_by < now,
             )
         )
-        has_unresolved_dispute_discrepancy = exists(
+        # Settled on our side, not by the provider: compared until resolved,
+        # also after the payment has left the window.
+        has_unresolved_local_discrepancy = exists(
             select(PaymentDiscrepancy.id).where(
                 PaymentDiscrepancy.payment_id == Payment.id,
-                PaymentDiscrepancy.kind == KIND_DISPUTE_PAST_DUE,
+                PaymentDiscrepancy.kind.in_((KIND_DISPUTE_PAST_DUE, KIND_CANCELLED_NOT_REFUNDED)),
                 PaymentDiscrepancy.resolved_at.is_(None),
             )
         )
-        query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_dispute_discrepancy))
+        query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_local_discrepancy))
     # A placeholder with no session has nothing to ask the provider about. It
     # is left out, except a /pay attempt still open: Stripe may have charged
     # it, so it is reported for a person to look up in the Dashboard.
