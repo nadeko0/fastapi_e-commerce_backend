@@ -48,6 +48,7 @@ from app.schemas.order import (
 )
 from app.services.orders import close_attempts_at_provider
 from app.services.payment.attempts import (
+    _PENDING_CHECKOUT_ID_PREFIX,
     _PENDING_INTENT_ID_PREFIX,
     _PENDING_NAMED_ID_PREFIX,
     _PENDING_ONE_CALL_ID_PREFIX,
@@ -140,6 +141,10 @@ async def process_payment(
     (`confirm=True`) using the attempt's provider idempotency key (retries of
     unresolved pre-7.1.0 attempts that already hold an unconfirmed
     PaymentIntent id still complete via `:confirm`).
+
+    A user with MAX_FAILED_PAYMENTS_PER_DAY (10 by default) failed attempts
+    within 24 hours, on any order, gets 429 for a new one. A decline does not
+    say why the card was declined.
 
     Payment window: a new attempt (a new key, on this route or on
     /checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES
@@ -298,6 +303,7 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
     _guard_order_payable(order)
     if retried_attempt is None:
         _guard_payment_window_open(order)
+        await _guard_failed_payments(db, order.user_id)
     else:
         _guard_attempt_retry_window(retried_attempt)
     await db.run_sync(
@@ -311,6 +317,38 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
             detail="Payment amount does not match order total"
         )
     _guard_currency_matches_order(payment.currency, order)
+
+
+async def _guard_failed_payments(db, user_id: int) -> None:
+    """429 for a user whose last MAX_FAILED_PAYMENTS_PER_DAY failed /pay
+    attempts, on any of their orders, all fall within 24 hours: card testing
+    (https://docs.stripe.com/disputes/prevention/card-testing)."""
+    day = timedelta(days=1)
+    oldest_counted = await db.scalar(
+        select(Payment.created_at)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            Order.user_id == user_id,
+            Payment.status == "failed",
+            Payment.payment_intent_id.not_like(f"{_PENDING_CHECKOUT_ID_PREFIX}%"),
+            Payment.checkout_session_id.is_(None),
+            Payment.created_at > utc_now() - day,
+        )
+        .order_by(Payment.created_at.desc())
+        .offset(settings.MAX_FAILED_PAYMENTS_PER_DAY - 1)
+        .limit(1)
+    )
+    if oldest_counted is not None:
+        logger.warning("User %s reached the daily limit of failed payments", user_id)
+        raise Problem(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            type=ProblemType.RATE_LIMITED,
+            detail=(
+                "Too many failed payments; try again later, or pay on the "
+                "hosted checkout page (/checkout-session)"
+            ),
+            retry_after=int((oldest_counted + day - utc_now()).total_seconds()) + 1,
+        )
 
 
 async def _dispatch_provider_charge(
@@ -485,10 +523,16 @@ async def _charge(
         # Session completing) since the guard above read it.
         await db.run_sync(_apply_payment_failure, order, payment_row)
         await _close_declined_intent(db, provider, payment_row)
+        # The reason ("insufficient funds", "incorrect CVC") would tell a card
+        # tester which stolen card is live: logged, not answered.
+        logger.warning(
+            "Payment %s of order %s was declined (code %s, decline code %s)",
+            payment_row.id, order.id, e.code, e.decline_code,
+        )
         raise Problem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.PAYMENT_DECLINED,
-            detail=e.message,
+            detail="Your card was declined.",
         ) from e
 
     return intent

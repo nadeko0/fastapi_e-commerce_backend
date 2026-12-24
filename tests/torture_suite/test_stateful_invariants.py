@@ -746,6 +746,11 @@ class PaymentWorld(RuleBasedStateMachine):
                    and p.created_at.replace(tzinfo=None) > stale.replace(tzinfo=None)
                    for p in self._payments(order_id))
 
+    def _failed_payments(self, owner):
+        return sum(p.status == "failed" and p.checkout_session_id is None
+                   for order_id in self.order_ids if self.owner[order_id] == owner
+                   for p in self._payments(order_id))
+
     def _window_closed(self, order):
         # A new attempt is refused once the order is UNPAID_ORDER_EXPIRE_MINUTES
         # old (_guard_payment_window_open); unpaid_order_expires backdates an
@@ -963,13 +968,15 @@ class PaymentWorld(RuleBasedStateMachine):
         elif (order.payment_status in ("paid", "refunded") or order.status == "cancelled"
               or self._in_flight(order_id) or self._window_closed(order)):
             expected = 409
+        elif self._failed_payments(owner) >= settings.MAX_FAILED_PAYMENTS_PER_DAY:
+            expected = 429
         elif token == PAY_DECLINED:
             expected = 422
         else:
             expected = 200
         key = new_key()
         response = check(self.shop.pay(who, order_id, token=token, amount=order.total_amount, key=key),
-                         200, 404, 409, 422)
+                         200, 404, 409, 422, 429)
         assert response.status_code == expected, (token, response.text, order.status,
                                                   order.payment_status)
         if expected in (200, 422):
