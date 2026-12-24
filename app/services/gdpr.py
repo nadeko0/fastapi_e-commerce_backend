@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -109,6 +109,12 @@ class GDPRService:
         """
         Update user's consent preferences and maintain consent history
         """
+        db = self.db
+        assert db is not None, "Database session required for consent update"
+        # consent_history is read, appended to and written back: hold the row
+        # so a change made at the same time is not lost (Art. 7(1) evidence).
+        await db.refresh(user, with_for_update={"key_share": True})
+
         current_time = utc_now()
         policy_version = privacy_policy_version()
 
@@ -146,8 +152,6 @@ class GDPRService:
         # Update consent history
         user.consent_history = (user.consent_history or []) + consent_entries
 
-        db = self.db
-        assert db is not None, "Database session required for consent update"
         try:
             await db.commit()
             await db.refresh(user)
@@ -254,15 +258,18 @@ class GDPRService:
 
         db = self.db
         assert db is not None, "Database session required for data deletion"
-        if user.role == "admin" and not await db.scalar(
-            select(func.count(User.id)).where(
-                User.role == "admin", User.is_active.is_(True), User.id != user.id
-            )
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="The only active administrator cannot be erased",
-            )
+        if user.role == "admin":
+            # Every active administrator, locked in id order: two of them
+            # erasing themselves at once would each still count the other.
+            admins = (await db.scalars(
+                select(User.id).where(User.role == "admin", User.is_active.is_(True))
+                .order_by(User.id).with_for_update(key_share=True)
+            )).all()
+            if all(admin_id == user.id for admin_id in admins):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The only active administrator cannot be erased",
+                )
 
         try:
             # Mark user for deletion and deactivate immediately, as
