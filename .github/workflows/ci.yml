@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  UV_VERSION: "0.13.9"
+  UV_VERSION: "0.13.17"
   UV_LOCKED: "1"
   HYPOTHESIS_PROFILE: ci
   # Dummy settings the app reads at import. Not secrets.
