@@ -51,9 +51,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Key formats written by AsyncRedisService.add_to_blacklist and .setex
-# (invalidate_tokens_issued_before_now). The readers below must stay in step with them.
+# Key formats written by AsyncRedisService.add_to_blacklist, .revoke_refresh_family
+# and .setex (invalidate_tokens_issued_before_now). The readers below must stay in
+# step with them.
 BLACKLIST_KEY_PREFIX = "blacklist:"
+FAMILY_REVOKED_KEY_PREFIX = "refresh_revoked:"
 PASSWORD_CHANGED_KEY_PREFIX = "pwd_changed:"
 
 class TokenStateUnavailable(Exception):
@@ -131,9 +133,10 @@ async def close_async_redis() -> None:
         await client.aclose()
 
 
-async def is_token_blacklisted(token_id: str) -> bool:
+async def is_token_blacklisted(token_id: str, session: str | None = None) -> bool:
     """Whether the token (`token_id`, from app.core.security._blacklist_id)
-    has been logged out: True or False.
+    has been logged out, itself or with its `session` (the refresh token
+    family it was issued with): True or False. One round trip for both.
 
     If Redis cannot be asked it is neither, and TokenStateUnavailable is
     raised. This used to answer True ("safer to assume blacklisted"), which
@@ -141,8 +144,11 @@ async def is_token_blacklisted(token_id: str) -> bool:
     revoked token, so the caller answered 401 and a client with a good token
     dropped it during a Redis blip. The caller still refuses the request;
     it now says why (503, see get_current_user)."""
+    keys = [f"{BLACKLIST_KEY_PREFIX}{token_id}"]
+    if session is not None:
+        keys.append(f"{FAMILY_REVOKED_KEY_PREFIX}{session}")
     try:
-        return bool(await get_async_redis().exists(f"{BLACKLIST_KEY_PREFIX}{token_id}"))
+        return bool(await get_async_redis().exists(*keys))
     except RedisError as e:
         logger.error("Redis operation failed: is_token_blacklisted: %s", e)
         raise TokenStateUnavailable from e
@@ -423,7 +429,7 @@ class AsyncRedisService:
             # revocation may have read the family's members before the new
             # jti was added to it (revoke_refresh_family). Refused, so the
             # caller revokes the family again, new jti included.
-            if await self._redis.exists(f"refresh_revoked:{payload.get('family')}"):
+            if await self._redis.exists(f"{FAMILY_REVOKED_KEY_PREFIX}{payload.get('family')}"):
                 return None
             return payload
         except RedisError as e:
@@ -434,9 +440,10 @@ class AsyncRedisService:
         try:
             # Marked first: a rotation that adds a jti to the family after
             # the SMEMBERS below cannot then redeem its old token
-            # (consume_refresh_token), so no token outlives the revocation.
+            # (consume_refresh_token), so no token outlives the revocation. The
+            # mark also ends the access tokens of the family (is_token_blacklisted).
             await self._redis.set(
-                f"refresh_revoked:{family_id}", "1",
+                f"{FAMILY_REVOKED_KEY_PREFIX}{family_id}", "1",
                 ex=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
             )
             family_key = f"refresh_family:{family_id}"

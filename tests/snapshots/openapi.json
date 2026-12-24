@@ -1826,6 +1826,7 @@
           "refresh_token": {
             "anyOf": [
               {
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -18502,7 +18503,7 @@
     },
     "/api/v1/users/logout": {
       "post": {
-        "description": "Log out the current user: blacklist the access token in use and,\nif a refresh token is supplied, revoke its whole token family so it\n(and any refresh token rotated from it) can no longer be redeemed.\nWithout a refresh token, every access and refresh token of the user\nissued before now is revoked: the user is signed out on every device.\n\n503 when that could not be recorded (Redis unavailable): the client\nmust not be told it is logged out while its tokens still work.",
+        "description": "Log out the current user: end the session of the access token in use\nand, if a refresh token is supplied, that token's session too. None of\ntheir refresh tokens can be redeemed and none of their access tokens is\naccepted any more. Without a refresh token, every access and refresh token of the user\nissued before now is revoked: the user is signed out on every device.\n\n503 when that could not be recorded (Redis unavailable): the client\nmust not be told it is logged out while its tokens still work.",
         "operationId": "logout",
         "requestBody": {
           "content": {
