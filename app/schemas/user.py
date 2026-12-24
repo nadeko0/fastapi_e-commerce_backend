@@ -2,6 +2,7 @@ import re
 import unicodedata
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -107,7 +108,7 @@ class UserCreate(RequestBody, UserBase):
 
     @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: object) -> object:
+    def validate_phone(cls, v: Any) -> Any:
         # Before the pattern: it describes the normalised number.
         return _normalise_phone(v) if isinstance(v, str) else v
 
@@ -170,7 +171,7 @@ class UserUpdate(RequestBody):
 
     @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: object) -> object:
+    def validate_phone(cls, v: Any) -> Any:
         return _normalise_phone(v) if isinstance(v, str) else v
     marketing_consent: bool | None = None
 
