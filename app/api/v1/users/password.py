@@ -45,7 +45,10 @@ from app.services.email import (
 logger = logging.getLogger("app.api.v1.users")
 
 
-def _invalid_reset_token() -> HTTPException:
+def _invalid_reset_token(user_id: int | None = None) -> HTTPException:
+    """The 400 to raise, with its audit event. `user_id` when the token was
+    issued by this server and is no longer good."""
+    audit("password.reset_refused", level=logging.WARNING, user_id=user_id)
     return HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="Invalid or expired reset token"
@@ -74,6 +77,7 @@ async def request_password_reset(
     # Before the lookup: counted, and refused, alike with and without an account.
     mail_allowed = not await seconds_until_mail_allowed("password-reset", reset_request.email)
     user = await _user_by_email(db, reset_request.email) if mail_allowed else None
+    audit("password.reset_requested", user_id=user.id if user else None, mail_allowed=mail_allowed)
     # A deactivated account cannot log in with any password.
     if user and user.is_active:
         token = generate_password_reset_token(user.email, user.hashed_password)
@@ -122,7 +126,7 @@ async def _check_reset_token(token: str, db: AsyncSession):
         )
     if not claims.matches(user.hashed_password):
         # Already used, or the password has changed since it was issued.
-        raise _invalid_reset_token()
+        raise _invalid_reset_token(user.id)
 
     # No email in the answer: whoever holds the token (it was in an emailed
     # link) must not learn whose account it opens just by checking it.
@@ -179,10 +183,10 @@ async def reset_password(
     # the one it was issued against (see PasswordResetClaims in
     # app/core/security.py).
     if not claims.matches(old_hashed_password):
-        raise _invalid_reset_token()
+        raise _invalid_reset_token(user_id)
 
     if not await _set_password(db, user_id, account_email, old_hashed_password, payload.new_password):
-        raise _invalid_reset_token()
+        raise _invalid_reset_token(user_id)
     audit("password.reset", user_id=user_id)
     background_tasks.add_task(send_password_changed_email, account_email)
 

@@ -116,6 +116,7 @@ def test_a_429_writes_one_audit_line_with_the_operation_and_limit(
     caller = TestClient(app, client=("203.0.113.7", 50000))
     limits(RATE_LIMIT_DEFAULT="1/minute")
     caplog.set_level(logging.INFO, logger="app.audit")
+    caplog.clear()  # the registration and the login above are events too
 
     assert caller.get(f"{API}/users/me", headers=alice).status_code == 200
     assert caller.get(f"{API}/users/me", headers=alice).status_code == 429

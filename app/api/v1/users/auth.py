@@ -158,6 +158,7 @@ async def register_user(
         await db.commit()
         existing_email = None
         new_email, new_full_name, new_user_id = user.email, user.full_name, user.id
+        audit("user.registered", user_id=new_user_id)
     except IntegrityError:
         # The email (in any case: see uq_users_email_lower) has an account.
         await db.rollback()
@@ -422,6 +423,7 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     logger.info("Tokens generated for user %s", user_id)
+    audit("login.succeeded", user_id=user_id)
 
     # The cart the visitor filled before logging in becomes part of the
     # account's cart. Last, and Redis only: the password is verified, the

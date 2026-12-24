@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from typing import Annotated
 
@@ -232,6 +233,7 @@ async def request_personal_data(
         await check_login_attempt(current_user.email, request)
         assert request_data.password is not None, "DataRequest validator enforces password for deletion"
         if not await verify_password_async(request_data.password, current_user.hashed_password):
+            audit("login.failed", level=logging.WARNING, user_id=current_user.id, reason="wrong_password")
             raise HTTPException(
                 status_code=401,
                 detail="Incorrect password",
