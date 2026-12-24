@@ -37,10 +37,10 @@ dev = [
     "aiosqlite",
     "lupa",
     "httpx2>=2.13.1",
-    "pytest-xdist==3.8.0",
-    "mypy==2.4.1",
+    "pytest-xdist==3.9.0",
+    "mypy==2.5.0",
     "pytest-socket==0.8.1",
-    "pytest-randomly==5.0.0",
+    "pytest-randomly==5.1.0",
     "pytest-benchmark==5.3.1",
     "prek>=0.5.11",
 ]
