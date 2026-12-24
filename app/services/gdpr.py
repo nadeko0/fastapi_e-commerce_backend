@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.clock import utc_now
 from app.core.config import settings
+from app.core.database import is_database_unavailable_error
 from app.models.order import Order
 from app.models.user import User
 from app.schemas.legal import ConsentUpdate
@@ -162,6 +163,8 @@ class GDPRService:
             }
         except Exception as e:
             await db.rollback()
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to update consent preferences"
@@ -205,6 +208,8 @@ class GDPRService:
             row.data_export_requests = requests
             await db.commit()
         except Exception as e:
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to process data export request"
@@ -314,7 +319,13 @@ class GDPRService:
             # Imported here: app.services.gdpr_export imports this module.
             from app.services.gdpr_export import delete_export_files
             for export_id in export_ids:
-                delete_export_files(export_id)
+                # The erasure is committed and cannot be asked for again, so
+                # a file that cannot be removed must not fail the request; the
+                # hourly cleanup removes it once expired.
+                try:
+                    delete_export_files(export_id)
+                except OSError:
+                    logger.exception("Could not delete export archive %s", export_id)
 
             # After the commit, as the cancel routes do (_drop_product_details,
             # close_attempts_at_provider). Inline rather than as a background
@@ -329,6 +340,8 @@ class GDPRService:
 
         except Exception as e:
             await db.rollback()
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to process deletion request"
