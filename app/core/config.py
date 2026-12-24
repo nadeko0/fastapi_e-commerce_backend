@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # firewall decide what is reachable from outside, not this bind.
     HOST: str = "0.0.0.0"  # noqa: S104
     PORT: int = 8000
-    WORKERS: int = 4
+    WORKERS: int = Field(4, ge=1)
 
     # NoDecode: pydantic-settings' default env-var handling for any "complex"
     # (list/dict/etc) field type is to run the raw env string through
@@ -200,7 +200,9 @@ class Settings(BaseSettings):
     DATABASE_URI: SecretStr
     SQL_DEBUG: bool = False
 
-    DB_POOL_SIZE: int = 10
+    # At least 1, and no negative overflow: SQLAlchemy reads a size of 0 and
+    # an overflow of -1 as "no limit".
+    DB_POOL_SIZE: int = Field(10, ge=1)
     # 10 + 5 per engine. There are two engines per worker (sync and async,
     # app/core/database.py), so a worker can open up to 30 connections and
     # four workers 120: size Postgres' max_connections for WORKERS x 2 x
@@ -208,10 +210,11 @@ class Settings(BaseSettings):
     # 200. The overflow used to be 20 (60 per worker), which four workers
     # could not fit into Postgres' default of 100; a load test hit exactly
     # that ("too many clients already").
-    DB_MAX_OVERFLOW: int = 5
-    DB_POOL_TIMEOUT: int = 30
+    DB_MAX_OVERFLOW: int = Field(5, ge=0)
+    DB_POOL_TIMEOUT: int = Field(30, ge=1)
     DB_POOL_PRE_PING: bool = True
-    DB_POOL_RECYCLE: int = 3600
+    # -1: never recycle.
+    DB_POOL_RECYCLE: int = Field(3600, ge=-1)
 
     @model_validator(mode="after")
     def apply_environment_defaults(self) -> "Settings":
@@ -256,8 +259,8 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: SecretStr | None = None
     REDIS_DB: int = 0
-    REDIS_POOL_SIZE: int = 50
-    REDIS_POOL_TIMEOUT: int = 20
+    REDIS_POOL_SIZE: int = Field(50, ge=1)
+    REDIS_POOL_TIMEOUT: int = Field(20, ge=1)
     # Seconds a Redis command may wait for its answer, and for the connection
     # to open, in both application clients (app/services/redis.py,
     # app/services/redis_async.py). Without them redis-py 8's default of 5 s
