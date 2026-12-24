@@ -33,7 +33,7 @@ def _href(html_content):
 SENDERS = pytest.mark.parametrize(
     "send,path",
     [
-        (lambda tok: email_module.send_welcome_email("a@example.com", "A", tok), "/verify-email"),
+        (lambda tok: email_module.send_welcome_email("a@example.com", tok), "/verify-email"),
         (lambda tok: email_module.send_email_verification("a@example.com", tok), "/verify-email"),
         (lambda tok: email_module.send_password_reset_email("a@example.com", tok), "/reset-password"),
     ],

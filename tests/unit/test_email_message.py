@@ -55,7 +55,7 @@ def _parts(message):
 
 def test_a_mail_has_a_date_and_a_message_id_in_the_senders_domain(sent):
     before = utc_now().replace(microsecond=0)
-    assert email_module.send_welcome_email("new.user@example.com", "New User", "tok123")
+    assert email_module.send_welcome_email("new.user@example.com", "tok123")
 
     (message,) = sent
     # "-0000": the time is UTC and says nothing of the host's zone (RFC 5322
@@ -67,21 +67,22 @@ def test_a_mail_has_a_date_and_a_message_id_in_the_senders_domain(sent):
 
 
 def test_message_ids_are_unique(sent):
-    email_module.send_welcome_email("a@example.com", "A", "tok1")
-    email_module.send_welcome_email("b@example.com", "B", "tok2")
+    email_module.send_welcome_email("a@example.com", "tok1")
+    email_module.send_welcome_email("b@example.com", "tok2")
 
     assert sent[0]["Message-ID"] != sent[1]["Message-ID"]
 
 
-def test_the_plain_text_alternative_comes_first_and_says_what_the_html_says(sent):
-    email_module.send_welcome_email("new.user@example.com", "<b>New</b> & User", "tok123")
+def test_the_plain_text_alternative_comes_first_and_says_what_the_html_says(sent, monkeypatch):
+    monkeypatch.setattr(settings, "PROJECT_NAME", "<b>New</b> & Shop")
+    email_module.send_welcome_email("new.user@example.com", "tok123")
 
     (message,) = sent
     assert message.get_content_type() == "multipart/alternative"
     assert [part.get_content_type() for part in message.get_payload()] == ["text/plain", "text/html"]
     text = _parts(message)["text/plain"]
-    assert "<" not in text.replace("<b>New</b>", "")  # no markup but the user's own, unescaped
-    assert "Dear <b>New</b> & User," in text
+    assert "<" not in text.replace("<b>New</b>", "")  # no markup but the name's own, unescaped
+    assert "Welcome to <b>New</b> & Shop!" in text
     assert f"Verify Email Address ({settings.FRONTEND_URL}" in text  # the link keeps its address
     assert "tok123" in text
     assert "- Verify your email address\n- Browse our product catalog" in text

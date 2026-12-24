@@ -66,6 +66,7 @@ from app.services.payment import get_payment_provider
 from app.services.reconciliation import reconcile_payments
 from app.services.redis import RedisService
 from app.services.stock_alerts import low_stock
+from app.services.unverified_accounts import delete_unverified_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -471,7 +472,7 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
 )
 def cleanup_expired_retention() -> int:
     with task_session() as db:
-        return purge_expired_retention(db)
+        return purge_expired_retention(db) + delete_unverified_accounts(db)
 
 def expire_unpaid_orders(db: Session) -> int:
     """

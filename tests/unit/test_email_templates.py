@@ -45,10 +45,10 @@ TEMPLATE_CONTEXTS = {
         "generated_at": "2026-01-01 00:00:00 UTC",
     },
     "welcome.html": {
-        "project_name": "Shop",
-        "full_name": XSS_PAYLOAD,
+        "project_name": XSS_PAYLOAD,
         "verification_link": "https://shop.example.com/verify-email?token=tok",
         "expire_hours": 24,
+        "unverified_days": 30,
     },
     "account_exists.html": {
         "project_name": XSS_PAYLOAD,
