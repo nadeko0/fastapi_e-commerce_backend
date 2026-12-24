@@ -1,5 +1,6 @@
 import inspect
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any
@@ -273,16 +274,17 @@ async def get_category_tree(
             max_depth=0
         )
     else:
-        root_categories = [c for c in categories if c.parent_id is None]
+        children_of: defaultdict[int | None, list[Category]] = defaultdict(list)
+        for category in categories:
+            children_of[category.parent_id].append(category)
 
         def build_tree(category: Category) -> CategoryTreeNode:
-            children = [c for c in categories if c.parent_id == category.id]
             return CategoryTreeNode(
                 **CategoryResponse.model_validate(category).model_dump(),
-                children=[build_tree(child) for child in children]
+                children=[build_tree(child) for child in children_of[category.id]]
             )
 
-        tree = [build_tree(root) for root in root_categories]
+        tree = [build_tree(root) for root in children_of[None]]
         max_depth = max(c.level for c in categories)
 
 

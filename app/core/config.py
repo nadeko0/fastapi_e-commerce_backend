@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
@@ -22,6 +23,8 @@ from app.core.currencies import (
     WHOLE_UNITS_ONLY_CURRENCIES,
     ZERO_DECIMAL_CURRENCIES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _split_comma_separated(v: str | list[str]) -> list[str]:
@@ -84,6 +87,10 @@ _JWT_KEY_MIN_BYTES = {"HS256": 32, "HS384": 48, "HS512": 64}
 _PLACEHOLDER_MARKERS = ("change-me", "changeme", "placeholder")
 # The repository's own mock Stripe values, whatever follows the prefix.
 _PLACEHOLDER_PREFIXES = ("sk_test_mock", "whsec_mock")
+# Their defaults are invented; a deployment should say who runs the store.
+_STORE_DETAIL_SETTINGS = (
+    "COMPANY_EMAIL", "COMPANY_ADDRESS", "COMPANY_VAT", "DPO_NAME", "DPO_EMAIL", "ADMIN_EMAIL",
+)
 
 
 def _looks_like_placeholder(value: str) -> bool:
@@ -118,18 +125,6 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"  # noqa: S104
     PORT: int = 8000
     WORKERS: int = 4
-
-    @field_validator("WORKERS", mode="before")
-    @classmethod
-    def validate_workers(cls, v: int, info: ValidationInfo) -> int:
-        if info.data.get("ENVIRONMENT") == "development":
-            return 1
-        return v
-
-    @field_validator("DEBUG", mode="before")
-    @classmethod
-    def set_debug_settings(cls, v: bool, info: ValidationInfo) -> bool:
-        return info.data.get("ENVIRONMENT") == "development"
 
     # NoDecode: pydantic-settings' default env-var handling for any "complex"
     # (list/dict/etc) field type is to run the raw env string through
@@ -217,13 +212,22 @@ class Settings(BaseSettings):
     DB_POOL_PRE_PING: bool = True
     DB_POOL_RECYCLE: int = 3600
 
-    @field_validator("DB_POOL_SIZE", "DB_MAX_OVERFLOW", mode="before")
-    @classmethod
-    def adjust_pool_size(cls, v: str | int, info: ValidationInfo) -> int:
-        v_int = int(v) if isinstance(v, str) else v
-        if info.data.get("ENVIRONMENT") == "development":
-            return max(5, v_int // 2)
-        return v_int
+    @model_validator(mode="after")
+    def apply_environment_defaults(self) -> "Settings":
+        # A developer's machine gets smaller defaults and auto-reload. Only
+        # defaults: a value that was set is kept, so the configuration does
+        # what it says.
+        if self.ENVIRONMENT == "development":
+            for name, value in (("DEBUG", True), ("WORKERS", 1), ("DB_POOL_SIZE", 5)):
+                if name not in self.model_fields_set:
+                    setattr(self, name, value)
+        # The one value that is not taken as given: DEBUG is auto-reload
+        # (main.py). A warning, not a refusal, so that a deployment carrying
+        # the line keeps starting.
+        elif self.DEBUG and self.ENVIRONMENT != "test":
+            logger.warning("DEBUG=True is ignored with ENVIRONMENT=%s", self.ENVIRONMENT)
+            self.DEBUG = False
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -271,7 +275,7 @@ class Settings(BaseSettings):
     # prices recorded when its lines were added, to bound how stale those
     # could get; the cart is now priced from the catalog on every request,
     # so it can be kept for as long as is useful to the customer.
-    REDIS_CART_TTL_DAYS: int = 30
+    REDIS_CART_TTL_DAYS: int = Field(30, ge=1)
     # The same for the cart of a visitor who is not logged in: how long it
     # lives after its last write, and the only source of that TTL. It is
     # also the Max-Age of the cookie carrying the cart's identifier, so the
@@ -291,7 +295,7 @@ class Settings(BaseSettings):
     # reaches the API over https, which is everywhere but a developer's
     # machine: set it to false only to work over plain http locally.
     GUEST_CART_COOKIE_SECURE: bool = True
-    REDIS_PRODUCT_CACHE_TTL_HOURS: int = 1
+    REDIS_PRODUCT_CACHE_TTL_HOURS: int = Field(1, ge=1)
 
     # Rate limiting settings
     # Reverse proxies/load balancers allowed to set X-Forwarded-For: single
@@ -303,12 +307,13 @@ class Settings(BaseSettings):
     # client_address in app/core/rate_limit.py). Behind a proxy this MUST be
     # set, or every visitor shares the proxy's rate-limit counters.
     TRUSTED_PROXIES: CommaSeparated = []
+
     # Per worker process. Unset (the default) means no limit, which is the
     # behaviour this app always had. When set, a request arriving while this
     # many are already in progress gets an immediate 503 instead of joining
     # them - see app/core/overload.py for why that matters here and how to
     # size it against DB_POOL_SIZE + DB_MAX_OVERFLOW.
-    MAX_IN_FLIGHT_REQUESTS: int | None = None
+    MAX_IN_FLIGHT_REQUESTS: int | None = Field(None, ge=1)
 
     # Largest request body accepted, in bytes; bigger gets 413 (RFC 9110,
     # section 15.5.14) without being read - see app/core/body_limit.py. The
@@ -380,13 +385,13 @@ class Settings(BaseSettings):
     RATE_LIMIT_GUEST_CART: str = Field("100/hour", pattern=RATE_LIMIT_PATTERN)
 
     # Essential GDPR Settings
-    USER_DATA_RETENTION_DAYS: int = 365
+    USER_DATA_RETENTION_DAYS: int = Field(365, ge=1)
     # There is no DATA_ENCRYPTION_KEY: the application encrypts no field
     # itself (personal data is protected by the database volume's disk
     # encryption and TLS to the database). One used to be required at
     # startup and was never used, which suggested otherwise. A leftover
     # line in an old .env is ignored like any unknown variable.
-    GDPR_EXPORT_EXPIRY_HOURS: int = 24
+    GDPR_EXPORT_EXPIRY_HOURS: int = Field(24, ge=1)
     # Relative to the working directory, /app/exports in the image; shared by api and celery-worker through a named volume
     GDPR_EXPORT_DIR: Path = Path("exports")
     # How long an Idempotency-Key is honoured (draft-ietf-httpapi-idempotency-
@@ -397,7 +402,7 @@ class Settings(BaseSettings):
     IDEMPOTENCY_KEY_TTL_HOURS: int = Field(24, ge=1)
     # Grace period between a user requesting erasure (Art. 17) and the
     # scheduled hard delete.
-    DATA_DELETION_GRACE_PERIOD_DAYS: int = 1
+    DATA_DELETION_GRACE_PERIOD_DAYS: int = Field(1, ge=0)
 
     # Company Information (MVP)
     COMPANY_EMAIL: str = "contact@yourcompany.com"
@@ -421,7 +426,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: str
     SMTP_PASSWORD: SecretStr
-    SMTP_TIMEOUT_SECONDS: int = 10
+    SMTP_TIMEOUT_SECONDS: int = Field(10, ge=1)
     # STARTTLS checks the server certificate and host name against the system
     # CAs (or SSL_CERT_FILE / SSL_CERT_DIR). false skips the check, for a local
     # mail catcher with a self-signed certificate (Mailpit); staging and
@@ -429,7 +434,7 @@ class Settings(BaseSettings):
     SMTP_TLS_VERIFY: bool = True
     EMAILS_FROM_EMAIL: str
     EMAILS_FROM_NAME: str
-    EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS: int = 48
+    EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS: int = Field(48, ge=1)
     # Which EmailProvider app.services.email.get_email_provider() hands out:
     # "smtp" actually sends via SMTP_HOST; "logging" only logs and never
     # touches the network - used by tests/local dev so they don't need a real
@@ -450,7 +455,7 @@ class Settings(BaseSettings):
     # webhook with them.
     STRIPE_SECRET_KEY: SecretStr = SecretStr("sk_test_mock_placeholder")
     STRIPE_WEBHOOK_SECRET: SecretStr = SecretStr("whsec_mock_placeholder")
-    STRIPE_WEBHOOK_TOLERANCE_SECONDS: int = 300
+    STRIPE_WEBHOOK_TOLERANCE_SECONDS: int = Field(300, ge=1)
     # The one currency the store prices and charges in. Product prices carry
     # no currency of their own; each order records this value when it is
     # placed (Order.currency) and is only ever charged in it, whatever a
@@ -585,6 +590,16 @@ class Settings(BaseSettings):
         return v
 
     @model_validator(mode="after")
+    def check_event_sweep_waits_for_retries(self) -> "Settings":
+        if self.STRIPE_EVENT_SWEEP_AFTER_MINUTES * 60 <= self.STRIPE_EVENT_RETRY_MAX_SECONDS:
+            raise ValueError(
+                "STRIPE_EVENT_SWEEP_AFTER_MINUTES must be longer than "
+                "STRIPE_EVENT_RETRY_MAX_SECONDS, or the sweeper enqueues events "
+                "still waiting for their retry"
+            )
+        return self
+
+    @model_validator(mode="after")
     def check_deployment_settings(self) -> "Settings":
         # Anything but development and test is a deployment, including a
         # misspelt name: failing closed costs a restart, failing open a
@@ -637,6 +652,16 @@ class Settings(BaseSettings):
         if problems:
             raise ValueError(
                 f"ENVIRONMENT={self.ENVIRONMENT!r} is not deployable: " + "; ".join(problems)
+            )
+        # A warning, not a problem above: a demo deployment runs with them.
+        unchanged = [
+            name for name in _STORE_DETAIL_SETTINGS
+            if getattr(self, name) == type(self).model_fields[name].default
+        ]
+        if unchanged:
+            logger.warning(
+                "Still the built-in placeholder, shown in the legal documents or used for alerts: %s",
+                ", ".join(unchanged),
             )
         return self
 

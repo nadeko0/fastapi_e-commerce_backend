@@ -54,6 +54,35 @@ def test_real_looking_secrets_are_accepted_in_production():
     assert settings.JWT_SECRET_KEY.get_secret_value() == "k" * 64
 
 
+_STORE_DETAILS = ("COMPANY_EMAIL", "COMPANY_ADDRESS", "COMPANY_VAT", "DPO_NAME", "DPO_EMAIL", "ADMIN_EMAIL")
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_placeholder_store_details_are_named_in_a_warning(environment, caplog):
+    # They appear in the legal documents and ADMIN_EMAIL gets the stock
+    # alerts. A warning only: a running deployment must keep starting.
+    example = _env_example_values()
+
+    _settings(environment, **{name: example[name] for name in _STORE_DETAILS})
+
+    for name in _STORE_DETAILS:
+        assert name in caplog.text
+        assert example[name] not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "environment, values",
+    [
+        ("development", {}),
+        ("production", {name: f"real-{name.lower()}@shop.example" for name in _STORE_DETAILS}),
+    ],
+)
+def test_no_store_details_warning_when_replaced_or_not_deployed(environment, values, caplog):
+    _settings(environment, **values)
+
+    assert "placeholder" not in caplog.text
+
+
 @pytest.mark.parametrize("name", sorted(_GOOD_SECRETS))
 def test_the_env_example_placeholder_is_rejected_in_production(name):
     # Whatever .env.example ships for a secret is public: a deployment that

@@ -1,11 +1,11 @@
 .venv
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
 .git
 .github
-__pycache__
-*.pyc
+**/__pycache__
+**/*.py[co]
 .pytest_cache
 .ruff_cache
 .hypothesis

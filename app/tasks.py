@@ -35,7 +35,6 @@ from app.core.security import get_password_hash
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
-from app.models.product import Product
 from app.models.user import User
 from app.schemas.order import OrderStatus
 from app.services import stripe_event_redaction, stripe_events
@@ -65,6 +64,7 @@ from app.services.orders import (
 from app.services.payment import get_payment_provider
 from app.services.reconciliation import reconcile_payments
 from app.services.redis import RedisService
+from app.services.stock_alerts import low_stock
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +373,14 @@ def _anonymise_pending(
         for account in erased:
             assert unusable_hash is not None, "unusable_hash is computed when erased is non-empty"
             _anonymise_account(account, unusable_hash)
-        stripe_event_redaction.redact_users_events(db, [a.id for a in erased])
+        erased_ids = [a.id for a in erased]
+        stripe_event_redaction.redact_users_events(db, erased_ids)
         purged_count += len(erased)
         db.commit()
+        # After the commit. With Redis down this only logs, and the cart
+        # expires with its TTL.
+        for user_id in erased_ids:
+            RedisService().delete_cart(user_id)
         for recipient in recipients:
             try:
                 send_gdpr_deletion_completed(
@@ -624,21 +629,12 @@ def sweep_stripe_events() -> int:
 )
 def check_low_stock(threshold: int = 5) -> None:
     with task_session() as db:
-        low_stock_products = db.scalars(
-            select(Product).where(
-                Product.is_active,
-                Product.stock_quantity <= threshold,
-            )
-        ).all()
+        rows = low_stock(db, threshold)
 
-        # Loaded: end the transaction before the SMTP call.
-        db.expunge_all()
+        # Plain rows, all loaded: end the transaction before the SMTP call.
         db.rollback()
-        if low_stock_products:
-            send_low_stock_alert_email(
-                settings.ADMIN_EMAIL,
-                low_stock_products
-            )
+        if rows:
+            send_low_stock_alert_email(settings.ADMIN_EMAIL, rows)
 
 # 'task' is the registered task name (see the note on task_routes above).
 # With the "app.tasks." prefix these entries used to carry, beat published
