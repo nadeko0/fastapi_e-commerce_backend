@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Path, Query
 from fastapi import status as http_status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import Field
@@ -102,7 +102,7 @@ async def list_webhook_events(
     },
 )
 async def replay_webhook_event(
-    event_id: str,
+    event_id: Annotated[str, Path(max_length=255, description="Stripe's event id (evt_...).")],
     current_user: AdminUser,
     db: DbSession,
 ):

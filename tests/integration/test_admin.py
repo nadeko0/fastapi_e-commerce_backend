@@ -1129,6 +1129,23 @@ def test_admin_create_category_shows_up_in_the_cached_tree(client, db_session):
     assert "Brand New" in str(second)
 
 
+def test_product_writes_leave_the_cached_category_tree(client, db_session):
+    # The tree holds nothing about products.
+    admin = _make_admin(db_session)
+    headers = _auth_headers(_login_as(client, admin.email, "AdminPass1"))
+    category = _make_category(db_session)
+    cached = client.get(f"{CATALOG_PREFIX}/categories/tree").json()
+    _make_category(db_session, name="Written past the API")  # only a rebuilt tree would show it
+
+    product = client.post(f"{ADMIN_PREFIX}/products", json=_valid_product_payload(category.id), headers=headers)
+    assert product.status_code == 201
+    url = f"{ADMIN_PREFIX}/products/{product.json()['id']}"
+    assert client.patch(url, json={"price": "25.00"}, headers=headers).status_code == 200
+    assert client.delete(url, headers=headers).status_code == 204
+
+    assert client.get(f"{CATALOG_PREFIX}/categories/tree").json() == cached
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

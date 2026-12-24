@@ -32,7 +32,7 @@ def _no_real_smtp(monkeypatch):
 
 def _order_item(product_name="Widget", quantity=2, price_at_time="9.99"):
     return SimpleNamespace(
-        product_name=product_name, quantity=quantity, price_at_time=price_at_time
+        product_name=product_name, variant_sku=None, quantity=quantity, price_at_time=price_at_time
     )
 
 

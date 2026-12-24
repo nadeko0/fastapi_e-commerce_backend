@@ -33,6 +33,7 @@ def outbox(monkeypatch):
     monkeypatch.setattr(settings, "COMPANY_ADDRESS", "1 Main Street, Bratislava")
     monkeypatch.setattr(settings, "EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS", 37)
     monkeypatch.setattr(settings, "PASSWORD_RESET_TOKEN_EXPIRE_MINUTES", 23)
+    monkeypatch.setattr(settings, "DATA_DELETION_GRACE_PERIOD_DAYS", 3)
     return sent
 
 
@@ -103,7 +104,12 @@ def test_gdpr_deletion_confirmation_carries_the_request_the_time_and_the_dpo(out
     assert to_email == "a@example.com"
     assert subject == "Your Data Deletion Request Has Been Scheduled"
     assert "Request ID: deletion_9_1" in html
-    assert f"Scheduled at: {NOW_TEXT}" in html
+    assert f"Requested at: {NOW_TEXT}" in html
+    # The grace period, then the nightly task that erases.
+    assert "Expected to be completed by: 2026-03-08 05:06:07 UTC" in html
+    # The address stays taken until the account is anonymised.
+    assert "at any time" not in html
+    assert "once the deletion is completed; we will email you then" in html
     _dpo_block(html)
 
 
@@ -174,7 +180,7 @@ def _order(status):
         total_amount="12.50",
         currency="EUR",
         created_at=NOW,
-        items=[SimpleNamespace(product_name="Widget", quantity=1, price_at_time="12.50")],
+        items=[SimpleNamespace(product_name="Widget", variant_sku=None, quantity=1, price_at_time="12.50")],
     )
 
 
@@ -199,6 +205,21 @@ def test_payment_received_confirms_the_order(outbox):
     assert "<h2>Payment received</h2>" in html
     assert ("Your payment for order #42 was received and the order is confirmed."
             in html)
+
+
+@pytest.mark.parametrize("send", ["send_order_received_email", "send_payment_received_email"])
+def test_two_variants_of_a_product_are_told_apart_by_their_sku(outbox, send):
+    order = _order("confirmed")
+    order.items = [
+        SimpleNamespace(product_name="Widget", variant_sku=sku, quantity=1, price_at_time="12.50")
+        for sku in ("W-RED", "W-BLUE", None)
+    ]
+
+    assert getattr(email_module, send)("a@example.com", order)
+
+    html = _one(outbox)[2]
+    for name in ("Widget (W-RED)", "Widget (W-BLUE)", "Widget"):
+        assert f"<td>{name}</td>" in html
 
 
 def test_order_status_update_names_the_order_and_unwraps_an_enum_status(outbox):

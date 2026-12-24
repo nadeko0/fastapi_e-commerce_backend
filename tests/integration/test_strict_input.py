@@ -332,7 +332,89 @@ def test_admin_stats_without_orders_are_zero_strings(client, db_session):
     assert (stats["total_revenue"], stats["average_order_value"]) == ("0.00", "0.00")
 
 
+# --- booleans are JSON booleans ------------------------------------------------------------
+
+def _register(**consents):
+    return {"email": "strict@example.com", "password": "Str0ngPass99", "gdpr_consent": True,
+            "privacy_policy_accepted": True, **consents}
+
+
+# (id, member that must be refused, callable(world, value) -> response)
+BOOLEAN_CASES = [
+    ("register-gdpr", "gdpr_consent",
+     lambda w, v: w.client.post(f"{API}/users/register", json=_register(gdpr_consent=v))),
+    ("register-policy", "privacy_policy_accepted",
+     lambda w, v: w.client.post(f"{API}/users/register", json=_register(privacy_policy_accepted=v))),
+    ("register-marketing", "marketing_consent",
+     lambda w, v: w.client.post(f"{API}/users/register", json=_register(marketing_consent=v))),
+    ("profile", "marketing_consent",
+     lambda w, v: w.client.patch(f"{API}/users/me", headers=w.buyer.headers, json={"marketing_consent": v})),
+    ("consent-marketing", "marketing_consent",
+     lambda w, v: w.client.post(f"{API}/legal/consent", headers=w.buyer.headers,
+                                json={"marketing_consent": v, "privacy_policy_accepted": True})),
+    ("consent-policy", "privacy_policy_accepted",
+     lambda w, v: w.client.post(f"{API}/legal/consent", headers=w.buyer.headers,
+                                json={"marketing_consent": True, "privacy_policy_accepted": v})),
+    ("address-create", "is_default",
+     lambda w, v: w.client.post(f"{API}/users/addresses", headers=w.buyer.headers,
+                                json={**_address(), "is_default": v})),
+    ("address-update", "is_default",
+     lambda w, v: w.client.patch(f"{API}/users/addresses/{w.buyer.address_id}", headers=w.buyer.headers,
+                                 json={"is_default": v})),
+    ("characteristic", "filterable",
+     lambda w, v: w.client.post(f"{API}/admin/products", headers=w.admin, json=_product_body(
+         w.product.category_id, characteristics={"c": {"name": "Color", "value": "red", "filterable": v}}))),
+    ("variant-create", "is_active",
+     lambda w, v: w.client.post(f"{API}/admin/products/{w.product.id}/variants", headers=w.admin,
+                                json={"sku": "STRICT-1", "is_active": v})),
+    ("variant-update", "is_active",
+     lambda w, v: w.client.patch(
+         f"{API}/admin/products/{w.product.id}/variants/{w.shop.variant(w.product).id}",
+         headers=w.admin, json={"is_active": v})),
+]
+
+
+@pytest.mark.parametrize("member,send", [case[1:] for case in BOOLEAN_CASES], ids=[case[0] for case in BOOLEAN_CASES])
+def test_a_boolean_member_takes_only_a_json_boolean(world, member, send):
+    for value in (1, "true", "off"):
+        response = send(world, value)
+        assert response.status_code == 422, f"{value!r}: {response.text}"
+        [error] = response.json()["errors"]
+        assert (error["type"], error["loc"][-1]) == ("bool_type", member)
+
+    assert send(world, True).status_code < 300
+
+
+# --- text members are bounded --------------------------------------------------------------
+
+@pytest.mark.parametrize("member", ["payment_method_token", "confirmation_token"])
+def test_a_payment_token_longer_than_a_stripe_id_is_a_422(world, member):
+    response = world.client.post(
+        f"{API}/orders/{world.order['id']}/pay", headers=_with_key(world.buyer.headers),
+        json={"amount": "25.00", member: "p" * 256})
+
+    assert response.status_code == 422, response.text
+    assert response.json()["errors"][0]["loc"] == ["body", member]
+
+
+def test_replaying_an_event_id_longer_than_a_stripe_id_is_a_422(world):
+    replay = f"{API}/admin/webhook-events/{{}}/replay"
+
+    assert world.client.post(replay.format("e" * 256), headers=world.admin).status_code == 422
+    assert world.client.post(replay.format("e" * 255), headers=world.admin).status_code == 404
+
+
 # --- datetimes on input carry a time zone ------------------------------------------------
+
+@pytest.mark.parametrize("name", ["start_date", "end_date"])
+@pytest.mark.parametrize("number", ["0.5", "2026", "1735689600", "-1"])
+def test_a_number_is_not_a_datetime_filter(client, db_session, name, number):
+    response = client.get(f"{API}/admin/orders", params={name: number},
+                          headers=_admin_headers(client, db_session))
+
+    assert response.status_code == 422, response.text
+    assert response.json()["errors"][0]["loc"] == ["query", name]
+
 
 @pytest.mark.parametrize("name", ["start_date", "end_date"])
 def test_a_naive_datetime_filter_is_a_422(client, db_session, name):
