@@ -81,14 +81,11 @@ async def request_password_reset(
     # A deactivated account cannot log in with any password.
     if user and user.is_active:
         token = generate_password_reset_token(user.email, user.hashed_password)
-        logger.info("Queuing password reset email for user %s", user.id)
         background_tasks.add_task(
             send_password_reset_email,
             user.email,
             token
         )
-        logger.info("Password reset email task queued for user %s", user.id)
-
 
     return Message(message="If the email exists, a password reset link will be sent")
 
