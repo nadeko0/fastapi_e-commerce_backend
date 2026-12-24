@@ -3986,6 +3986,7 @@
         "examples": [
           {
             "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
+            "expires_in": 900,
             "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
             "token_type": "bearer"
           }
@@ -3994,6 +3995,11 @@
           "access_token": {
             "title": "Access Token",
             "type": "string"
+          },
+          "expires_in": {
+            "description": "Seconds the access token is valid for (RFC 6749, section 5.1).",
+            "title": "Expires In",
+            "type": "integer"
           },
           "refresh_token": {
             "title": "Refresh Token",
@@ -4008,7 +4014,8 @@
         "required": [
           "access_token",
           "refresh_token",
-          "token_type"
+          "token_type",
+          "expires_in"
         ],
         "title": "Token",
         "type": "object"
@@ -4752,13 +4759,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -5117,13 +5124,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -5421,13 +5428,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -5520,12 +5527,12 @@
             }
           },
           {
-            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
+            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved). An opaque string, compared exactly as sent: quotes around it are part of the key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
+              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved). An opaque string, compared exactly as sent: quotes around it are part of the key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -5703,13 +5710,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -5981,13 +5988,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -6189,13 +6196,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -6408,13 +6415,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -6762,13 +6769,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -7111,13 +7118,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -7326,13 +7333,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -7633,13 +7640,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -7900,13 +7907,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -8283,13 +8290,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -8661,13 +8668,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -8930,13 +8937,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -9190,13 +9197,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -9389,13 +9396,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -9662,13 +9669,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -9914,13 +9921,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -10089,13 +10096,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -10256,13 +10263,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -10571,13 +10578,13 @@
             "description": "Too many requests, or (for a guest) this address has opened too many guest carts (RATE_LIMIT_GUEST_CART, 100/hour by default)",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -10821,13 +10828,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -11145,13 +11152,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -11332,13 +11339,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -11556,13 +11563,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -11666,13 +11673,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -11833,13 +11840,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -12099,13 +12106,13 @@
             "description": "Too many requests, or too many consent changes: limited per user by RATE_LIMIT_CONSENT (10/hour by default), shared with PATCH/PUT /users/me; wait Retry-After seconds",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -12256,13 +12263,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -12371,13 +12378,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -12593,13 +12600,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -12882,13 +12889,13 @@
             "description": "Too many requests from this address (RATE_LIMIT_AUTH, 20/minute by default), or, for a deletion, too many failed password checks (RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS and RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL, shared with login)",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -13039,13 +13046,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -13154,13 +13161,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -13264,13 +13271,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -13346,12 +13353,12 @@
         "operationId": "create_order",
         "parameters": [
           {
-            "description": "Unique per checkout attempt; resend the same value when retrying. A key is honoured for 24 hours after the request that first used it; after that the same value is treated as a new key.",
+            "description": "Unique per checkout attempt; resend the same value when retrying. A key is honoured for 24 hours after the request that first used it; after that the same value is treated as a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per checkout attempt; resend the same value when retrying. A key is honoured for 24 hours after the request that first used it; after that the same value is treated as a new key.",
+              "description": "Unique per checkout attempt; resend the same value when retrying. A key is honoured for 24 hours after the request that first used it; after that the same value is treated as a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -13569,13 +13576,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -13906,13 +13913,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -14163,13 +14170,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -14261,12 +14268,12 @@
             }
           },
           {
-            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
+            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
+              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -14492,13 +14499,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -14590,12 +14597,12 @@
             }
           },
           {
-            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
+            "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key.",
+              "description": "Unique per payment attempt; resend the same value when retrying. The key is bound to the order's payment attempts so settled outcomes replay without expiring; an unresolved (unknown) attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved); a failed attempt needs a new key. An opaque string, compared exactly as sent: quotes around it are part of the key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -14814,13 +14821,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -15028,13 +15035,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -15127,12 +15134,12 @@
             }
           },
           {
-            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
+            "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved). An opaque string, compared exactly as sent: quotes around it are part of the key.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved).",
+              "description": "Unique per refund; resend the same value when retrying. The request is recorded locally before calling the payment provider so retries reuse the same amount; an unresolved attempt is retried at the provider for up to 23 hours (after that, retries return 409 payment-attempt-unresolved). An opaque string, compared exactly as sent: quotes around it are part of the key.",
               "maxLength": 255,
               "minLength": 8,
               "title": "Idempotency-Key",
@@ -15344,13 +15351,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -15647,13 +15654,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -15731,7 +15738,7 @@
     },
     "/api/v1/products": {
       "get": {
-        "description": "List active products with optional filtering, sorting, and pagination.\n\n`page` starts at 1; `size` is 1 to 100 (20 by default). `sort_by` is one of\nname_asc, name_desc, price_asc, price_desc, created_at_asc, created_at_desc\n(any other value is 422; without it, by id). `max_price` below `min_price`\nis a 422. A product with has_variants true is sold by its variants: its own\nprice and stock are not the purchasable values (see GET /products/{id}).\nA listing with `search_query` is limited and counted with\nGET /products/search (RATE_LIMIT_SEARCH, 60/minute by default).",
+        "description": "List active products with optional filtering, sorting, and pagination.\n\n`page` starts at 1; `size` is 1 to 100 (20 by default). `sort_by` is one of\nname_asc, name_desc, price_asc, price_desc, created_at_asc, created_at_desc\n(any other value is 422; without it, by id). `max_price` below `min_price`\nis a 422. A product with has_variants true is sold by its variants: its own\nprice and stock are not the purchasable values (see GET /products/{id}).\nThe price filter finds it when one variant's price is in the range, and it\nis sorted by its lowest variant price.\nA listing with `search_query` is limited and counted with\nGET /products/search (RATE_LIMIT_SEARCH, 60/minute by default).",
         "operationId": "list_products",
         "parameters": [
           {
@@ -15831,6 +15838,13 @@
               ],
               "contentMediaType": "application/json",
               "contentSchema": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
                 "type": "object"
               },
               "description": "Match on characteristics: a JSON object of name to value, e.g. {\"color\": \"red\"}.",
@@ -15968,13 +15982,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -16167,13 +16181,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -16375,13 +16389,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -16624,13 +16638,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -16899,13 +16913,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -17188,13 +17202,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -17413,13 +17427,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -17625,13 +17639,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -17930,13 +17944,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -18230,13 +18244,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -18429,13 +18443,13 @@
             "description": "Too many requests from this address (RATE_LIMIT_AUTH, 20/minute by default), or too many failed logins for this email: RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS (10 per 15 minutes by default, from one address) or RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL (100/hour, from anywhere); a correct password does not help until Retry-After has passed",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -18677,13 +18691,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -18834,13 +18848,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -19108,13 +19122,13 @@
             "description": "Too many requests, or too many consent changes: a change of marketing_consent is limited per user by RATE_LIMIT_CONSENT (10/hour by default), shared with POST /legal/consent; sending the value it already has is not counted",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -19377,13 +19391,13 @@
             "description": "Too many requests, or too many consent changes: a change of marketing_consent is limited per user by RATE_LIMIT_CONSENT (10/hour by default), shared with POST /legal/consent; sending the value it already has is not counted",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -19632,13 +19646,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -19843,13 +19857,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -20067,13 +20081,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -20291,13 +20305,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -20521,13 +20535,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -20727,13 +20741,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -20951,13 +20965,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
@@ -21139,13 +21153,13 @@
             "description": "Too many requests: wait Retry-After seconds. Limits are counted per route and per user (client address without a token): RATE_LIMIT_DEFAULT 300/minute, RATE_LIMIT_SEARCH 60/minute for product search (GET /products/search, and GET /products with search_query, on one count), RATE_LIMIT_CHECKOUT 10/minute for creating an order, paying and opening a checkout session, RATE_LIMIT_AUTH 20/minute per client address for register, login, password reset, email verification and data requests (defaults shown). Every counted response, a success or an error, carries RateLimit-Policy and RateLimit for the route's limit. A 429 of a narrower limit is decided by Retry-After: the failed-login one names its own policy in these fields, the ones for new guest carts (RATE_LIMIT_GUEST_CART) and consent changes (RATE_LIMIT_CONSENT) carry the route's",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }

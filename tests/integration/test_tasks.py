@@ -13,7 +13,7 @@ from app.models.address import Address
 from app.models.category import Category
 from app.models.order import Order
 from app.models.order_items import OrderItem
-from app.models.product import Product
+from app.models.product import Product, ProductVariant
 from app.models.user import User
 from app.services.redis import RedisService
 
@@ -344,6 +344,32 @@ def test_check_low_stock_alerts_at_or_below_the_threshold(
     expected = sorted({at.id, below.id})
     assert alerts == [(tasks.settings.ADMIN_EMAIL, expected)]
     assert above.id not in alerts[0][1]
+
+
+def test_check_low_stock_counts_the_stock_of_variants(db_session, tasks_db, monkeypatch):
+    """A product with an active variant is sold through its variants: a sold
+    out variant is listed, a parent's own stock is not."""
+    alerts = []
+    monkeypatch.setattr(
+        "app.tasks.send_low_stock_alert_email",
+        lambda to, rows: alerts.append([(row.name, row.stock_quantity) for row in rows]),
+    )
+    sold_out_variant, healthy_variants, retired_variant = _products(db_session, [100, 0, 2])
+    db_session.add_all([
+        ProductVariant(product_id=sold_out_variant.id, sku="SHIRT-M", attributes={}, stock_quantity=0),
+        ProductVariant(product_id=sold_out_variant.id, sku="SHIRT-L", attributes={}, stock_quantity=50),
+        ProductVariant(product_id=sold_out_variant.id, sku="SHIRT-XL", attributes={},
+                       stock_quantity=1, is_active=False),
+        ProductVariant(product_id=healthy_variants.id, sku="HOODIE-M", attributes={}, stock_quantity=100),
+        # No active variant left: the product's own stock counts again.
+        ProductVariant(product_id=retired_variant.id, sku="CAP-M", attributes={},
+                       stock_quantity=100, is_active=False),
+    ])
+    db_session.commit()
+
+    tasks.check_low_stock()
+
+    assert alerts == [[(f"{sold_out_variant.name} (SHIRT-M)", 0), (retired_variant.name, 2)]]
 
 
 def test_check_low_stock_ignores_inactive_products(db_session, tasks_db, monkeypatch):

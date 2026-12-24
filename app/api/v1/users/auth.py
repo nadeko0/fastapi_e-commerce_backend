@@ -19,6 +19,7 @@ from app.api.v1.users._common import _user_by_email
 from app.api.v1.users._router import router
 from app.core.audit import audit
 from app.core.clock import utc_now
+from app.core.config import settings
 from app.core.dependencies import BearerToken, Cache, CurrentUser, DbSession
 from app.core.openapi import CLEAR_GUEST_CART_COOKIE_RESPONSE
 from app.core.rate_limit import (
@@ -396,7 +397,8 @@ async def login(
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer"
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
 @router.post(
@@ -444,7 +446,8 @@ async def refresh_access_token(
     return Token(
         access_token=new_access_token,
         refresh_token=new_refresh_token,
-        token_type="bearer"
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
 # One shared default: pydantic models are mutable, so a call in the signature is

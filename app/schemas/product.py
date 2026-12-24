@@ -195,7 +195,7 @@ class ProductFilter(BaseModel):
             "product without variants, stock above zero); false or omitted: no filter."
         )
     )] = None
-    characteristics: dict[str, Any] | None = None
+    characteristics: dict[str, str | bool | int | float] | None = None
 
     @field_validator("min_price", "max_price")
     @classmethod

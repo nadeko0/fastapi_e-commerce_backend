@@ -10,6 +10,7 @@ import socket
 import sys
 from typing import Annotated, Any
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -24,13 +25,14 @@ from sqlalchemy.exc import (
 from sqlalchemy.exc import (
     TimeoutError as SATimeoutError,
 )
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import app.core.database as database_module
 from app.core.config import settings
 from app.core.errors import PROBLEM_MEDIA_TYPE, http_exception_handler
 from app.main import app
+from app.models.user import User
 from app.services.payment import StripePaymentProvider
 
 USERS_PREFIX = "/api/v1/users"
@@ -95,6 +97,81 @@ def test_database_error_in_a_legal_route_answers_like_any_other_async_route(clie
     assert legal.headers.get("Retry-After") == "5"
     assert legal.json()["detail"] == reference_response.json()["detail"]
     assert "SELECT" not in legal.text and "leak@example.com" not in legal.text
+
+
+def _signed_in(client):
+    payload = {
+        "email": "outage.user@example.com",
+        "password": "Str0ngPass1",
+        "full_name": "Outage User",
+        "gdpr_consent": True,
+        "privacy_policy_accepted": True,
+        "marketing_consent": False,
+    }
+    client.post(f"{USERS_PREFIX}/register", json=payload)
+    token = client.post(
+        f"{USERS_PREFIX}/login",
+        data={"username": payload["email"], "password": payload["password"]},
+    ).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("PATCH", f"{USERS_PREFIX}/me", {"full_name": "New Name"}),
+        ("POST", f"{LEGAL_PREFIX}/consent", {"marketing_consent": True, "privacy_policy_accepted": True}),
+        ("POST", f"{LEGAL_PREFIX}/data-request", {"request_type": "export"}),
+        ("POST", f"{LEGAL_PREFIX}/data-request", {"request_type": "deletion", "password": "Str0ngPass1"}),
+    ],
+    ids=["profile", "consent", "export", "deletion"],
+)
+def test_a_database_lost_while_a_route_writes_is_503(client, monkeypatch, method, path, body):
+    # These routes catch errors around their own write, which turned a lost
+    # database into their 500 before get_async_db could see it.
+    headers = _signed_in(client)
+    commit = AsyncSession.commit
+
+    async def lost_on_write(self):
+        # The read commit of get_current_user passes; the route's write fails.
+        if self.dirty or self.new:
+            raise OperationalError(SECRET_SQL, {}, Exception("server closed the connection"))
+        await commit(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", lost_on_write)
+
+    response = client.request(method, path, json=body, headers=headers)
+
+    assert response.status_code == 503, response.text
+    assert response.headers.get("Retry-After") == "5"
+    assert "leak@example.com" not in response.text
+
+
+def test_an_erasure_that_fails_after_its_commit_still_answers_success(client, db_session, monkeypatch):
+    # The account is already deactivated and cannot ask again: a 500 here
+    # also dropped the two mails.
+    headers = _signed_in(client)
+    user = db_session.query(User).filter_by(email="outage.user@example.com").one()
+    user.data_export_requests = [{"request_id": "export_" + "a" * 32, "status": "ready"}]
+    db_session.commit()
+    mails = []
+    monkeypatch.setattr("app.services.email.send_gdpr_deletion_confirmation", lambda *a: mails.append(a))
+
+    def read_only(request_id):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("app.services.gdpr_export.delete_export_files", read_only)
+
+    response = client.post(
+        f"{LEGAL_PREFIX}/data-request",
+        json={"request_type": "deletion", "password": "Str0ngPass1"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    assert user.data_deletion_requested
+    assert len(mails) == 1
 
 
 def test_route_db_operational_error_connection_refused_is_503():

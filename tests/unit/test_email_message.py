@@ -95,7 +95,7 @@ def test_table_rows_become_lines(sent):
         total_amount="19.98",
         currency="USD",
         created_at=utc_now(),
-        items=[SimpleNamespace(product_name="Widget", quantity=2, price_at_time="9.99")],
+        items=[SimpleNamespace(product_name="Widget", variant_sku=None, quantity=2, price_at_time="9.99")],
     )
     email_module.send_order_received_email("buyer@example.com", order)
 
