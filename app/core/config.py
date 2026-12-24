@@ -505,6 +505,12 @@ class Settings(BaseSettings):
     # or a Checkout Session the customer walked away from, does not keep
     # the order from being paid.
     PAYMENT_ATTEMPT_STALE_AFTER_MINUTES: int = Field(5, ge=1)
+    # How many /pay attempts of one user may fail within 24 hours; a further
+    # one is refused with 429. Without it one account could try 10 stolen
+    # cards a minute (RATE_LIMIT_CHECKOUT), on one order or on many. A customer
+    # with a mistyped or empty card needs a few tries, a card tester needs
+    # hundreds. The hosted Checkout page is not counted: Stripe limits it.
+    MAX_FAILED_PAYMENTS_PER_DAY: int = Field(10, ge=1)
     # How long a call to api.stripe.com may take before it is given up as
     # "outcome unknown" (PaymentProviderTimeoutError, 503): seconds to open
     # the connection, and seconds to wait for the response. The Stripe SDK's
