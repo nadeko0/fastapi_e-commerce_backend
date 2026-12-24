@@ -488,16 +488,27 @@ class Settings(BaseSettings):
     UNPAID_ORDER_EXPIRE_MINUTES: int = Field(30, ge=1)
     # Lifetime of a Stripe Checkout Session (expires_at; Stripe accepts 30 min
     # to 24 h from its call, while expires_at is computed from the attempt's
-    # created_at, so the minimum here is 31) and how long a payment attempt
-    # that can still be paid (processing / requires_action / unknown) keeps its order from
-    # expiring or being cancelled by the customer. Without it an order could
-    # be cancelled and restocked while its customer could still pay for it.
+    # created_at, so the minimum here is 31), unless its order expires first:
+    # the session is then closed. Also how long an attempt whose answer from
+    # Stripe never came, and so cannot be closed, keeps its order from
+    # expiring or being cancelled by the customer.
     CHECKOUT_SESSION_EXPIRE_MINUTES: int = Field(60, ge=31, le=1440)
     # The most unpaid orders (new, payment pending or failed) one user can
     # hold at once. Each reserves stock until it is paid, cancelled or expired
     # (above), and only the checkout rate limit otherwise bounds how much a
     # single account can tie up. A further checkout is refused with 409.
     MAX_PENDING_ORDERS_PER_USER: int = Field(10, ge=1)
+    # The most units of one product (all its variants together) one user can
+    # hold in unpaid orders; a checkout beyond it is refused with 409. Without
+    # it one order could take a product's whole stock off sale for free. Paid
+    # units do not count, so a larger purchase takes several paid orders; a
+    # shop that sells in bulk raises it.
+    MAX_UNPAID_UNITS_PER_PRODUCT: int = Field(20, ge=1)
+    # How many orders of one user may end unpaid (expired or cancelled) within
+    # 24 hours; a further checkout is refused with 429. Without it the same
+    # stock could be taken again as soon as it came back, for as long as one
+    # liked, with two emails each time.
+    MAX_LAPSED_ORDERS_PER_DAY: int = Field(10, ge=1)
     # How long a payment attempt whose outcome is not known yet (talking to
     # the provider, in 3D Secure, an open Checkout Session) keeps another
     # attempt for the same order from starting (409). Long enough for 3D

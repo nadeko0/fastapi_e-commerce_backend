@@ -31,7 +31,7 @@ from app.services.orders import (
     ORDER_STATUS_TRANSITIONS,
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
-    has_live_payment_attempt,
+    has_unclosable_payment_attempt,
     is_unpaid_and_new,
     is_valid_status_transition,
     open_payment_attempts,
@@ -278,19 +278,45 @@ def test_open_payment_attempts_filters_by_order_status_and_excluded_payment(db_s
     }
 
 
-def test_has_live_payment_attempt_at_exact_expiry_cutoff(db_session):
+@pytest.mark.parametrize("intent_id,session_id,spare_new_sessions,setting", [
+    ("pi_cutoff", None, False, "PAYMENT_ATTEMPT_STALE_AFTER_MINUTES"),
+    ("pi_cutoff", None, True, "PAYMENT_ATTEMPT_STALE_AFTER_MINUTES"),
+    ("pending-cs-1", "cs_cutoff", True, "PAYMENT_ATTEMPT_STALE_AFTER_MINUTES"),
+    ("pending-1c-1", None, False, "CHECKOUT_SESSION_EXPIRE_MINUTES"),
+    ("pending-1c-1", None, True, "CHECKOUT_SESSION_EXPIRE_MINUTES"),
+])
+def test_an_attempt_is_unclosable_until_its_exact_cutoff(
+    db_session, intent_id, session_id, spare_new_sessions, setting
+):
     now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
-    cutoff = now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
+    cutoff = now - timedelta(minutes=getattr(settings, setting))
     order, _, _, _ = _order(db_session, N)
     payment = Payment(
-        order_id=order.id, provider="stripe", payment_intent_id="pi_cutoff",
-        amount=1250, currency="USD", status="requires_action", created_at=cutoff,
+        order_id=order.id, provider="stripe", payment_intent_id=intent_id,
+        checkout_session_id=session_id, amount=1250, currency="USD", status="unknown",
+        created_at=cutoff,
     )
     db_session.add(payment)
     db_session.commit()
 
+    def unclosable():
+        return has_unclosable_payment_attempt(
+            db_session, order, spare_new_sessions=spare_new_sessions)
+
     with freeze_time(now):
-        assert has_live_payment_attempt(db_session, order) is False
+        assert unclosable() is False
         payment.created_at = cutoff + timedelta(seconds=1)
         db_session.commit()
-        assert has_live_payment_attempt(db_session, order) is True
+        assert unclosable() is True
+
+
+def test_a_new_session_can_be_closed_unless_it_is_spared(db_session):
+    order, _, _, _ = _order(db_session, N)
+    db_session.add(Payment(
+        order_id=order.id, provider="stripe", payment_intent_id="pending-cs-2",
+        checkout_session_id="cs_new", amount=1250, currency="USD", status="processing",
+    ))
+    db_session.commit()
+
+    assert has_unclosable_payment_attempt(db_session, order) is False
+    assert has_unclosable_payment_attempt(db_session, order, spare_new_sessions=True) is True
