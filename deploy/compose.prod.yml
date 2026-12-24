@@ -40,7 +40,7 @@ x-app: &app
     - .env
   # The unprivileged role (docker/postgres/initdb/10-app-role.sh), not the
   # superuser from .env.
-  environment:
+  environment: &app-env
     POSTGRES_USER: ${APP_DB_USER:?APP_DB_USER must be set in .env}
     POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD must be set in .env}
   # A process that is PID 1 gets no default action for SIGTERM, so a worker
@@ -98,6 +98,11 @@ services:
     # --concurrency=1: the default is one child per CPU, and the 4.0.1 soak
     # measured ~536 MiB for a worker with several children.
     command: ["celery", "-A", "app.tasks", "worker", "--loglevel=info", "--concurrency=1"]
+    # Only the api has the logs volume. A LOG_FILE from .env would point into
+    # the read-only filesystem here and stop the process at start; stdout only.
+    environment:
+      <<: *app-env
+      LOG_FILE: ""
     # 253 of 256 MiB were in use on an idle stack: each healthcheck starts a
     # second Celery process in this container.
     mem_limit: 320m
@@ -134,6 +139,10 @@ services:
       - beat
       - --loglevel=info
       - --schedule=/tmp/celerybeat-schedule
+    # As the worker: no logs volume.
+    environment:
+      <<: *app-env
+      LOG_FILE: ""
     # 95 MiB measured; 128m left almost no room.
     mem_limit: 160m
     cpus: 0.1

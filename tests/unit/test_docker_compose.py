@@ -281,6 +281,16 @@ def test_celery_worker_healthcheck_ends_itself_before_docker_gives_up_on_it():
     assert int(check.group(1)) < int(docker_timeout.group(1))
 
 
+def test_production_processes_without_a_logs_volume_write_no_log_file():
+    # The filesystem is read-only: a LOG_FILE from .env stopped the worker and
+    # beat at start, because only the api mounts a volume for it.
+    compose = _read("deploy/compose.prod.yml")
+    for name in ("celery-worker", "celery-beat"):
+        block = compose.split(f"\n  {name}:\n")[1].split("\n\n  ")[0]
+        assert "api_logs:" not in block, name
+        assert re.search(r'^      LOG_FILE: ""$', block, re.M), name
+
+
 def test_image_carries_oci_labels_filled_from_build_args():
     # image-spec annotations: version, revision and created vary per build and
     # arrive as build ARGs; the rest is fixed. The license is the repo's LICENSE.
