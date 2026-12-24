@@ -26,7 +26,8 @@ logger = logging.getLogger("app.api.v1.orders")
 @router.post(
     "/webhooks/stripe",
     response_model=StripeWebhookAck,
-    responses={400: {"description": "Missing or invalid webhook signature"}},
+    responses={400: {"description": "Missing or invalid webhook signature, or an event of the other Stripe "
+                                    "mode (test or live) than the server's key"}},
     openapi_extra={
         "parameters": [{
             "name": "Stripe-Signature",
@@ -82,6 +83,18 @@ async def stripe_webhook(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid webhook signature",
         ) from None
+
+    # A verified event of the other mode means STRIPE_WEBHOOK_SECRET and
+    # STRIPE_SECRET_KEY belong to different modes: test payments would pass
+    # for real ones. Refused, so Stripe shows the delivery as failed.
+    key_is_live = "_live_" in settings.STRIPE_SECRET_KEY.get_secret_value()
+    if event.livemode is not None and event.livemode != key_is_live:
+        logger.error("Stripe event %s refused: livemode=%s, but STRIPE_SECRET_KEY is of the other mode",
+                     event.id, event.livemode)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Event is from the other Stripe mode",
+        )
 
     # Stripe's own advice (https://docs.stripe.com/webhooks): answer 2xx
     # quickly, before any complex logic, and handle events asynchronously.
