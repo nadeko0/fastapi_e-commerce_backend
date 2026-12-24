@@ -369,14 +369,14 @@ def test_a_failed_export_publish_keeps_a_concurrent_change_of_the_export_row(
 # -- Writers that read a user row before changing it ---------------------------
 
 def _run_while_the_users_are_held(user_ids, *requests):
-    """Send the requests while another connection holds those user rows, and
+    """Send the requests (through one client, so on one event loop, as one
+    worker serves them) while another connection holds those user rows, and
     release the rows once every request waits for a lock: they all start from
     the same committed state."""
     responses = [None] * len(requests)
 
     def send(index, request):
-        with TestClient(app) as own_client:
-            responses[index] = request(own_client)
+        responses[index] = request()
 
     threads = [threading.Thread(target=send, args=pair) for pair in enumerate(requests)]
     holder = engine.connect()
@@ -403,7 +403,7 @@ def test_two_administrators_cannot_both_erase_themselves(client, db_session, mon
     db_session.commit()
 
     def erase(admin):
-        return lambda own_client: own_client.post(
+        return lambda: client.post(
             f"{LEGAL}/data-request", headers=admin.headers,
             json={"request_type": "deletion", "password": "Str0ngPass1"},
         )
@@ -420,8 +420,8 @@ def test_consent_changes_made_at_once_are_all_recorded(client, db_session):
 
     responses = _run_while_the_users_are_held(
         [buyer.user_id],
-        lambda own: own.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
-        lambda own: own.post(
+        lambda: client.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
+        lambda: client.post(
             f"{LEGAL}/consent", headers=buyer.headers,
             json={"marketing_consent": True, "privacy_policy_accepted": False},
         ),
