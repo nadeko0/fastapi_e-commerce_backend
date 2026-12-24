@@ -112,6 +112,7 @@ PostgreSQL enforces strict privilege boundaries via `docker/postgres/initdb/10-a
   ```bash
   docker compose --profile migrate run --rm migrate
   ```
+  `migrate` runs the same image as the application (`ecommerce-app:local`): after a code update, run `docker compose up -d --build` first.
 
 ### Connection Pooling and Timeouts
 
@@ -119,7 +120,7 @@ Each API worker maintains two connection pools (synchronous and asynchronous):
 - Default pool size: `DB_POOL_SIZE=10`, `DB_MAX_OVERFLOW=5`, `DB_POOL_TIMEOUT=30`.
 - Size PostgreSQL `max_connections` to support peak worker concurrency: `WORKERS * 2 * (DB_POOL_SIZE + DB_MAX_OVERFLOW) + Celery`. With 4 workers, this requires at least 120 connections; `docker-compose.yml` configures `max_connections=200`.
 - Connections enforce `idle_in_transaction_session_timeout=30s`, `statement_timeout=60s`, and `connect_timeout=5s` to prevent stalled connections and leaked locks.
-- Slow queries: PostgreSQL logs every statement that runs 500 ms or longer with its duration and SQL text (`log_min_duration_statement=500ms` in `docker-compose.yml`), without the bound values (`log_parameter_max_length=0`), so no email or password hash reaches the log. Read them with `docker compose logs postgres | grep duration:`, then run the statement under `EXPLAIN ANALYZE` to see its plan.
+- Slow queries: PostgreSQL logs every statement that runs 500 ms or longer with its duration and SQL text (`log_min_duration_statement=500ms` in `docker-compose.yml`), without the bound values (`log_parameter_max_length=0`), so no email or password hash reaches the log. Read them with `docker compose logs db | grep duration:`, then run the statement under `EXPLAIN ANALYZE` to see its plan.
 - SQLAlchemy engines configure `hide_parameters=True` outside SQL debugging to prevent sensitive parameters from leaking in logs and statement errors. Database credentials in `DATABASE_URI` are safely encoded via `URL.create`.
 - Celery background workers install structured JSON logging to standard output matching the web tier.
 
@@ -129,11 +130,12 @@ Backup and restore fidelity was proven during Stage T5 verification ([reports/T5
 
 ```bash
 # Create custom-format compressed backup
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > backup_$(date +%Y%m%d_%H%M%S).dump
+backup="backup_$(date +%Y%m%d_%H%M%S).dump"
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup"
 
 # Restore into a new, empty database: the live one already has its tables
 docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" restored'
-docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d restored --exit-on-error --no-owner' < backup.dump
+docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d restored --exit-on-error --no-owner' < "$backup"
 ```
 
 > [!IMPORTANT]
@@ -151,12 +153,12 @@ Take a backup first (above), then run the `migrate` service. Revision `f180919aa
 
 ### PostgreSQL Major Upgrades (PostgreSQL 15 to 18)
 
-PostgreSQL 18 is supported: CI runs the whole suite on it, the version Compose deploys. PostgreSQL 16 and 17 were tested until 6.2.0; 15 is no longer tested. Since 6.0.0 `docker-compose.yml` builds the database from `docker/postgres/Dockerfile` (`postgres:18.6-alpine` with Alpine security updates) and mounts the `postgres_data` volume on `/var/lib/postgresql`. The official 18 image keeps cluster data in `/var/lib/postgresql/18/docker` (PGDATA) and declares `/var/lib/postgresql` as its volume; 15 used `/var/lib/postgresql/data`. A volume created by a 15 container is refused at start (the entrypoint reports the old layout), so an existing deployment moves its data with a logical dump and restore:
+PostgreSQL 18 is supported: CI runs the whole suite on it, the version Compose deploys. PostgreSQL 16 and 17 were tested until 6.2.0; 15 is no longer tested. Since 6.0.0 `docker-compose.yml` builds the database from `docker/postgres/Dockerfile` (`postgres:18.7-alpine` with Alpine security updates) and mounts the `postgres_data` volume on `/var/lib/postgresql`. The official 18 image keeps cluster data in `/var/lib/postgresql/18/docker` (PGDATA) and declares `/var/lib/postgresql` as its volume; 15 used `/var/lib/postgresql/data`. A volume created by a 15 container is refused at start (the entrypoint reports the old layout), so an existing deployment moves its data with a logical dump and restore:
 
-1. With the 5.x stack still running: `docker compose exec db pg_dumpall -U "$POSTGRES_USER" > backup.sql`.
-2. `docker compose down`, then remove the old volume (`docker volume rm <DOCKER_NETWORK_NAME>-postgres-data`, `ecommerce-postgres-data` by default) once the dump is checked.
+1. With the 5.x stack still running: `docker compose exec -T db sh -c 'pg_dumpall -U "$POSTGRES_USER"' > backup.sql`. The quotes matter: `POSTGRES_USER` is set inside the container, not in your shell, and `-T` keeps a terminal from altering the output.
+2. Check the dump: `tail -n 5 backup.sql` shows `PostgreSQL database cluster dump complete`. Only then run `docker compose down` and remove the old volume (`docker volume rm <DOCKER_NETWORK_NAME>-postgres-data`, `ecommerce-postgres-data` by default). Removing it deletes the old data.
 3. Start the 6.x stack (`docker compose up -d --build db`): the 18 container initialises an empty cluster and runs `docker/postgres/initdb` (it creates `APP_DB_USER`).
-4. Restore: `docker compose exec -T db psql -U "$POSTGRES_USER" -d postgres < backup.sql` (the role already created by the init script makes `pg_dumpall`'s CREATE ROLE for it fail harmlessly), then start the rest.
+4. Restore: `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres' < backup.sql` (the role already created by the init script makes `pg_dumpall`'s CREATE ROLE for it fail harmlessly), then start the rest.
 
 A later major (18 to 19) can use `pg_upgrade --link` inside the one volume, which is what the new layout is for.
 
@@ -164,7 +166,7 @@ A later major (18 to 19) can use `pg_upgrade --link` inside the one volume, whic
 
 Redis serves as the Celery message broker, token revocation store, password-change watermark tracker, rate limit window engine, and shopping cart cache:
 
-- **Supported Versions:** Redis 8.8, the version CI tests. The redis-py 8.1 client lists 7.2 to 8.8 as supported; versions before 8.8 are not tested here. Compose builds 8.8 from `docker/redis/Dockerfile` (the official `redis:8.8-alpine`, pinned by digest, with `apk upgrade`); CI runs the Redis-semantics tests on the same base image.
+- **Supported Versions:** Redis 8.12, the version CI tests. The redis-py 8.2 client supports 7.2 and later; versions before 8.12 are not tested here. Compose builds 8.12 from `docker/redis/Dockerfile` (the official `redis:8.12.2-alpine`, pinned by digest, with `apk upgrade`); CI runs the Redis-semantics tests on the same base image.
 - **Persistence Configuration:** Redis runs with Append-Only File persistence (`--appendonly yes`, `--appendfsync everysec`) alongside RDB snapshots.
 - **Memory Ceiling:** Memory is capped via `REDIS_MAXMEMORY` (default 256 MB) with `--maxmemory-policy noeviction`. When full, Redis refuses writes rather than evicting keys. Evicting volatile keys would invalidate token blacklists and password watermarks, resurrecting revoked sessions.
 - **Key Lifetimes:** Each key family expires on its own TTL; nothing sweeps them.
@@ -218,7 +220,7 @@ The privacy policy, terms of service, and cookie policy served by `GET /api/v1/l
 
 For one real host sized with these knobs (2 workers, per-container memory and CPU limits, measured against `docker stats`), see the table in [DEPLOYMENT.md](DEPLOYMENT.md#isolation). The defaults below are not sized for that host.
 
-Tune the following settings in `.env` based on instance resources. The defaults are the code's; `.env.example` sets `MAX_IN_FLIGHT_REQUESTS=15`, so a `.env` copied from it has that limit. With `ENVIRONMENT=development`, `WORKERS` is forced to 1 and `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` are halved (at least 5 each).
+Tune the following settings in `.env` based on instance resources. The defaults are the code's; `.env.example` sets `MAX_IN_FLIGHT_REQUESTS=15`, so a `.env` copied from it has that limit. With `ENVIRONMENT=development` the defaults of `WORKERS` and `DB_POOL_SIZE` are 1 and 5; a value that is set is kept. A value that cannot work (for example 0 workers, a pool size of 0 or `MAX_IN_FLIGHT_REQUESTS=0`) is refused at startup.
 
 | Configuration Setting | Default Value | Operational Purpose |
 |---|---|---|

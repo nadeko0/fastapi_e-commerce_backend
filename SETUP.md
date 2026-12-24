@@ -5,7 +5,7 @@ Getting a transactional e-commerce backend running locally should be predictable
 ## Prerequisites
 
 - **Python 3.13** (what CI and the image use; newer versions are not tested)
-- **uv** for dependency management, 0.13.9 is the version CI pins ([installation guide](https://docs.astral.sh/uv/getting-started/installation/))
+- **uv** for dependency management, 0.13.17 is the version CI pins ([installation guide](https://docs.astral.sh/uv/getting-started/installation/))
 - **Docker Engine** and **Docker Compose** (the `docker compose` plugin); last run with Docker Engine 29 (November 2026), older versions are not tested
 - **Git**
 - Optional: **Stripe CLI** for local webhook forwarding
@@ -63,13 +63,13 @@ Token lifetimes have defaults and are listed in `.env.example`:
 #### Environment Modes (`ENVIRONMENT`)
 
 The `ENVIRONMENT` variable dictates security constraints and runtime behavior:
-- `development`: Automatically forces `DEBUG=True` (which also turns on uvicorn's auto-reload, watching `app/` only) and `WORKERS=1`. `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` are halved with a floor of 5 (at the defaults: 5 and 5). Interactive OpenAPI documentation is enabled at `/api/v1/docs` and `/redoc`. Deployment secret strength checks are skipped.
+- `development`: Changes three defaults: `DEBUG` is on (which also turns on uvicorn's auto-reload, watching `app/` only), `WORKERS` is 1 and `DB_POOL_SIZE` is 5. A value you set is kept. In `staging` and `production`, `DEBUG=True` is ignored with a warning. Interactive OpenAPI documentation is enabled at `/api/v1/docs` and `/redoc`. Deployment secret strength checks are skipped.
 - `test`: For a non-production environment without the development overrides (pytest itself runs as `development` unless `ENVIRONMENT` is already set). Allows `LOG_LEVEL=DEBUG`, skips production secret checks, and maintains interactive documentation.
 - `staging` and `production`: Enforces strict production deployment gates in `Settings.check_deployment_settings`. Forbids `LOG_LEVEL=DEBUG`, requires `BCRYPT_ROUNDS >= 12`, enforces `PAYMENT_PROVIDER=stripe`, `EMAIL_PROVIDER=smtp` and `SMTP_TLS_VERIFY=true`, mandates non-placeholder secrets meeting minimum length requirements, and requires `FRONTEND_URL` to start with `https://`. In `production`, interactive documentation (`/api/v1/docs`, `/redoc`, and `/api/v1/openapi.json`) is disabled (returns 404).
 
 ### 3. Running Services Locally
 
-Supported servers: PostgreSQL 18 (what CI tests and `docker-compose.yml` runs; 16 and 17 were tested until 6.2.0) and Redis 8.8 (what CI tests and `docker-compose.yml` runs). The redis-py 8.1 client lists Redis 7.2 to 8.8 as supported, but versions before 8.8 are not tested here.
+Supported servers: PostgreSQL 18 (what CI tests and `docker-compose.yml` runs; 16 and 17 were tested until 6.2.0) and Redis 8.12 (what CI tests and `docker-compose.yml` runs). The redis-py 8.2 client supports Redis 7.2 and later, but versions before 8.12 are not tested here.
 
 Start local PostgreSQL and Redis servers, then run database migrations:
 
@@ -101,7 +101,7 @@ Docker Compose provides a complete, isolated environment matching production top
 
 `docker-compose.yml` does not set the service host names. In `.env`, set `POSTGRES_SERVER=db` and `REDIS_HOST=redis` before `docker compose up`; the `localhost` values are for running on the host. `REDIS_PASSWORD` is strictly required (`:?` expansion prevents starting unauthenticated).
 
-The `db` and `redis` services are built locally from `docker/postgres/Dockerfile` and `docker/redis/Dockerfile`: the official PostgreSQL 18 and Redis 8.8 Alpine images (pinned by digest) with `apk upgrade` applied, so `docker compose up --build` is the way to start them. A PostgreSQL data volume created by a 5.x stack (PostgreSQL 15) is refused by the 18 image; the dump-and-restore procedure is in "PostgreSQL Major Upgrades" in [docs/OPERATIONS.md](docs/OPERATIONS.md#postgresql-major-upgrades-postgresql-15-to-18).
+The `db` and `redis` services are built locally from `docker/postgres/Dockerfile` and `docker/redis/Dockerfile`: the official PostgreSQL 18 and Redis 8.12 Alpine images (pinned by digest) with `apk upgrade` applied, so `docker compose up --build` is the way to start them. A PostgreSQL data volume created by a 5.x stack (PostgreSQL 15) is refused by the 18 image; the dump-and-restore procedure is in "PostgreSQL Major Upgrades" in [docs/OPERATIONS.md](docs/OPERATIONS.md#postgresql-major-upgrades-postgresql-15-to-18).
 
 PostgreSQL implements role separation via `docker/postgres/initdb/10-app-role.sh`:
 - `POSTGRES_USER`: Superuser and schema owner. Owns the tables and executes schema migrations.
@@ -127,6 +127,8 @@ Because the `api` container runs under the unprivileged `APP_DB_USER` role, it c
 ```bash
 docker compose --profile migrate run --rm migrate
 ```
+
+`api`, `celery-worker`, `celery-beat` and `migrate` run one image, `ecommerce-app:local`, which `up` does not rebuild for the `migrate` profile. After updating the code, run `docker compose up -d --build` before this command, so that the migrations come from the same code as the application.
 
 > [!WARNING]
 > Never attempt to run `docker compose exec api alembic upgrade head`. The runtime application role has no DDL permissions, and Alembic will fail with a PostgreSQL permission denied error.

@@ -68,13 +68,14 @@ internet
 
 - The api is **not** on the `proxy` network, so a compromised api cannot reach the other services.
 - Postgres and Redis publish no port and have no route to the internet.
-- No container mounts `docker.sock`, none is privileged, the application containers run with `cap_drop: ALL` and `no-new-privileges`.
-- Every container has `mem_limit`, `cpus` and `pids_limit`. The numbers come from a local load run on 2 vCPUs (peaks: api 168, worker 181, beat 95, db 62, redis 9 MiB; the working notes of that run are not in this repository) and from the first minutes on the server, where the api was resident at 247 MiB, so its limit was raised from 320 to 384 MiB. A measurement after a day is still to be made ([Watching it](#watching-it)):
+- No container mounts `docker.sock`, none is privileged, the application containers run with `cap_drop: ALL` and `no-new-privileges`; `db` and `redis` drop all capabilities except those their entrypoints need.
+- Every container has a read-only root filesystem: it can write to its volumes and tmpfs mounts only. The api keeps 10 log files of 10 MB (the audit events are in them), the others 3.
+- Every container has `mem_limit`, `cpus` and `pids_limit`. The numbers come from a local load run on 2 vCPUs (peaks: api 168, worker 181, beat 95, db 62, redis 9 MiB; the working notes of that run are not in this repository) and from the first minutes on the server, where the api was resident at 247 MiB, so its limit was raised from 320 to 384 MiB. The worker's limit was raised from 256 to 320 MiB because 253 MiB were in use on an idle stack (each healthcheck starts a second Celery process; it runs every 60 s). A measurement after a day is still to be made ([Watching it](#watching-it)):
 
 | Container | Memory | CPUs |
 |---|---|---|
 | api (2 workers) | 384 MiB | 0.75 |
-| celery-worker (concurrency 1) | 256 MiB | 0.5 |
+| celery-worker (concurrency 1) | 320 MiB | 0.5 |
 | celery-beat | 160 MiB | 0.1 |
 | db | 256 MiB | 0.4 |
 | redis (maxmemory 64 MiB) | 96 MiB | 0.1 |
@@ -116,7 +117,7 @@ GitHub: create the `production` environment (required reviewer, deployment tags 
 
 1. Bump the version in `pyproject.toml` and write the `CHANGELOG.md` entry, merge to `main`, wait for CI.
 2. `git tag vX.Y.Z <commit on main> && git push origin vX.Y.Z`.
-3. Open the run in the Actions tab; when `deploy` asks, check the diff of `.env.example` and `deploy/compose.prod.yml` against the previous tag (see the next two sections), then Approve.
+3. The `build` job scans the image with Trivy and pushes it only without a fixable HIGH or CRITICAL finding. A weekly workflow (`scheduled-scan.yml`) scans the latest released image and the PostgreSQL and Redis images of `compose.prod.yml`. Open the run in the Actions tab; when `deploy` asks, check the diff of `.env.example` and `deploy/compose.prod.yml` against the previous tag (see the next two sections), then Approve.
 4. Watch the log. It ends with `deployed vX.Y.Z`, or with the reason it did not.
 
 Exit codes of the deploy step: `0` deployed; `1` failed and the previous version is serving (or the migration failed and nothing was started); `2` the command was refused (not `vX.Y.Z <sha256>`); `3` the rollback also failed, manual action needed; `4` `compose.prod.yml` on the server differs from the release's, nothing was changed.
@@ -214,7 +215,7 @@ To take the route away, remove the `api.nadeko.dev` block from the Caddyfile, `c
 
 ## Stripe webhook
 
-Registered once in the Stripe **test** (sandbox) account: `https://api.nadeko.dev/api/v1/orders/webhooks/stripe`, with the 16 event types the handlers act on: `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refunded` and `charge.dispute.created`, `.updated`, `.closed`, `.funds_reinstated`, `.funds_withdrawn`. The signing secret is shown only in the response that creates the endpoint; it goes into the server's `.env` as `STRIPE_WEBHOOK_SECRET` (never printed, never committed), and the api, worker and beat are recreated so they read it:
+Registered once in the Stripe **test** (sandbox) account: `https://api.nadeko.dev/api/v1/orders/webhooks/stripe`, for the event types the handlers act on. There are 18; the endpoint was registered with the first 16 below, so add the two `radar.early_fraud_warning.*` types if it does not have them (without them no early fraud warning is received): `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refunded` and `charge.dispute.created`, `.updated`, `.closed`, `.funds_reinstated`, `.funds_withdrawn`, then `radar.early_fraud_warning.created` and `radar.early_fraud_warning.updated`. The signing secret is shown only in the response that creates the endpoint; it goes into the server's `.env` as `STRIPE_WEBHOOK_SECRET` (never printed, never committed), and the api, worker and beat are recreated so they read it:
 
 ```bash
 # on the machine with the Stripe CLI (logged in to the test account): -d "enabled_events[]=<type>" once per type above

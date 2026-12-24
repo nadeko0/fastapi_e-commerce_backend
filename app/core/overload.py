@@ -7,16 +7,13 @@ from app.core.probes import PROBE_PATHS
 class InFlightLimitMiddleware:
     """Reject requests with 503 once too many are already being processed.
 
-    Without a bound, overload does not degrade this app, it stops it: every
-    request in progress holds pooled database connections until its
-    dependencies are torn down, and once more requests are in flight than the
-    pool has connections, the event loop blocks waiting for one that only the
-    loop itself could release (measured under locust - see
-    docs/PERFORMANCE.md and docs/reports/load-testing-3x.md). Nothing is
-    answered until pool_timeout, 30 seconds later.
+    Without a bound, requests beyond what the connection pool can serve wait
+    for a connection, up to pool_timeout (30 seconds). The limit was first
+    measured on synchronous data access, where that wait blocked the event
+    loop and stopped the app (docs/reports/load-testing-3x.md).
 
-    Capping in-flight requests below what the pool can serve keeps that from
-    ever happening: the request that would have tipped the worker over gets
+    Capping in-flight requests below what the pool can serve keeps the queue
+    from forming: the request that would have tipped the worker over gets
     an immediate 503 with Retry-After instead, and everyone already inside
     is served at normal speed. A request holds at most one async connection
     (get_current_user and the route share the request's DbSession), so the
