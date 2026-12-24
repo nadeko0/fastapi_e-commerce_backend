@@ -1,6 +1,6 @@
 """
 An Idempotency-Key expires after IDEMPOTENCY_KEY_TTL_HOURS
-(draft-ietf-httpapi-idempotency-key-header-08, section 2.3: "The resource
+(draft-ietf-httpapi-idempotency-key-header-09, section 2.3: "The resource
 SHOULD define such expiration policy and publish it in the documentation").
 
 Inside the TTL a key replays (same request) or is answered 422 (another

@@ -1,11 +1,10 @@
 """
 Request fingerprint for the Idempotency-Key endpoints.
 
-draft-ietf-httpapi-idempotency-key-header-08, section 2.4: "An idempotency
-fingerprint MAY be used in conjunction with an idempotency key to determine
-the uniqueness of a request. Such a fingerprint is generated from request
-payload data by the resource." Section 2.7: a key reused with a different
-request payload SHOULD be answered with 422.
+draft-ietf-httpapi-idempotency-key-header-09, section 2.4: a resource may
+store a fingerprint of the request payload with the key, to detect a key
+reused with a different request. Section 2.7: such a request is answered
+with 422.
 
 The fingerprint is stored next to the key (orders.idempotency_fingerprint,
 payments.idempotency_fingerprint). A row stored before the column existed has
@@ -69,11 +68,15 @@ def ensure_same_request(stored: str | None, fingerprint: str) -> None:
         )
 
 
+# The draft makes the value a quoted Structured Field string (section 2.1). It
+# is not parsed as one: clients already send bare keys, as Stripe's API takes.
+_OPAQUE_KEY = " An opaque string, compared exactly as sent: quotes around it are part of the key."
+
 ORDER_KEY_HEADER_DESCRIPTION_TEMPLATE = (
     "Unique per checkout attempt; resend the same value when retrying. A key is "
     "honoured for {hours} hours after the request that first used it; after that "
     "the same value is treated as a new key."
-)
+) + _OPAQUE_KEY
 
 PAYMENT_KEY_HEADER_DESCRIPTION = (
     "Unique per payment attempt; resend the same value when retrying. The key is "
@@ -81,14 +84,14 @@ PAYMENT_KEY_HEADER_DESCRIPTION = (
     "expiring; an unresolved (unknown) attempt is retried at the provider for up "
     "to 23 hours (after that, retries return 409 payment-attempt-unresolved); a "
     "failed attempt needs a new key."
-)
+) + _OPAQUE_KEY
 
 REFUND_KEY_HEADER_DESCRIPTION = (
     "Unique per refund; resend the same value when retrying. The request is "
     "recorded locally before calling the payment provider so retries reuse the "
     "same amount; an unresolved attempt is retried at the provider for up to "
     "23 hours (after that, retries return 409 payment-attempt-unresolved)."
-)
+) + _OPAQUE_KEY
 
 
 def order_key_header_description() -> str:
