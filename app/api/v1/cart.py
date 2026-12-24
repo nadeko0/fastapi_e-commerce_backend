@@ -455,7 +455,8 @@ async def get_user_cart(
         409: {
             "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line "
                            "would exceed the stock), the product has variants and no variant_id was sent, "
-                           "or the cart already holds CART_MAX_LINES (100 by default) different items",
+                           "or the cart already holds CART_MAX_LINES (100 by default; for a guest "
+                           "GUEST_CART_MAX_LINES, 20) different items",
             "model": InsufficientStockProblem | ProblemSchema,
         },
         404: {"description": "Product not found or inactive, or variant_id doesn't belong to product_id / isn't active"},
@@ -486,7 +487,7 @@ async def add_to_cart(
     The quantity of a line cannot go above the stock of the product (or of
     the variant, when `variant_id` is sent); a product that has active
     variants can only be added with one. A cart holds at most CART_MAX_LINES
-    (100 by default) different lines.
+    (100 by default) different lines, a guest's GUEST_CART_MAX_LINES (20).
 
     The fields (`product_id`, optional `quantity` (default 1) and `variant_id`)
     go in the JSON body."""

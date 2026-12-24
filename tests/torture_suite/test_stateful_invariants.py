@@ -639,6 +639,7 @@ def _no_holding_limits(monkeypatch):
 
 def test_cart_world_matches_its_model(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "CART_MAX_LINES", CART_MAX_LINES)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", CART_MAX_LINES)
     CartWorld.shop = Shop(client, db_session)
     SEEN.clear()
     try:
@@ -1468,6 +1469,7 @@ def test_merge_at_login_sums_overlaps_appends_and_keeps_lines_beyond_the_cap(cli
     Lines beyond the cap stay in the guest cart under its cookie; with none
     left, the guest cart and its cookie are gone."""
     monkeypatch.setattr(settings, "CART_MAX_LINES", 3)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", 3)
     shop = Shop(client, db_session)
     products = [make_product(db_session, "1.25", 50) for _ in range(5)]
     lines = st.dictionaries(st.integers(0, 4), st.integers(1, 7), max_size=3)

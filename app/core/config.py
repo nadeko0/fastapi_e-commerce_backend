@@ -292,12 +292,17 @@ class Settings(BaseSettings):
     # its identifier, and it only has to last until the visitor logs in.
     REDIS_GUEST_CART_TTL_DAYS: int = Field(7, ge=1)
     # The most distinct lines (product, or product + variant) a cart can
-    # hold, for an account and for a guest alike. It bounds the size of the
+    # hold for an account. It bounds the size of the
     # Redis value and of the IN list in the catalog query that prices a
-    # cart, both of which an anonymous caller could otherwise grow without
-    # limit. Far above what a real basket contains; quantities per line are
+    # cart, both of which a caller could otherwise grow without limit. Far above what a real basket contains; quantities per line are
     # bounded by stock, not by this.
     CART_MAX_LINES: int = Field(100, ge=1)
+    # The same for a guest. Lower, because anyone can create guest carts and
+    # they share Redis with the logins and the Celery queue. At 20 lines a cart
+    # takes about 2.5 KB, so the RATE_LIMIT_GUEST_CART an address may open in
+    # REDIS_GUEST_CART_TTL_DAYS stay below the 64 MB Redis of the demo server:
+    # raising one of the three needs a look at the others.
+    GUEST_CART_MAX_LINES: int = Field(20, ge=1)
     # Whether the guest cart cookie is sent with the Secure attribute (and,
     # with it, under the __Host- name prefix). True everywhere a browser
     # reaches the API over https, which is everywhere but a developer's
