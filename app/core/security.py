@@ -509,7 +509,7 @@ async def rotate_refresh_token(token: str, db: AsyncSession) -> tuple[str, str]:
         # Unknown jti or a replay of an already-rotated token: burn the rest
         # of the chain either way; if it was not tracked this is a no-op.
         audit("refresh.replay", level=logging.WARNING, user_id=user_id)
-        await async_redis_service.revoke_refresh_family(family)
+        await async_redis_service.revoke_refresh_family(family, user_id)
         raise RefreshTokenError("Refresh token already used or invalid")
 
     return create_access_token(user_id, session=family), new_refresh_token
@@ -530,7 +530,9 @@ async def revoke_refresh_token(token: str) -> bool:
         return True
     family = payload.get("family")
     if family:
-        return await async_redis_service.revoke_refresh_family(family)
+        return await async_redis_service.revoke_refresh_family(
+            family, user_id_from_subject(payload.get("sub"))
+        )
     return True
 
 
@@ -597,7 +599,7 @@ async def logout(access_token: str, refresh_token: str | None = None) -> None:
     if refresh_token:
         if not await revoke_refresh_token(refresh_token):
             raise RevocationUnavailable("refresh token family not revoked")
-        if session is not None and not await async_redis_service.revoke_refresh_family(session):
+        if session is not None and not await async_redis_service.revoke_refresh_family(session, user_id):
             raise RevocationUnavailable("refresh token family of the session not revoked")
     elif user_id is not None:
         if not await async_redis_service.revoke_user_refresh_families(user_id):

@@ -476,7 +476,7 @@ class RedisService:
             self._handle_redis_error(f"consume_refresh_token: {str(e)}")
             return None
 
-    def revoke_refresh_family(self, family_id: str) -> bool:
+    def revoke_refresh_family(self, family_id: str, user_id: int | None) -> bool:
         """Revoke every jti ever issued in a rotation chain - used on reuse
         detection (stolen-token signal) and on logout."""
         try:
@@ -493,6 +493,7 @@ class RedisService:
                 keys = [f"refresh_active:{jti}" for jti in members]
                 self._redis.delete(*keys)
             self._redis.delete(family_key)
+            self._redis.srem(f"refresh_user:{user_id}", family_id)
             return True
         except RedisError as e:
             self._handle_redis_error(f"revoke_refresh_family: {str(e)}")
@@ -506,7 +507,7 @@ class RedisService:
         try:
             user_key = f"refresh_user:{user_id}"
             for family_id in cast(set[str], self._redis.smembers(user_key)):
-                if not self.revoke_refresh_family(family_id):
+                if not self.revoke_refresh_family(family_id, user_id):
                     return False
             self._redis.delete(user_key)
             return True
