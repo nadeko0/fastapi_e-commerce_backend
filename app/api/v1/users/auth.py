@@ -178,13 +178,11 @@ async def register_user(
         logger.info("Registration mail not sent: this address had its share")
     elif new_email:
         verification_token = generate_email_verification_token(new_email)
-        logger.info("Queuing welcome email for user %s", new_user_id)
         background_tasks.add_task(
             send_welcome_email,
             new_email,
             verification_token
         )
-        logger.info("Welcome email task queued for user %s", new_user_id)
     elif existing_email:
         # To the address on the account, which may differ in case from
         # the one typed.
@@ -268,7 +266,6 @@ async def resend_verification_email(
         raise too_many_requests("Too many verification emails", retry_after)
 
     verification_token = generate_email_verification_token(current_user.email)
-    logger.info("Queuing verification email resend for user %s", current_user.id)
     background_tasks.add_task(
         send_email_verification,
         current_user.email,
@@ -395,7 +392,6 @@ async def login(
     )
     await db.commit()
 
-    logger.info("Generating tokens for user %s", user_id)
     session = str(uuid.uuid4())
     access_token = create_access_token(user_id, session=session)
     try:
@@ -422,7 +418,6 @@ async def login(
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    logger.info("Tokens generated for user %s", user_id)
     audit("login.succeeded", user_id=user_id)
 
     # The cart the visitor filled before logging in becomes part of the

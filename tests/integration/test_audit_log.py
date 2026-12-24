@@ -180,6 +180,16 @@ def test_a_refused_reset_token_is_logged(client, audit_log, valid_registration_p
     _no_secrets(audit_log, "made-up", spent)
 
 
+@pytest.mark.parametrize("headers", [{}, {"Stripe-Signature": "t=1,v1=f0f0f0"}], ids=["unsigned", "mis-signed"])
+def test_a_webhook_with_a_bad_signature_is_a_warning(client, audit_log, headers):
+    response = client.post("/api/v1/orders/webhooks/stripe", content=b'{"id": "evt_forged"}', headers=headers)
+
+    assert response.status_code == 400
+    [event] = _events(audit_log, "webhook.signature_refused")
+    assert event.levelno == logging.WARNING
+    _no_secrets(audit_log, "evt_forged", "f0f0f0")
+
+
 def test_a_wrong_password_on_erasure_is_a_login_failed_event(client, audit_log, valid_registration_payload):
     user = _register(client, valid_registration_payload)
     token = _login(client, user.email, valid_registration_payload["password"]).json()["access_token"]

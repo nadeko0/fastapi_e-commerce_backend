@@ -9,6 +9,7 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1.orders._router import router
+from app.core.audit import audit
 from app.core.config import settings
 from app.core.dependencies import DbSession, Provider
 from app.schemas.order import StripeWebhookAck
@@ -78,6 +79,7 @@ async def stripe_webhook(
     except SignatureVerificationError:
         # Reject outright - never trust an unsigned/mis-signed payload,
         # and never let it touch any order/payment state.
+        audit("webhook.signature_refused", level=logging.WARNING)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid webhook signature",
