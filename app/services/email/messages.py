@@ -8,11 +8,11 @@ import app.services.email as email
 from app.core.clock import as_utc, utc_now
 from app.core.config import settings
 from app.models.order import Order
-from app.models.product import Product
 from app.services.email.templates import render
 
 if TYPE_CHECKING:
     from app.schemas.order import OrderResponse
+    from app.services.stock_alerts import LowStock
 
 # The pages the frontend must serve: the links in the verification and
 # reset emails open them, and each reads the token from its query string
@@ -142,7 +142,7 @@ def send_order_cancellation_email(
     )
 
 
-def send_low_stock_alert_email(to_email: str, products: Sequence[Product]) -> bool:
+def send_low_stock_alert_email(to_email: str, products: Sequence["LowStock"]) -> bool:
     # product.name is admin-entered and unvalidated for markup; the Jinja2
     # template autoescapes it before rendering into the HTML alert email
     # (defense in depth, mirrors the order-confirmation and welcome emails).
