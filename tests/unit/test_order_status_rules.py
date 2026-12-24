@@ -166,6 +166,12 @@ def _stock(db, *rows):
     return tuple(db.get(type(row), row.id).stock_quantity for row in rows)
 
 
+def _after_cancelling(status):
+    if status == OrderStatus.SENT:  # the goods are not in the shop
+        return PRODUCT_STOCK, VARIANT_STOCK, OTHER_STOCK
+    return PRODUCT_STOCK + PRODUCT_LINE, VARIANT_STOCK + VARIANT_LINE, OTHER_STOCK
+
+
 @pytest.mark.parametrize("status", list(OrderStatus), ids=lambda s: s.value)
 def test_cancel_and_restock_from_every_status(db_session, status):
     order, product, variant, other = _order(db_session, status)
@@ -181,9 +187,7 @@ def test_cancel_and_restock_from_every_status(db_session, status):
         assert cancelled is True
         assert order.status == X
         assert order.updated_at == placed_at + timedelta(minutes=5)
-        assert _stock(db_session, product, variant, other) == (
-            PRODUCT_STOCK + PRODUCT_LINE, VARIANT_STOCK + VARIANT_LINE, OTHER_STOCK
-        )
+        assert _stock(db_session, product, variant, other) == _after_cancelling(status)
     else:
         assert cancelled is False
         assert order.status == status
@@ -204,9 +208,7 @@ def test_stock_comes_back_once_however_often_the_order_is_cancelled(db_session, 
         db_session.commit()
 
     assert outcomes == [True, False, False]
-    assert _stock(db_session, product, variant, other) == (
-        PRODUCT_STOCK + PRODUCT_LINE, VARIANT_STOCK + VARIANT_LINE, OTHER_STOCK
-    )
+    assert _stock(db_session, product, variant, other) == _after_cancelling(status)
 
 
 @pytest.mark.parametrize("payment_status", list(StoredPaymentStatus), ids=lambda s: s.value)

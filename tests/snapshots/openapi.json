@@ -9272,7 +9272,7 @@
     },
     "/api/v1/admin/stats": {
       "get": {
-        "description": "Retrieve order/revenue statistics and popular products for a time period.\n\nOnly orders that are paid and not cancelled, created within the period,\nare counted. The result is cached for 5 minutes, so it can lag behind\nnew payments. `popular_products` lists up to 10 products by quantity\nsold.",
+        "description": "Retrieve order/revenue statistics and popular products for a time period.\n\nOnly orders that are paid and not cancelled, created within the period,\nare counted. `total_revenue` is what was kept: refunds and lost disputes\nare taken off. `average_order_value` and the revenue of a product are at\nthe prices ordered, refunds included. The result is cached for 5 minutes, so it can lag behind\nnew payments. `popular_products` lists up to 10 products by quantity\nsold.",
         "operationId": "get_statistics",
         "parameters": [
           {
@@ -15423,7 +15423,7 @@
     },
     "/api/v1/orders/{order_id}/status": {
       "put": {
-        "description": "Transition an order to a new status (admin only).\n\nAllowed moves: new to confirmed or cancelled, confirmed to processing or\ncancelled, processing to sent or cancelled, sent to delivered or\ncancelled; delivered and cancelled are final. Moving an order to\nconfirmed, processing, sent or delivered needs payment_status paid.\nAn order whose payment is disputed is on hold: it cannot be moved on,\nonly cancelled. Cancelling returns the stock and closes the order's open\npayment attempts at the provider; a paid order is not refunded by it\n(use the refund route).",
+        "description": "Transition an order to a new status (admin only).\n\nAllowed moves: new to confirmed or cancelled, confirmed to processing or\ncancelled, processing to sent or cancelled, sent to delivered or\ncancelled; delivered and cancelled are final. Moving an order to\nconfirmed, processing, sent or delivered needs payment_status paid.\nAn order whose payment is disputed is on hold: it cannot be moved on,\nonly cancelled. Cancelling returns the stock (not that of an order already\nsent: correct it when the parcel is back) and closes the order's open\npayment attempts at the provider; a paid order is not refunded by it\n(use the refund route), and the reconciliation reports it until it is.",
         "operationId": "update_order_status",
         "parameters": [
           {

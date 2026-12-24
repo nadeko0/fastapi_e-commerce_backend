@@ -15,7 +15,7 @@ from app.core.idempotency import REFUND_KEY_HEADER_DESCRIPTION
 from app.core.openapi import RETRY_AFTER_HEADER
 from app.models.order import Order
 from app.models.payment import Payment
-from app.models.payment_ledger import PaymentDispute, PaymentRefund
+from app.models.payment_ledger import PaymentDispute, PaymentRefund, RefundAttempt
 from app.schemas.common import Int32
 from app.schemas.order import (
     OrderPayment,
@@ -112,8 +112,6 @@ async def refund_payment(
             detail="Order not found"
         )
 
-    payment_row = await _refundable_charge(db, order)
-
     # Send exactly what the caller requested (None when omitted, cents when
     # explicit): Stripe's POST /v1/refunds refunds the remaining refundable
     # amount when `amount` is omitted (https://docs.stripe.com/api/refunds/create),
@@ -122,6 +120,11 @@ async def refund_payment(
     refund_amount_cents = (
         _decimal_to_cents(refund_request.amount) if refund_request.amount is not None else None
     )
+    replayed = await _replay_refund(db, order, idempotency_key, refund_amount_cents)
+    if replayed is not None:
+        return replayed
+
+    payment_row = await _refundable_charge(db, order)
     lost_dispute_cents = await db.run_sync(_lost_dispute_amount, payment_row)
 
     # Record the attempt and commit before waiting on the provider (see the
@@ -169,9 +172,12 @@ async def refund_payment(
     attempt.refund_id = refund.id
     order.updated_at = utc_now()
     await db.commit()
+    return _refund_response(order, payment_row, refund_row)
 
+
+def _refund_response(order: Order, payment_row: Payment, refund_row: PaymentRefund) -> RefundResponse:
     return RefundResponse(
-        id=refund.id,
+        id=refund_row.refund_id,
         order_id=order.id,
         amount=_cents_to_decimal(refund_row.amount),
         # The charge's own code, as on the order and the payment: Stripe
@@ -183,6 +189,41 @@ async def refund_payment(
         # already reported, says where the refund is now.
         status=refund_row.status,
         payment_status=order.payment_status,
+    )
+
+
+async def _replay_refund(
+    db: DbSession, order: Order, idempotency_key: str, amount: int | None
+) -> RefundResponse | None:
+    """The answer to a key whose refund is already recorded, whatever the order
+    has become since: a full refund leaves it "refunded", which refuses a new
+    one. Not asked of the provider, which forgets a key after 24 hours and
+    would then refund a second time."""
+    found = (await db.execute(
+        select(RefundAttempt, PaymentRefund, Payment)
+        .join(Payment, Payment.id == RefundAttempt.payment_id)
+        .join(PaymentRefund, PaymentRefund.refund_id == RefundAttempt.refund_id)
+        .where(
+            Payment.order_id == order.id,
+            # A flagged charge is refunded by its own admin route.
+            Payment.requires_manual_review.is_(False),
+            RefundAttempt.idempotency_key == idempotency_key,
+        )
+        .limit(1)
+    )).first()
+    if found is None:
+        return None
+    attempt, refund_row, payment_row = found
+    if attempt.amount != amount:
+        raise _refund_key_reused()
+    return _refund_response(order, payment_row, refund_row)
+
+
+def _refund_key_reused() -> Problem:
+    return Problem(
+        http_status.HTTP_409_CONFLICT,
+        type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
+        detail="Idempotency key already used with different refund parameters",
     )
 
 
@@ -255,11 +296,7 @@ async def _create_refund(
             headers={"Retry-After": "5"},
         ) from e
     except IdempotencyError:
-        raise Problem(
-            http_status.HTTP_409_CONFLICT,
-            type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
-            detail="Idempotency key already used with different refund parameters",
-        ) from None
+        raise _refund_key_reused() from None
     except (CardError, InvalidRequestError) as e:
         # The provider's wording is for developers (it names objects, ids and
         # amounts of its own): logged, and answered in ours.

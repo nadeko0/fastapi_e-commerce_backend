@@ -100,9 +100,10 @@ async def update_order_status(
     cancelled; delivered and cancelled are final. Moving an order to
     confirmed, processing, sent or delivered needs payment_status paid.
     An order whose payment is disputed is on hold: it cannot be moved on,
-    only cancelled. Cancelling returns the stock and closes the order's open
+    only cancelled. Cancelling returns the stock (not that of an order already
+    sent: correct it when the parcel is back) and closes the order's open
     payment attempts at the provider; a paid order is not refunded by it
-    (use the refund route)."""
+    (use the refund route), and the reconciliation reports it until it is."""
 
     new_status = body.status
 

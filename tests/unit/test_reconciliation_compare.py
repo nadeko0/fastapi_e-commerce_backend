@@ -159,6 +159,7 @@ def test_snapshot_payment_preserves_payment_fields():
         currency="USD",
         refunds=[dummy_refund],
         disputes=[dummy_dispute],
+        order=SimpleNamespace(status="new"),
     )
     snap = snapshot_payment(dummy_payment)
     assert snap.id == 42

@@ -288,6 +288,10 @@ def cancel_order_and_restock(db: Session, order: Order) -> bool:
     counters). Without this, every cancelled order would leak its quantity
     out of stock_quantity forever.
 
+    An order already sent returns nothing: its goods are with the carrier or
+    the customer, and would be sold again while they are not in the shop. An
+    admin puts them back into stock when the parcel is back.
+
     Returns False, changing nothing, when the order cannot be cancelled
     from its current status - in particular when it already is cancelled,
     which is what keeps stock from being returned twice. That check is only
@@ -298,8 +302,11 @@ def cancel_order_and_restock(db: Session, order: Order) -> bool:
     if not is_valid_status_transition(order.status, OrderStatus.CANCELLED):
         return False
 
+    was_sent = order.status == OrderStatus.SENT
     order.status = OrderStatus.CANCELLED
     order.updated_at = utc_now()
+    if was_sent:
+        return True
     # Relative UPDATEs (stock = stock + n), not read-modify-write on the ORM
     # objects: concurrent checkouts decrement the same rows. The rows are
     # locked in the order create_order locks them first.
