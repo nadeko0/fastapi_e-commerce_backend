@@ -276,6 +276,10 @@ class NewPassword(RequestBody):
         return validate_new_password(v)
 
 
+class PasswordChange(NewPassword):
+    current_password: str = Field(..., min_length=1)
+
+
 class PasswordResetConfirm(TokenBody, NewPassword):
     """Body of the reset-by-token route: the token proves the right to set
     a password, so the current one is not sent. Both travel in the body:

@@ -63,6 +63,10 @@ TEMPLATE_CONTEXTS = {
         "expire_minutes": 30,
         "project_name": XSS_PAYLOAD,
     },
+    "password_changed.html": {
+        "project_name": XSS_PAYLOAD,
+        "changed_at": "2026-01-01 00:00:00 UTC",
+    },
     "gdpr_deletion_confirmation.html": {
         "request_id": XSS_PAYLOAD,
         "requested_at": "2026-01-01 00:00:00 UTC",
