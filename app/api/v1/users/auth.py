@@ -19,6 +19,7 @@ from app.api.v1.users._common import _user_by_email
 from app.api.v1.users._router import router
 from app.core.audit import audit
 from app.core.clock import utc_now
+from app.core.config import settings
 from app.core.dependencies import BearerToken, Cache, CurrentUser, DbSession
 from app.core.openapi import CLEAR_GUEST_CART_COOKIE_RESPONSE
 from app.core.rate_limit import (
@@ -154,7 +155,10 @@ async def register_user(
         # The email (in any case: see uq_users_email_lower) has an account.
         await db.rollback()
         existing = await _user_by_email(db, user_in.email)
-        existing_email = existing.email if existing else None
+        if existing is None:
+            # Some other constraint: a 202 here would lose the registration.
+            raise
+        existing_email = existing.email
         new_email = None
     # Nothing below touches `db`. Closing here returns the connection now
     # instead of leaving it to FastAPI's post-return dependency teardown -
@@ -393,7 +397,8 @@ async def login(
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer"
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
 @router.post(
@@ -441,7 +446,8 @@ async def refresh_access_token(
     return Token(
         access_token=new_access_token,
         refresh_token=new_refresh_token,
-        token_type="bearer"
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
 # One shared default: pydantic models are mutable, so a call in the signature is

@@ -212,14 +212,17 @@ def _nested_dict(levels: int):
     return value
 
 
-def test_json_nested_up_to_the_depth_limit_is_accepted(world):
+def test_json_nested_up_to_the_depth_limit_is_not_too_deep(world):
     # The deepest container of a value nested MAX_JSON_DEPTH times sits at
-    # depth MAX_JSON_DEPTH; one level more is a 422 of type too_deep.
+    # depth MAX_JSON_DEPTH; one level more is a 422 of type too_deep. At the
+    # limit the filter reads the value, and refuses it for being an object.
     at_limit = world.client.get(
         f"{API}/products",
         params={"characteristics": json.dumps(_nested_dict(MAX_JSON_DEPTH + 1))},
     )
-    assert at_limit.status_code == 200, at_limit.text
+    assert at_limit.status_code == 422, at_limit.text
+    assert "string_type" in [error["type"] for error in at_limit.json()["errors"]]
+    assert "too_deep" not in [error["type"] for error in at_limit.json()["errors"]]
 
     too_deep = world.client.get(
         f"{API}/products",

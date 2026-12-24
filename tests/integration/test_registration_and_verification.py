@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from freezegun import freeze_time
+from sqlalchemy import event
 
 from app.core.config import settings
 from app.core.security import (
@@ -111,6 +112,20 @@ def test_invalid_registrations_are_422_and_create_nothing(client, db_session, ov
     response = client.post(f"{USERS}/register", json=_registration(**overrides))
 
     assert response.status_code == 422
+    assert db_session.query(User).count() == 0
+
+
+def test_a_broken_constraint_other_than_the_email_is_not_answered_as_accepted(client, db_session):
+    # Only a taken email may end in the same 202 as a new account.
+    def break_the_insert(mapper, connection, user):
+        user.role = "nobody"  # ck_user_role
+
+    event.listen(User, "before_insert", break_the_insert)
+    try:
+        response = client.post(f"{USERS}/register", json=_registration())
+    finally:
+        event.remove(User, "before_insert", break_the_insert)
+    assert response.status_code == 500
     assert db_session.query(User).count() == 0
 
 

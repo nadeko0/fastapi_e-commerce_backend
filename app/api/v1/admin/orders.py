@@ -4,7 +4,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Query
 from fastapi import status as http_status
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, BeforeValidator, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -47,6 +47,19 @@ PaymentStatusFilter = Annotated[
     Annotated[str, Field(json_schema_extra={"enum": [s.value for s in PaymentStatus]})] | None,
     Query(description="Payment status (case-insensitive)."),
 ]
+
+
+def _refuse_unix_time(value: Any) -> Any:
+    try:
+        float(value)
+    except ValueError:
+        return value
+    raise ValueError("must be an ISO 8601 date and time, not a number")
+
+
+# Pydantic reads a number as seconds since 1970, so a mistyped filter such as
+# start_date=2026 matched every order instead of failing.
+IsoDatetime = Annotated[AwareDatetime, BeforeValidator(_refuse_unix_time)]
 
 
 # The columns the admin order list can be sorted by. sort_by used to accept
@@ -99,10 +112,10 @@ async def list_orders(
     # hence the http_status alias.
     status: OrderStatusFilter = None,
     payment_status: PaymentStatusFilter = None,
-    start_date: Annotated[AwareDatetime | None, Query(
+    start_date: Annotated[IsoDatetime | None, Query(
         description="Only orders created at or after this instant; ISO 8601 with a UTC offset."
     )] = None,
-    end_date: Annotated[AwareDatetime | None, Query(
+    end_date: Annotated[IsoDatetime | None, Query(
         description="Only orders created at or before this instant; ISO 8601 with a UTC offset."
     )] = None,
     has_dispute: Annotated[bool | None, Query(description=(
@@ -285,7 +298,7 @@ async def get_statistics(
             .join(Order, Order.id == OrderItem.order_id)
             .where(*paid_in_period)
             .group_by(Product.id)
-            .order_by(desc('total_quantity'))
+            .order_by(desc('total_quantity'), Product.id)
             .limit(10)
         )
     ).all()

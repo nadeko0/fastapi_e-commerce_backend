@@ -121,21 +121,38 @@ def test_a_refresh_session_cannot_be_shorter_than_one_refresh_token():
 
 
 # DEBUG also switches uvicorn's reload on (main.py: reload=settings.DEBUG).
-def test_development_forces_one_worker_and_debug():
-    development = _settings(ENVIRONMENT="development", WORKERS=8, DEBUG=False)
-    assert (development.WORKERS, development.DEBUG) == (1, True)
+@pytest.mark.parametrize(
+    "environment,debug,workers,pool",
+    [("development", True, 1, 5), ("test", False, 4, 10)],
+)
+def test_debug_workers_and_pool_have_their_own_defaults_in_development(environment, debug, workers, pool):
+    configured = _settings(ENVIRONMENT=environment)
+    assert (configured.DEBUG, configured.WORKERS, configured.DB_POOL_SIZE) == (debug, workers, pool)
+    assert configured.DB_MAX_OVERFLOW == 5
+    assert configured.SQL_DEBUG is False
 
 
-def test_elsewhere_workers_are_kept_and_debug_is_off():
-    staging = _settings(ENVIRONMENT="test", WORKERS=8, DEBUG=True)
-    assert (staging.WORKERS, staging.DEBUG) == (8, False)
-    assert staging.SQL_DEBUG is False
+@pytest.mark.parametrize("environment", ["development", "test"])
+def test_a_value_that_was_set_is_kept(environment):
+    configured = _settings(
+        ENVIRONMENT=environment, DEBUG=False, WORKERS=8, DB_POOL_SIZE="40", DB_MAX_OVERFLOW=0
+    )
+    assert (configured.DEBUG, configured.WORKERS) == (False, 8)
+    assert (configured.DB_POOL_SIZE, configured.DB_MAX_OVERFLOW) == (40, 0)
+    assert _settings(ENVIRONMENT=environment, DEBUG=True).DEBUG is True
 
 
-@pytest.mark.parametrize("environment,size,overflow", [("development", 5, 5), ("test", 10, 5)])
-def test_pool_sizes_are_halved_in_development_with_a_floor_of_five(environment, size, overflow):
-    configured = _settings(ENVIRONMENT=environment, DB_POOL_SIZE="10", DB_MAX_OVERFLOW=5)
-    assert (configured.DB_POOL_SIZE, configured.DB_MAX_OVERFLOW) == (size, overflow)
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_a_deployment_ignores_debug_and_says_so(environment, caplog):
+    values = {
+        "ENVIRONMENT": environment, "DEBUG": True, "PAYMENT_PROVIDER": "stripe",
+        "EMAIL_PROVIDER": "smtp", "FRONTEND_URL": "https://shop.example.com", "BCRYPT_ROUNDS": 12,
+        "STRIPE_SECRET_KEY": "sk_test_" + "a" * 40, "STRIPE_WEBHOOK_SECRET": "whsec_" + "b" * 40,
+        "POSTGRES_PASSWORD": "p" * 24, "REDIS_PASSWORD": "r" * 24, "SMTP_PASSWORD": "s" * 24,
+    }
+
+    assert _settings(**values).DEBUG is False
+    assert f"DEBUG=True is ignored with ENVIRONMENT={environment}" in caplog.text
 
 
 def test_database_uri_is_assembled_unless_given():
@@ -278,6 +295,5 @@ def test_deployed_environments_still_run_the_deployability_check(value):
     ],
 )
 def test_a_value_that_cannot_work_is_refused(name, value):
-    # Not "development": that replaces the worker count and the pool sizes.
     with pytest.raises(ValidationError, match=name):
-        _settings(**{"ENVIRONMENT": "test", name: value})
+        _settings(**{name: value})

@@ -1,6 +1,6 @@
 """
 A reused Idempotency-Key with a different request payload is answered 422
-(draft-ietf-httpapi-idempotency-key-header-08, sections 2.4 and 2.7), on
+(draft-ietf-httpapi-idempotency-key-header-09, sections 2.4 and 2.7), on
 POST /orders, POST /orders/{id}/pay and POST /orders/{id}/checkout-session.
 The same key with the same payload replays the first result, and an attempt
 stored before the fingerprint column existed (NULL) replays whatever the
@@ -138,6 +138,20 @@ def test_order_key_reused_with_the_same_address_replays(shop):
     assert second.status_code == 201
     assert second.json()["id"] == first.json()["id"]
     assert shop.db.query(Order).one().idempotency_fingerprint is not None
+
+
+def test_quotes_around_an_order_key_are_part_of_the_key(shop):
+    # As the header's description says: the value is not parsed.
+    product = shop.product(stock=5)
+    buyer = shop.buyer()
+    key = new_key()
+    ids = []
+    for value in (key, f'"{key}"'):
+        assert shop.add_to_cart(buyer, product, 1).status_code == 200
+        placed = shop.place_order(buyer, key=value)
+        assert placed.status_code == 201
+        ids.append(placed.json()["id"])
+    assert ids[0] != ids[1]
 
 
 def test_order_stored_without_a_fingerprint_replays_for_any_address(shop):
