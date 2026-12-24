@@ -193,6 +193,7 @@ class Settings(BaseSettings):
     POSTGRES_USER: str
     POSTGRES_PASSWORD: SecretStr
     POSTGRES_DB: str
+    POSTGRES_PORT: int = Field(5432, ge=1, le=65535)
     # A SecretStr as a whole: the URL carries the database password. Always
     # set: when the environment does not give it, assemble_db_connection
     # builds it from the POSTGRES_* settings before validation.
@@ -246,6 +247,7 @@ class Settings(BaseSettings):
                 username=data.get("POSTGRES_USER"),
                 password=password,
                 host=data.get("POSTGRES_SERVER"),
+                port=data.get("POSTGRES_PORT"),
                 database=data.get("POSTGRES_DB"),
             ).render_as_string(hide_password=False),
         }
