@@ -1,0 +1,62 @@
+# CI looks for vulnerabilities only when something is pushed. This looks once a
+# week at what is locked on main and at the images the demo server runs: the
+# latest release of the application and the PostgreSQL and Redis digests of
+# deploy/compose.prod.yml. A red run is a notice to update; nothing is changed.
+# Findings in the PostgreSQL and Redis images are warnings on the run and do not
+# make it red: they are the official images, fixed only when a new digest exists.
+name: Scheduled scan
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The uv version CI uses
+        id: uv
+        run: |
+          echo "version=$(sed -n 's/^ *UV_VERSION: "\([0-9.]*\)".*/\1/p' .github/workflows/ci.yml)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv.outputs.version }}
+      - name: Known vulnerabilities in uv.lock
+        run: bash .github/scripts/pip_audit.sh
+
+  deployed-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the latest release tag
+          persist-credentials: false
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+      - name: Trivy scan of the deployed images
+        run: |
+          tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
+          app="ghcr.io/nadeko0/fastapi-ecommerce-backend:$tag"
+          docker pull -q "$app"
+          mapfile -t servers < <(grep -oE 'image: (postgres|redis):\S+' deploy/compose.prod.yml | cut -d' ' -f2)
+          [ "${#servers[@]}" -eq 2 ]
+          status=0
+          bash .github/scripts/trivy_scan.sh "$app" || status=1
+          bash .github/scripts/trivy_scan.sh --report-only "${servers[@]}" || status=1
+          exit $status
