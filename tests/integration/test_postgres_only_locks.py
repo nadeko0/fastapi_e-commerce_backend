@@ -1,6 +1,6 @@
 """Row locks that only a real PostgreSQL server can show.
 
-Three locks that the rest of the suite cannot observe on SQLite:
+Locks that the rest of the suite cannot observe on SQLite, among them:
 
 * the expiry sweep skips, rather than waits for, an order another connection
   is working on (``FOR UPDATE SKIP LOCKED`` in app/tasks.py);
@@ -364,3 +364,70 @@ def test_a_failed_export_publish_keeps_a_concurrent_change_of_the_export_row(
         "connection's change: the user row was not re-read under the row lock"
     )
     assert by_id[entry["request_id"]]["status"] == "failed"
+
+
+# -- Writers that read a user row before changing it ---------------------------
+
+def _run_while_the_users_are_held(user_ids, *requests):
+    """Send the requests while another connection holds those user rows, and
+    release the rows once every request waits for a lock: they all start from
+    the same committed state."""
+    responses = [None] * len(requests)
+
+    def send(index, request):
+        with TestClient(app) as own_client:
+            responses[index] = request(own_client)
+
+    threads = [threading.Thread(target=send, args=pair) for pair in enumerate(requests)]
+    holder = engine.connect()
+    transaction = holder.begin()
+    try:
+        holder.execute(text("SELECT id FROM users WHERE id = ANY(:ids) FOR UPDATE"), {"ids": user_ids})
+        for thread in threads:
+            thread.start()
+        assert _wait_until(lambda: _blocked_on_a_lock() >= len(requests))
+    finally:
+        transaction.rollback()
+        holder.close()
+        for thread in threads:
+            thread.join(timeout=60)
+    return responses
+
+
+def test_two_administrators_cannot_both_erase_themselves(client, db_session, monkeypatch):
+    monkeypatch.setattr("app.services.email.send_gdpr_request_received", lambda *a, **k: True)
+    monkeypatch.setattr("app.services.email.send_gdpr_deletion_confirmation", lambda *a, **k: True)
+    admins = [Shop(client, db_session).buyer() for _ in range(2)]
+    for admin in admins:
+        db_session.get(User, admin.user_id).role = "admin"
+    db_session.commit()
+
+    def erase(admin):
+        return lambda own_client: own_client.post(
+            f"{LEGAL}/data-request", headers=admin.headers,
+            json={"request_type": "deletion", "password": "Str0ngPass1"},
+        )
+
+    responses = _run_while_the_users_are_held([a.user_id for a in admins], *map(erase, admins))
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    db_session.expire_all()
+    assert db_session.query(User).filter(User.role == "admin", User.is_active).count() == 1
+
+
+def test_consent_changes_made_at_once_are_all_recorded(client, db_session):
+    buyer = Shop(client, db_session).buyer()
+
+    responses = _run_while_the_users_are_held(
+        [buyer.user_id],
+        lambda own: own.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
+        lambda own: own.post(
+            f"{LEGAL}/consent", headers=buyer.headers,
+            json={"marketing_consent": True, "privacy_policy_accepted": False},
+        ),
+    )
+
+    assert [response.status_code for response in responses] == [200, 200]
+    db_session.expire_all()
+    history = db_session.get(User, buyer.user_id).consent_history
+    assert sorted(entry["type"] for entry in history) == ["marketing", "privacy_policy"]
