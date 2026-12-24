@@ -13730,7 +13730,7 @@
                 }
               }
             },
-            "description": "Missing or invalid webhook signature",
+            "description": "Missing or invalid webhook signature, or an event of the other Stripe mode (test or live) than the server's key",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",

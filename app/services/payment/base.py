@@ -39,6 +39,7 @@ def webhook_event_from_payload(
         type=body.get("type", ""),
         data=body.get("data", {}),
         created=body.get("created", signed_at),
+        livemode=body.get("livemode"),
     )
 
 

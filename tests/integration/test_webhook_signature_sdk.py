@@ -15,10 +15,12 @@ import json
 import secrets
 import time
 
+import pytest
 import stripe
 from pydantic import SecretStr
 
 from app.core.config import settings
+from app.models.payment import WebhookEvent
 
 WEBHOOK_URL = "/api/v1/orders/webhooks/stripe"
 
@@ -99,6 +101,40 @@ def test_app_rejects_timestamp_outside_tolerance_with_sdk_signature(client, monk
     )
     assert response.status_code == 400
     assert "Invalid webhook signature" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("key, livemode, status", [
+    ("sk_test_abc", False, 200),
+    ("sk_test_abc", True, 400),
+    ("sk_live_abc", True, 200),
+    ("rk_live_abc", True, 200),
+    ("sk_live_abc", False, 400),
+])
+def test_an_event_of_the_other_stripe_mode_is_refused(client, db_session, monkeypatch, key, livemode, status):
+    """The webhook secret of a test endpoint in a live deployment (or the reverse) would let test
+    payments pass for real ones."""
+    test_secret = "test-secret-" + secrets.token_hex(8)
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", SecretStr(test_secret))
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", SecretStr(key))
+    event_id = "evt_mode_" + secrets.token_hex(8)
+    payload = json.dumps({
+        "id": event_id,
+        "object": "event",
+        "type": "payment_intent.succeeded",
+        "livemode": livemode,
+        "data": {"object": {"id": "pi_mode", "amount": 1000}},
+    })
+    header = stripe.WebhookSignature.generate_signature_header(payload, test_secret, timestamp=int(time.time()))
+
+    response = client.post(
+        WEBHOOK_URL,
+        content=payload.encode("utf-8"),
+        headers={"Stripe-Signature": header, "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == status
+    stored = db_session.query(WebhookEvent).filter_by(event_id=event_id).count()
+    assert stored == (1 if status == 200 else 0)
 
 
 def test_app_accepts_multiple_v1_signatures_where_one_is_valid(client, monkeypatch):
