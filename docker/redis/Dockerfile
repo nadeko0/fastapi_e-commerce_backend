@@ -2,9 +2,10 @@
 # time, for the same reason as docker/postgres/Dockerfile: a package Alpine
 # has fixed is not waited for until Docker Library rebuilds the image.
 #
-# Redis 8.8: the newest release redis-py 8.1 lists as supported (its README,
-# "Supported Redis Versions": 7.2 to 8.8). The base is pinned by tag and
-# digest; .github/workflows/ci.yml tests against this exact base.
-FROM redis:8.8-alpine@sha256:1273af45b299d2b8b60d0e400d90aa6c2c5b1794f01d6a7ca60ff3ba6e65efb5
+# Redis 8.12: the version the demo server runs. 8.8 reaches its end of life on
+# 2027-01-29, and redis-py supports 7.2 and every later release (README of
+# redis-py 8.2). The base is pinned by tag and digest;
+# .github/workflows/ci.yml tests against this exact base.
+FROM redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
 
 RUN apk upgrade --no-cache

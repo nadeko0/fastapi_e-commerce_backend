@@ -155,8 +155,7 @@ def test_base_images_are_pinned_by_digest_on_their_current_majors():
     # A tag alone can point at a different image on the next pull: builds
     # stop being reproducible and a replaced image is taken unnoticed. The
     # tag stays in front of the digest for the reader (Docker uses the
-    # digest). python 3.13, postgres 18, redis 8.8 (the newest redis-py 8.1
-    # supports), uv 0.13.17.
+    # digest). python 3.13, postgres 18, redis 8.12, uv 0.13.17.
     dockerfile = _read("Dockerfile")
     references = re.findall(r"^FROM (\S+)", dockerfile, re.M)
     stages = set(re.findall(r"^FROM \S+ AS (\S+)", dockerfile, re.M))
@@ -166,7 +165,7 @@ def test_base_images_are_pinned_by_digest_on_their_current_majors():
     references += [_base_image("postgres"), _base_image("redis")]
     expected_tags = [
         "python:3.13-slim", "python:3.13-slim", "ghcr.io/astral-sh/uv:0.13.17",
-        "postgres:18.6-alpine", "redis:8.8-alpine",
+        "postgres:18.7-alpine", "redis:8.12.2-alpine",
     ]
     assert sorted(ref.split("@")[0] for ref in references) == sorted(expected_tags), references
     for ref in references:
@@ -185,10 +184,35 @@ def test_postgres_and_redis_are_built_with_alpine_security_updates():
         assert re.search(r"^RUN apk upgrade --no-cache\s*$", _read(f"docker/{service}/Dockerfile"), re.M)
     # The updates are a RUN layer: a cached one would keep the packages of the
     # first build for good. Every service built here is built without cache.
-    for compose_name in ("api", "celery-worker", "celery-beat", "migrate", "db", "redis"):
+    for compose_name in ("api", "migrate", "db", "redis"):
         block = _without_comments(service_block(compose_name))
         assert re.search(r"^\s*build:\s*$", block, re.M), compose_name
         assert re.search(r"^\s*no_cache: true\s*$", block, re.M), compose_name
+
+
+def test_the_application_services_run_one_image():
+    # With a build of its own each service had its own image, and `up --build`
+    # skips migrate (it is behind a profile): after a code update, migrations
+    # ran from the old image and the new code met the old schema.
+    images = {}
+    for name in ("api", "celery-worker", "celery-beat", "migrate"):
+        found = re.findall(r"^\s*image: (\S+)\s*$", _without_comments(service_block(name)), re.M)
+        assert len(found) == 1, name
+        images[name] = found[0]
+    assert len(set(images.values())) == 1, images
+    # The worker and beat take the image api builds; they never pull it.
+    for name in ("celery-worker", "celery-beat"):
+        block = _without_comments(service_block(name))
+        assert "build:" not in block, name
+        assert re.search(r"^\s*pull_policy: never\s*$", block, re.M), name
+
+
+def test_the_application_services_run_an_init_process():
+    # As in deploy/compose.prod.yml: without one, the app process is PID 1 and
+    # a SIGTERM that arrives before it installs its handlers is ignored, so
+    # `docker compose down` right after a start waits out stop_grace_period.
+    for name in ("api", "celery-worker", "celery-beat"):
+        assert re.search(r"^\s*init: true\s*$", _without_comments(service_block(name)), re.M), name
 
 
 def test_postgres_data_volume_follows_the_18_layout():
@@ -198,6 +222,15 @@ def test_postgres_data_volume_follows_the_18_layout():
     db = _without_comments(service_block("db"))
     assert re.search(r"^\s*- postgres_data:/var/lib/postgresql\s*$", db, re.M), db
     assert "/var/lib/postgresql/data" not in db
+
+
+def test_postgres_healthchecks_ask_over_tcp():
+    # While the init scripts run, the image's temporary server listens on the
+    # Unix socket only: pg_isready without -h calls it ready, and a client
+    # that connects over the network is then refused.
+    db = _without_comments(service_block("db"))
+    assert re.search(r'"pg_isready -h 127\.0\.0\.1 ', db), db
+    assert '--health-cmd "pg_isready -h 127.0.0.1 ' in _read(".github/workflows/ci.yml")
 
 
 def test_ci_integration_runs_on_the_postgres_and_redis_images_production_runs():

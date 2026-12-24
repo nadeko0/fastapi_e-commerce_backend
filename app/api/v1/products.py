@@ -1,5 +1,6 @@
 import inspect
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any
@@ -7,7 +8,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy import Select, exists, func, or_, select
+from sqlalchemy import Select, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -197,7 +198,9 @@ _product_filter.__signature__ = _filter_signature.replace(parameters=[  # type: 
             description='Match on characteristics: a JSON object of name to value, e.g. {"color": "red"}.',
             # JSON Schema 2020-12 (OpenAPI 3.1) 8.3-8.5: the string holds a
             # JSON text, and that text is an object.
-            json_schema_extra={"contentMediaType": "application/json", "contentSchema": {"type": "object"}},
+            json_schema_extra={"contentMediaType": "application/json", "contentSchema": {
+                "type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]},
+            }},
         )],
         default=None,
     ) if parameter.name == "characteristics" else (
@@ -273,16 +276,17 @@ async def get_category_tree(
             max_depth=0
         )
     else:
-        root_categories = [c for c in categories if c.parent_id is None]
+        children_of: defaultdict[int | None, list[Category]] = defaultdict(list)
+        for category in categories:
+            children_of[category.parent_id].append(category)
 
         def build_tree(category: Category) -> CategoryTreeNode:
-            children = [c for c in categories if c.parent_id == category.id]
             return CategoryTreeNode(
                 **CategoryResponse.model_validate(category).model_dump(),
-                children=[build_tree(child) for child in children]
+                children=[build_tree(child) for child in children_of[category.id]]
             )
 
-        tree = [build_tree(root) for root in root_categories]
+        tree = [build_tree(root) for root in children_of[None]]
         max_depth = max(c.level for c in categories)
 
 
@@ -331,6 +335,8 @@ async def list_products(
     (any other value is 422; without it, by id). `max_price` below `min_price`
     is a 422. A product with has_variants true is sold by its variants: its own
     price and stock are not the purchasable values (see GET /products/{id}).
+    The price filter finds it when one variant's price is in the range, and it
+    is sorted by its lowest variant price.
     A listing with `search_query` is limited and counted with
     GET /products/search (RATE_LIMIT_SEARCH, 60/minute by default)."""
 
@@ -341,15 +347,23 @@ async def list_products(
 
     if filter_params.category_id:
         stmt = stmt.where(Product.category_id == filter_params.category_id)
-    if filter_params.min_price is not None:
-        stmt = stmt.where(Product.price >= filter_params.min_price)
-    if filter_params.max_price is not None:
-        stmt = stmt.where(Product.price <= filter_params.max_price)
+    # Same rule as app/services/orders.py: a product with an active variant is
+    # bought through its variants, so their price and stock decide and the
+    # parent's own are ignored.
+    active_variants = ProductVariant.product_id == Product.id, ProductVariant.is_active
+    variant_price = func.coalesce(ProductVariant.price_override, Product.price)
+    if filter_params.min_price is not None or filter_params.max_price is not None:
+        def in_range(price):
+            if filter_params.min_price is not None:
+                yield price >= filter_params.min_price
+            if filter_params.max_price is not None:
+                yield price <= filter_params.max_price
+
+        stmt = stmt.where(or_(
+            and_(~exists().where(*active_variants), *in_range(Product.price)),
+            exists().where(*active_variants, *in_range(variant_price)),
+        ))
     if filter_params.in_stock:
-        # Same rule as app/services/orders.py: a product with an active
-        # variant is bought through its variants, so their stock decides and
-        # the parent's own stock is ignored.
-        active_variants = ProductVariant.product_id == Product.id, ProductVariant.is_active
         stmt = stmt.where(or_(
             ~exists().where(*active_variants) & (Product.stock_quantity > 0),
             exists().where(*active_variants, ProductVariant.stock_quantity > 0),
@@ -371,14 +385,16 @@ async def list_products(
             #
             # .as_string() renders a JSON boolean as 'true'/'false' on
             # Postgres but as '1'/'0' on SQLite (json_extract yields an
-            # integer), and str(True) is 'True' on neither. Numbers and
-            # strings come out alike on both.
+            # integer), and str(True) is 'True' on neither. Strings come out
+            # alike on both. A whole number is stored as it was sent, 5 or
+            # 5.0, and 1e20 comes back in full on Postgres: both spellings.
+            wanted = [str(value)]
             if isinstance(value, bool):
                 dialect = db.get_bind().dialect.name
-                wanted = ("1" if value else "0") if dialect == "sqlite" else ("true" if value else "false")
-            else:
-                wanted = str(value)
-            stmt = stmt.where(Product.characteristics[key]["value"].as_string() == wanted)
+                wanted = [("1" if value else "0") if dialect == "sqlite" else ("true" if value else "false")]
+            elif isinstance(value, int) or (isinstance(value, float) and value.is_integer()):
+                wanted = [str(int(value)), f"{int(value)}.0", str(value)]
+            stmt = stmt.where(Product.characteristics[key]["value"].as_string().in_(wanted))
     if filter_params.search_query:
         stmt = stmt.where(_matches_text(filter_params.search_query))
 
@@ -396,6 +412,10 @@ async def list_products(
         # the same reason.
         field, order = filter_params.sort_by.rsplit('_', 1)
         column = getattr(Product, field)
+        if field == "price":
+            # The lowest price it can be bought at.
+            lowest = select(func.min(variant_price)).where(*active_variants).correlate(Product).scalar_subquery()
+            column = func.coalesce(lowest, Product.price)
         # The id breaks ties in the direction of the sort, so that rows
         # sharing a price or a name keep one place from page to page.
         if order == 'desc':

@@ -5,12 +5,13 @@ from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.clock import utc_now
 from app.core.config import settings
+from app.core.database import is_database_unavailable_error
 from app.models.order import Order
 from app.models.user import User
 from app.schemas.legal import ConsentUpdate
@@ -85,8 +86,16 @@ _ADDRESS_FIELDS = (
 _ORDER_FIELDS = (
     "id", "status", "payment_status", "total_amount", "currency", "shipping_address_id",
     "created_at",
+    # The address the order was shipped to; the live address row may have
+    # been changed since.
+    "ship_to_street", "ship_to_city", "ship_to_state", "ship_to_postal_code",
+    "ship_to_country", "ship_to_address_type", "ship_to_delivery_phone",
+    "ship_to_delivery_instructions",
 )
-_ITEM_FIELDS = ("product_id", "variant_id", "quantity", "price_at_time")
+_ITEM_FIELDS = (
+    "product_id", "variant_id", "quantity", "price_at_time", "product_name_snapshot",
+    "variant_sku_snapshot", "variant_attributes_snapshot",
+)
 _PAYMENT_FIELDS = ("id", "order_id", "amount", "currency", "status", "created_at")
 _REFUND_FIELDS = ("payment_id", "amount", "currency", "status", "created_at")
 
@@ -109,6 +118,12 @@ class GDPRService:
         """
         Update user's consent preferences and maintain consent history
         """
+        db = self.db
+        assert db is not None, "Database session required for consent update"
+        # consent_history is read, appended to and written back: hold the row
+        # so a change made at the same time is not lost (Art. 7(1) evidence).
+        await db.refresh(user, with_for_update={"key_share": True})
+
         current_time = utc_now()
         policy_version = privacy_policy_version()
 
@@ -146,8 +161,6 @@ class GDPRService:
         # Update consent history
         user.consent_history = (user.consent_history or []) + consent_entries
 
-        db = self.db
-        assert db is not None, "Database session required for consent update"
         try:
             await db.commit()
             await db.refresh(user)
@@ -158,6 +171,8 @@ class GDPRService:
             }
         except Exception as e:
             await db.rollback()
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to update consent preferences"
@@ -201,6 +216,8 @@ class GDPRService:
             row.data_export_requests = requests
             await db.commit()
         except Exception as e:
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to process data export request"
@@ -254,15 +271,18 @@ class GDPRService:
 
         db = self.db
         assert db is not None, "Database session required for data deletion"
-        if user.role == "admin" and not await db.scalar(
-            select(func.count(User.id)).where(
-                User.role == "admin", User.is_active.is_(True), User.id != user.id
-            )
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="The only active administrator cannot be erased",
-            )
+        if user.role == "admin":
+            # Every active administrator, locked in id order: two of them
+            # erasing themselves at once would each still count the other.
+            admins = (await db.scalars(
+                select(User.id).where(User.role == "admin", User.is_active.is_(True))
+                .order_by(User.id).with_for_update(key_share=True)
+            )).all()
+            if all(admin_id == user.id for admin_id in admins):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The only active administrator cannot be erased",
+                )
 
         try:
             # Mark user for deletion and deactivate immediately, as
@@ -307,7 +327,13 @@ class GDPRService:
             # Imported here: app.services.gdpr_export imports this module.
             from app.services.gdpr_export import delete_export_files
             for export_id in export_ids:
-                delete_export_files(export_id)
+                # The erasure is committed and cannot be asked for again, so
+                # a file that cannot be removed must not fail the request; the
+                # hourly cleanup removes it once expired.
+                try:
+                    delete_export_files(export_id)
+                except OSError:
+                    logger.exception("Could not delete export archive %s", export_id)
 
             # After the commit, as the cancel routes do (_drop_product_details,
             # close_attempts_at_provider). Inline rather than as a background
@@ -322,6 +348,8 @@ class GDPRService:
 
         except Exception as e:
             await db.rollback()
+            if is_database_unavailable_error(e):
+                raise  # get_async_db answers 503
             raise HTTPException(
                 status_code=500,
                 detail="Failed to process deletion request"

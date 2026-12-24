@@ -340,23 +340,35 @@ def test_redact_users_events_matches_compact_json_order_id(db_session):
     assert _payload(db_session, row)["redacted"] is True
 
 
-def test_redact_users_events_applies_sql_needle_filter(db_session, monkeypatch):
-    user = _user(db_session, "sql_filter@example.com", idle_days=1)
-    _order_with_payment(db_session, user, "pi_sql_filter")
+def test_redact_users_events_reads_the_events_in_bounded_statements(db_session, monkeypatch):
+    """One OR of LIKEs over every payload outgrew statement_timeout as orders
+    and events grew. Each statement now reads one page of events, whatever
+    the number of orders being erased."""
+    monkeypatch.setattr(stripe_event_redaction, "_EVENT_PAGE_SIZE", 2)
+    users = [_user(db_session, f"paged{i}@example.com", idle_days=1) for i in range(3)]
+    orders = [_order_with_payment(db_session, u, f"pi_paged_{i}") for i, u in enumerate(users)]
+    rows = [
+        _event(db_session, f"evt_paged_{i}", {"id": f"pi_paged_{i % 3}"}) for i in range(4)
+    ]
+    other = _event(db_session, "evt_other", {"id": "pi_somebody_else"})
+    # A numeric order id, which the old string needles did not match.
+    rows.append(_event(db_session, "evt_number", {"id": "pi_x", "metadata": {"order_id": orders[0].id}}))
 
-    captured = []
+    binds = []
     orig_scalars = db_session.scalars
 
     def spy_scalars(statement, *args, **kwargs):
-        captured.append(statement)
+        binds.append(len(statement.compile().params))
         return orig_scalars(statement, *args, **kwargs)
 
     monkeypatch.setattr(db_session, "scalars", spy_scalars)
-    stripe_event_redaction.redact_users_events(db_session, [user.id])
 
-    assert len(captured) == 1
-    compiled = str(captured[0].compile(compile_kwargs={"literal_binds": True}))
-    assert "LIKE" in compiled or "like" in compiled
+    assert stripe_event_redaction.redact_users_events(db_session, [u.id for u in users]) == 5
+    db_session.commit()
+
+    assert binds == [2, 2, 2, 2]  # id > last, limit: three full pages and the empty one
+    assert all(_payload(db_session, row)["redacted"] for row in rows)
+    assert "redacted" not in _payload(db_session, other)
 
 
 def test_redact_users_events_continues_past_malformed_json_row(db_session):

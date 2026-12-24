@@ -5,10 +5,12 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+from conftest import async_engine, requires_postgres
 from freezegun import freeze_time
 from hypothesis import HealthCheck, given
 from hypothesis import settings as settings_hypothesis
 from hypothesis import strategies as st
+from sqlalchemy import event
 from test_payment import _with_idempotency_key
 
 from app.core.clock import utc_now
@@ -371,6 +373,26 @@ def test_admin_stats_popular_products_sum_quantity_and_revenue(client, db_sessio
         {"id": widget.id, "name": "Widget", "total_quantity": 3, "total_revenue": "32.00",
          "currency": "USD"},
     ]
+
+
+@requires_postgres
+def test_admin_stats_popular_products_with_equal_sales_are_ordered_by_id(client, db_session):
+    customer = _customer(db_session)
+    products = [_product(db_session, f"P{index}") for index in range(12)]
+    for product in products:
+        _order(db_session, customer, lines=[(product, 1, "1.00")], payment_status="paid", status="confirmed")
+    headers = _admin_headers(client, db_session)
+
+    def group_by_hash(connection):  # a plan the server may switch to as the tables grow
+        connection.exec_driver_sql("SET LOCAL enable_sort = off")
+
+    event.listen(async_engine.sync_engine, "begin", group_by_hash)
+    try:
+        popular = _stats(client, headers, "24h")["popular_products"]
+    finally:
+        event.remove(async_engine.sync_engine, "begin", group_by_hash)
+
+    assert [p["id"] for p in popular] == [p.id for p in products[:10]]
 
 
 def test_admin_stats_are_cached_per_period(client, db_session, fake_redis):

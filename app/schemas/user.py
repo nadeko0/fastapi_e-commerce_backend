@@ -3,7 +3,15 @@ import unicodedata
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from app.core.passwords import BLOCKED_MESSAGE, is_blocked_password, normalize_password
 from app.models.enums import UserRole
@@ -130,9 +138,9 @@ class UserCreate(RequestBody, UserBase):
             raise ValueError(BLOCKED_MESSAGE)
         return self
 
-    gdpr_consent: bool = Field(..., description="GDPR consent is required")
-    privacy_policy_accepted: bool = Field(..., description="Privacy policy must be accepted")
-    marketing_consent: bool | None = Field(default=False)
+    gdpr_consent: StrictBool = Field(..., description="GDPR consent is required")
+    privacy_policy_accepted: StrictBool = Field(..., description="Privacy policy must be accepted")
+    marketing_consent: StrictBool | None = Field(default=False)
 
     # The two consents are required booleans that must be true (the validators
     # below refuse false): a registration is not made by declining them.
@@ -178,7 +186,7 @@ class UserUpdate(RequestBody):
         if not 5 <= len(phone) <= 15:
             raise ValueError('Invalid phone number length')
         return f"+{phone}"
-    marketing_consent: bool | None = None
+    marketing_consent: StrictBool | None = None
 
     # At least one member (update_current_user answers 400 to {}), and
     # marketing_consent may not be null.
@@ -207,11 +215,13 @@ class Token(ResponseBody):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    expires_in: int = Field(..., description="Seconds the access token is valid for (RFC 6749, section 5.1).")
 
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
         "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature",
         "token_type": "bearer",
+        "expires_in": 900,
     }]})
 
 class RefreshTokenRequest(RequestBody):

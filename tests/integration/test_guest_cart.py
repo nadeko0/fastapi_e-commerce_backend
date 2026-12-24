@@ -750,7 +750,7 @@ def test_login_without_a_guest_cart_behaves_as_before(browser, db_session, fake_
     response = _login(visitor, "owner@example.com")
 
     assert response.status_code == 200
-    assert set(response.json()) == {"access_token", "refresh_token", "token_type"}
+    assert set(response.json()) == {"access_token", "refresh_token", "token_type", "expires_in"}
     assert _set_cookie(response) is None
     assert len(visitor.cookies) == 0
     # The account cart was not rewritten, nor its lifetime renewed.

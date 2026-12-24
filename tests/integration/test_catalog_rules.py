@@ -6,6 +6,7 @@ import json
 from decimal import Decimal
 
 import pytest
+from conftest import requires_postgres
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -182,6 +183,9 @@ def test_in_stock_follows_the_variants_when_there_is_an_active_one(client, db_se
     "stored,asked",
     [
         (True, True), (False, False), (5, 5), (5.5, 5.5), ("red", "red"),
+        (5, 5.0), (5.0, 5),
+        # SQLite writes a float this large its own way (1.0e+20).
+        pytest.param(1e20, 1e20, marks=requires_postgres),
     ],
 )
 def test_characteristic_filter_matches_booleans_numbers_and_text(client, db_session, stored, asked):
@@ -194,6 +198,43 @@ def test_characteristic_filter_matches_booleans_numbers_and_text(client, db_sess
     body = _listing(client, characteristics=json.dumps({"k": asked}))
 
     assert _names(body) == ["Match"]
+
+
+@pytest.mark.parametrize("asked", [None, [1], {"a": 1}])
+def test_a_characteristic_filter_takes_text_numbers_and_booleans_only(client, asked):
+    response = client.get(f"{API}/products", params={"characteristics": json.dumps({"k": asked})})
+    assert response.status_code == 422
+
+
+def test_price_filter_and_sort_use_the_prices_of_the_variants(client, db_session):
+    # A product with an active variant is bought at a variant's price, never
+    # at its own.
+    category = _category(db_session, "Things")
+    _product(db_session, category, "Plain", price="50.00")
+    by_variant = _product(db_session, category, "Variants", price="10.00")
+    inactive = _product(db_session, category, "Inactive variant", price="30.00")
+    db_session.add_all([
+        ProductVariant(product_id=by_variant.id, sku="V-500", price_override=Decimal("500.00")),
+        ProductVariant(product_id=by_variant.id, sku="V-90", price_override=Decimal("90.00")),
+        ProductVariant(product_id=inactive.id, sku="V-1", price_override=Decimal("1.00"), is_active=False),
+    ])
+    db_session.commit()
+
+    assert _names(_listing(client, max_price=20)) == []
+    assert _names(_listing(client, min_price=400)) == ["Variants"]
+    # Between the two variants: one of them has to be in the range.
+    assert _names(_listing(client, min_price=100, max_price=400)) == []
+    assert _names(_listing(client, sort_by="price_asc")) == ["Inactive variant", "Plain", "Variants"]
+    assert _names(_listing(client, sort_by="price_desc")) == ["Variants", "Plain", "Inactive variant"]
+
+
+def test_a_variant_without_a_price_of_its_own_has_the_products(client, db_session):
+    category = _category(db_session, "Things")
+    product = _product(db_session, category, "Lamp", price="10.00")
+    db_session.add(ProductVariant(product_id=product.id, sku="V-NONE"))
+    db_session.commit()
+
+    assert _names(_listing(client, min_price=10, max_price=10, sort_by="price_asc")) == ["Lamp"]
 
 
 def test_characteristic_boolean_filter_separates_true_from_false(client, db_session):
