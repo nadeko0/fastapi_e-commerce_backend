@@ -29,7 +29,7 @@ def test_a_formatted_number_is_accepted_and_normalised_everywhere():
 
 
 @pytest.mark.parametrize("schema, values", [(UserCreate, _ACCOUNT), (UserUpdate, {})])
-@pytest.mark.parametrize("number", ["123", "+0 123 456", 14155550123])
+@pytest.mark.parametrize("number", ["123", "+0 123 456", "14155550123", 14155550123])
 def test_a_number_that_is_not_one_is_still_refused(schema, values, number):
     with pytest.raises(ValidationError, match="phone"):
         schema(**values, phone=number)
