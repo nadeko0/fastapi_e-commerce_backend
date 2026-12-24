@@ -11,7 +11,7 @@
                 <th>Price</th>
             </tr>
             {% for item in items %}
-            <tr><td>{{ item.product_name }}</td><td>{{ item.quantity }}</td><td>{{ item.price_at_time }} {{ currency }}</td></tr>
+            <tr><td>{{ item.product_name }}{% if item.variant_sku %} ({{ item.variant_sku }}){% endif %}</td><td>{{ item.quantity }}</td><td>{{ item.price_at_time }} {{ currency }}</td></tr>
             {% endfor %}
         </table>
 
