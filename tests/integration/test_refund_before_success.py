@@ -4,6 +4,10 @@ charge it returns: Stripe does not deliver events in order. The order must end
 as it would have the other way round, and never go out unpaid.
 """
 import pytest
+from conftest import scaled_examples
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hyp_settings
+from hypothesis import strategies as st
 from payment_support import PAY_3DS, Outbox, Shop, order_state, payment_rows, reset_provider
 from stripe_event_support import run_event
 
@@ -27,9 +31,9 @@ def shop(client, db_session, outbox):
     return Shop(client, db_session)
 
 
-def _refund(shop, intent_id, amount, event_id=None):
+def _refund(shop, intent_id, amount, event_id=None, refund_id="re_early"):
     return shop.webhook("refund.created", {
-        "id": "re_early", "object": "refund", "amount": amount, "currency": "usd",
+        "id": refund_id, "object": "refund", "amount": amount, "currency": "usd",
         "payment_intent": intent_id, "status": "succeeded",
     }, event_id=event_id)
 
@@ -79,6 +83,31 @@ def test_a_partial_refund_before_the_success_leaves_the_order_paid(shop, outbox)
     assert order_state(shop, order_id) == ("confirmed", "paid")
     assert payment_rows(shop, order_id) == [("succeeded", 1999, 500, "USD", False)]
     assert [sent[0] for sent in outbox.take()] == ["payment_received"]
+
+
+@hyp_settings(max_examples=scaled_examples(20), deadline=None,
+              suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
+@given(sequence=st.lists(st.sampled_from(["succeeded", "failed", "refund_part", "refund_full"]), min_size=1, max_size=6))
+def test_events_in_any_order_and_repeated_keep_the_money_right(shop, sequence):
+    order_id, payment = _awaiting_3ds(shop)
+    intent_id, amount = payment.payment_intent_id, payment.amount
+    for name in sequence:  # a name seen again is a redelivery of the same event
+        event_id = f"evt_{name}_{intent_id}"
+        if name.startswith("refund"):
+            part = amount if name == "refund_full" else amount // 4
+            _refund(shop, intent_id, part, event_id=event_id, refund_id=f"re_{name}_{intent_id}")
+        else:
+            event_type = "succeeded" if name == "succeeded" else "payment_failed"
+            shop.intent_event(f"payment_intent.{event_type}", payment, event_id=event_id)
+
+    order_status, payment_status = order_state(shop, order_id)
+    [(attempt_status, _amount, refunded, _currency, _flagged)] = payment_rows(shop, order_id)
+    assert 0 <= refunded <= amount
+    if "succeeded" in sequence:
+        assert attempt_status == "succeeded"
+        assert payment_status == ("refunded" if refunded == amount else "paid")
+    else:
+        assert order_status == "new"
 
 
 def test_a_refund_waits_for_an_attempt_that_does_not_know_its_payment_intent(shop):
