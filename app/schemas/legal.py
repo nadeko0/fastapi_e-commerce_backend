@@ -40,7 +40,9 @@ class DataRequest(RequestBody):
     request_type: Literal["export", "deletion"] = Field(
         description="export or deletion; any other value is a 422."
     )
-    reason: str | None = Field(None, description="Optional free text; not stored or acted on.")
+    reason: str | None = Field(
+        None, max_length=1000, description="Optional free text; not stored or acted on."
+    )
     # The account's current password. Required for "deletion": erasure
     # cannot be undone after the grace period, and a bearer token alone (a
     # stolen session) must not be enough for it. Not needed for "export".
