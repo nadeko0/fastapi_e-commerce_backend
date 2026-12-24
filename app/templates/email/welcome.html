@@ -1,11 +1,13 @@
 <html>
     <body>
         <h2>Welcome to {{ project_name }}!</h2>
-        <p>Dear {{ full_name }},</p>
+        <p>Someone - probably you - registered at {{ project_name }} with this email address.</p>
 
-        <p>Thank you for registering with us. We're excited to have you as a member of our community!</p>
+        <p><strong>If it was not you, do not click the link.</strong> It would confirm an
+        account whose password somebody else knows. An account that is not confirmed is
+        deleted after {{ unverified_days }} days.</p>
 
-        <p><strong>Please verify your email address by clicking the link below:</strong></p>
+        <p><strong>If it was you, please verify your email address by clicking the link below:</strong></p>
         <p><a href="{{ verification_link }}">Verify Email Address</a></p>
         <p>This link will expire in {{ expire_hours }} hours.</p>
 

@@ -154,29 +154,11 @@ def test_send_low_stock_alert_email_escapes_html_in_product_names(monkeypatch):
 def test_send_welcome_email(monkeypatch):
     calls = _no_real_smtp(monkeypatch)
 
-    result = email_module.send_welcome_email("new.user@example.com", "New User", "tok123")
+    result = email_module.send_welcome_email("new.user@example.com", "tok123")
 
     assert result is True
     assert "Welcome" in calls[0][1]
     assert "tok123" in calls[0][2]
-
-
-def test_send_welcome_email_escapes_html_in_full_name(monkeypatch):
-    """Regression test: full_name is attacker-controlled (the caller-supplied
-    name at registration) and was previously interpolated into the welcome
-    email's HTML body unescaped - a name containing markup would be embedded
-    verbatim into HTML an email client renders. messages.py now
-    html.escape()s it before interpolation."""
-    calls = _no_real_smtp(monkeypatch)
-
-    result = email_module.send_welcome_email(
-        "new.user@example.com", "<img src=x onerror=alert(1)>", "tok123"
-    )
-
-    assert result is True
-    body = calls[0][2]
-    assert "<img src=x onerror=alert(1)>" not in body
-    assert "&lt;img src=x onerror=alert(1)&gt;" in body
 
 
 def test_send_account_exists_email(monkeypatch):

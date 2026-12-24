@@ -144,12 +144,11 @@ async def register_user(
         }]
     )
     db.add(user)
-    new_full_name: str | None = None
     new_user_id: int | None = None
     try:
         await db.commit()
         existing_email = None
-        new_email, new_full_name, new_user_id = user.email, user.full_name, user.id
+        new_email, new_user_id = user.email, user.id
     except IntegrityError:
         # The email (in any case: see uq_users_email_lower) has an account.
         await db.rollback()
@@ -168,7 +167,6 @@ async def register_user(
         background_tasks.add_task(
             send_welcome_email,
             new_email,
-            new_full_name,
             verification_token
         )
         logger.info("Welcome email task queued for user %s", new_user_id)

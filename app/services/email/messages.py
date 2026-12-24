@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.models.order import Order
 from app.models.product import Product
 from app.services.email.templates import render
+from app.services.unverified_accounts import UNVERIFIED_ACCOUNT_DAYS
 
 if TYPE_CHECKING:
     from app.schemas.order import OrderResponse
@@ -159,25 +160,17 @@ def send_low_stock_alert_email(to_email: str, products: Sequence[Product]) -> bo
     )
 
 
-def send_welcome_email(to_email: str, full_name: str | None, verification_token: str) -> bool:
+def send_welcome_email(to_email: str, verification_token: str) -> bool:
+    """To an address nobody has confirmed yet, so nothing in it comes from the
+    request: the name given at registration carried a stranger's text, sent
+    from the shop's domain, to any mailbox."""
     verification_link = _frontend_link(VERIFY_EMAIL_PAGE_PATH, verification_token)
-    # full_name is attacker-controlled (the caller-supplied name at
-    # registration, app/api/v1/users/auth.py) and was previously interpolated
-    # into this HTML email unescaped - a name like
-    # `<img src=x onerror=...>` would be embedded verbatim into the HTML
-    # body an email client renders. The Jinja2 template autoescapes it,
-    # matching how every other HTML email in this module only ever renders
-    # escaped or server-controlled values. full_name is optional at
-    # registration (UserCreate): html.escape(None) used to raise, the
-    # background task died and the verification link - required for checkout -
-    # was never sent.
-    recipient_name = full_name or "customer"
     html_content = render(
         "welcome.html",
         project_name=settings.PROJECT_NAME,
-        full_name=recipient_name,
         verification_link=verification_link,
         expire_hours=settings.EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS,
+        unverified_days=UNVERIFIED_ACCOUNT_DAYS,
     )
 
     return email.get_email_provider().send(
