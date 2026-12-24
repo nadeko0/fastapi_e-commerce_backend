@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
     WithJsonSchema,
     create_model,
@@ -26,6 +27,11 @@ from app.core.text_input import first_unusable_text
 # ITU-T E.164: "+", a country code whose first digit is 1-9, at most 15 digits
 # in all (here also at least 5, as before). Applied to input schemas only.
 E164_PHONE_PATTERN = r"^\+[1-9]\d{4,14}$"
+
+# Text in a request body. The spaces around it go before the field's length
+# limits are checked, so "     " is not a street. Input schemas only: a stored
+# row must still be readable.
+InputText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 # What an INTEGER column holds (32-bit on PostgreSQL; SQLite takes 64-bit but
 # refuses a Python int beyond that). An id, a quantity or a page number

@@ -385,6 +385,53 @@ def test_a_boolean_member_takes_only_a_json_boolean(world, member, send):
     assert send(world, True).status_code < 300
 
 
+# --- text made of spaces is not a value ----------------------------------------------------
+
+# (id, members, callable(world, body) -> response)
+BLANK_CASES = [
+    ("register", ["full_name"], lambda w, b: w.client.post(f"{API}/users/register", json=_register(**b))),
+    ("profile", ["full_name"],
+     lambda w, b: w.client.patch(f"{API}/users/me", headers=w.buyer.headers, json=b)),
+    ("address-create", ["street", "city", "state", "country", "postal_code"],
+     lambda w, b: w.client.post(f"{API}/users/addresses", headers=w.buyer.headers, json={**_address(), **b})),
+    ("address-update", ["street", "city", "state", "country", "postal_code"],
+     lambda w, b: w.client.patch(f"{API}/users/addresses/{w.buyer.address_id}", headers=w.buyer.headers, json=b)),
+    ("category", ["name"], lambda w, b: w.client.post(f"{API}/admin/categories", headers=w.admin, json=b)),
+    ("product-create", ["name", "description"],
+     lambda w, b: w.client.post(f"{API}/admin/products", headers=w.admin,
+                                json=_product_body(w.product.category_id, **b))),
+    ("product-update", ["name", "description"],
+     lambda w, b: w.client.patch(f"{API}/admin/products/{w.product.id}", headers=w.admin, json=b)),
+]
+
+
+@pytest.mark.parametrize("members,send", [case[1:] for case in BLANK_CASES], ids=[case[0] for case in BLANK_CASES])
+def test_text_made_of_spaces_is_refused(world, members, send):
+    for member in members:
+        response = send(world, {member: " " * 12})
+        assert response.status_code == 422, f"{member}: {response.text}"
+        assert response.json()["errors"][0]["loc"] == ["body", member]
+
+
+def test_spaces_around_a_text_value_are_dropped(world):
+    response = world.client.patch(f"{API}/users/me", headers=world.buyer.headers, json={"full_name": "  Jane Doe \n"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["full_name"] == "Jane Doe"
+
+
+@pytest.mark.parametrize("postal_code", ["...", "- - -"])
+def test_a_postal_code_has_a_letter_or_a_digit(world, postal_code):
+    for response in (
+        world.client.post(f"{API}/users/addresses", headers=world.buyer.headers,
+                          json={**_address(), "postal_code": postal_code}),
+        world.client.patch(f"{API}/users/addresses/{world.buyer.address_id}", headers=world.buyer.headers,
+                           json={"postal_code": postal_code}),
+    ):
+        assert response.status_code == 422, response.text
+        assert response.json()["errors"][0]["loc"] == ["body", "postal_code"]
+
+
 # --- text members are bounded --------------------------------------------------------------
 
 @pytest.mark.parametrize("member", ["payment_method_token", "confirmation_token"])

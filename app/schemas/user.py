@@ -15,7 +15,13 @@ from pydantic import (
 
 from app.core.passwords import BLOCKED_MESSAGE, is_blocked_password, normalize_password
 from app.models.enums import UserRole
-from app.schemas.common import E164_PHONE_PATTERN, RequestBody, ResponseBody, input_schema
+from app.schemas.common import (
+    E164_PHONE_PATTERN,
+    InputText,
+    RequestBody,
+    ResponseBody,
+    input_schema,
+)
 
 
 class ConsentType(str, Enum):
@@ -110,7 +116,7 @@ class UserBase(BaseModel):
             return v
 
 class UserCreate(RequestBody, UserBase):
-    full_name: str | None = Field(None, min_length=2, max_length=100)
+    full_name: InputText | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
     @field_validator('phone')
@@ -172,7 +178,7 @@ class UserCreate(RequestBody, UserBase):
         return v
 
 class UserUpdate(RequestBody):
-    full_name: str | None = Field(None, min_length=2, max_length=100)
+    full_name: InputText | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
     @field_validator('phone')
