@@ -1360,25 +1360,6 @@ def test_pay_provider_idempotency_error_returns_idempotency_key_in_use_problem(s
     assert response.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
 
 
-def test_pay_declined_stores_client_secret_for_replay(shop):
-    product = shop.product(price="19.99")
-    buyer = shop.buyer()
-    order = shop.order_of(buyer, product)
-    key = new_key()
-
-    declined = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
-    assert declined.status_code == 422
-
-    [attempt] = shop.payments(order["id"])
-    assert attempt.client_secret
-    assert attempt.client_secret == StripePaymentProvider._intents_by_id[attempt.payment_intent_id].client_secret
-
-    replay = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["status"] == "failed"
-    assert replay.json()["client_secret"] == attempt.client_secret
-
-
 def test_legacy_pending_row_without_cached_intent_sends_payment_method_and_stores_secret(shop):
     """Pre-7.1.0 timeout before Stripe cached the create must still pass payment_method and save client_secret."""
     from app.core.idempotency import request_fingerprint

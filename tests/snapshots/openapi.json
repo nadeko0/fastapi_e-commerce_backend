@@ -13984,7 +13984,7 @@
     },
     "/api/v1/orders/{order_id}/cancel": {
       "post": {
-        "description": "Cancel one of the current user's own orders that has not been paid,\nreturning its items to stock.\n\nStock is taken when an order is placed, not when it is paid, and only\nan admin could cancel: an order its customer abandoned kept its items\nout of sale until someone noticed. A paid order is not cancelled here;\nthat goes through support, with a refund. Unpaid orders are also\ncancelled automatically UNPAID_ORDER_EXPIRE_MINUTES (30 by default)\nafter they were placed (cancel_expired_unpaid_orders in app/tasks.py).\n\nOnly an order with status new and payment_status pending or failed can\nbe cancelled here. While a payment attempt can still be paid (in\nprogress, 3D Secure pending, outcome unknown, or an open Checkout\nSession, for up to CHECKOUT_SESSION_EXPIRE_MINUTES, 60 by default) the\nanswer is 409 with Retry-After: 60.",
+        "description": "Cancel one of the current user's own orders that has not been paid,\nreturning its items to stock.\n\nStock is taken when an order is placed, not when it is paid, and only\nan admin could cancel: an order its customer abandoned kept its items\nout of sale until someone noticed. A paid order is not cancelled here;\nthat goes through support, with a refund. Unpaid orders are also\ncancelled automatically UNPAID_ORDER_EXPIRE_MINUTES (30 by default)\nafter they were placed (cancel_expired_unpaid_orders in app/tasks.py).\n\nOnly an order with status new and payment_status pending or failed can\nbe cancelled here. Its open payment attempts (an open Checkout Session, a\n3D Secure step left unfinished) are closed at the payment provider first.\nThe answer is 409 with Retry-After: 60, and nothing changes, while one\nwas sent less than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago (5 by\ndefault; an open Checkout Session does not count), when its outcome is\nunknown, or when the provider does not confirm that it is closed.",
         "operationId": "cancel_own_order",
         "parameters": [
           {
@@ -14086,7 +14086,7 @@
                 }
               }
             },
-            "description": "Order is paid, or no longer new; or a payment attempt for it is still in progress (Retry-After: 60): finish or abandon it first",
+            "description": "Order is paid, or no longer new; or a payment attempt for it is still in progress or could not be closed (Retry-After: 60)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",

@@ -7,7 +7,9 @@ from fastapi import (
     status,
 )
 from fastapi import status as http_status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.api.v1.orders._create import _ORDER_RESPONSE_LOADS, _drop_product_details
@@ -31,7 +33,7 @@ from app.services.orders import (
     PAID_ONLY_STATUSES,
     cancel_order_and_restock,
     close_attempts_at_provider,
-    has_live_payment_attempt,
+    has_unclosable_payment_attempt,
     is_anonymised_email,
     is_unpaid_and_new,
     is_valid_status_transition,
@@ -178,13 +180,44 @@ async def update_order_status(
     return OrderResponse.model_validate(order)
 
 
+def _payment_in_progress() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="A payment for this order is in progress; try again in a minute",
+        headers={"Retry-After": "60"},
+    )
+
+
+async def _lock_own_unpaid_order(db: AsyncSession, order_id: int, user_id: int) -> Order:
+    """The order, locked like update_order_status's read and for the same
+    reason, if this user may cancel it. Another user's order is a 404, not a
+    403, as in get_order."""
+    order = (await db.execute(
+        select(Order).options(*_ORDER_RESPONSE_LOADS).where(
+            Order.id == order_id,
+            Order.user_id == user_id,
+        ).with_for_update(of=Order).limit(1).execution_options(populate_existing=True)
+    )).scalars().first()
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found"
+        )
+    if not is_unpaid_and_new(order):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a new, unpaid order can be cancelled; contact support for a paid one"
+        )
+    return order
+
+
 @router.post(
     "/{order_id}/cancel",
     response_model=OrderResponse,
     responses={
         404: {"description": "Order not found (an order of another user is not found either)"},
         409: {"description": "Order is paid, or no longer new; or a payment attempt for it is still in "
-                             "progress (Retry-After: 60): finish or abandon it first",
+                             "progress or could not be closed (Retry-After: 60)",
               "headers": RETRY_AFTER_HEADER},
     },
 )
@@ -206,47 +239,35 @@ async def cancel_own_order(
     after they were placed (cancel_expired_unpaid_orders in app/tasks.py).
 
     Only an order with status new and payment_status pending or failed can
-    be cancelled here. While a payment attempt can still be paid (in
-    progress, 3D Secure pending, outcome unknown, or an open Checkout
-    Session, for up to CHECKOUT_SESSION_EXPIRE_MINUTES, 60 by default) the
-    answer is 409 with Retry-After: 60."""
-    # Locked like update_order_status's read, for the same reason; another
-    # user's order is a 404, not a 403, as in get_order.
-    order = (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS).where(
-            Order.id == order_id,
-            Order.user_id == current_user.id,
-        ).with_for_update(of=Order).limit(1)
-    )).scalars().first()
-    if not order:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found"
-        )
-
-    if not is_unpaid_and_new(order):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only a new, unpaid order can be cancelled; contact support for a paid one"
-        )
-    if await db.run_sync(has_live_payment_attempt, order):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A payment for this order is in progress; finish or abandon it first",
-            headers={"Retry-After": "60"},
-        )
+    be cancelled here. Its open payment attempts (an open Checkout Session, a
+    3D Secure step left unfinished) are closed at the payment provider first.
+    The answer is 409 with Retry-After: 60, and nothing changes, while one
+    was sent less than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago (5 by
+    default; an open Checkout Session does not count), when its outcome is
+    unknown, or when the provider does not confirm that it is closed."""
+    order = await _lock_own_unpaid_order(db, order_id, current_user.id)
+    if await db.run_sync(has_unclosable_payment_attempt, order):
+        raise _payment_in_progress()
+    attempts = await db.run_sync(open_payment_attempts, order.id)
+    if attempts:
+        # Closed before the cancel, as the expiry sweep does it: cancelling
+        # first restocked orders whose payment was already on its way. No lock
+        # is held while the provider is asked, so the order is read again.
+        await db.commit()
+        if not await run_in_threadpool(
+            close_attempts_at_provider, get_payment_provider(), attempts
+        ):
+            raise _payment_in_progress()
+        order = await _lock_own_unpaid_order(db, order_id, current_user.id)
+        if set(await db.run_sync(open_payment_attempts, order.id)) - set(attempts):
+            raise _payment_in_progress()  # started meanwhile
 
     await db.run_sync(cancel_order_and_restock, order)
-    # Older than the window above, so its Checkout Session has expired, but a
-    # PaymentIntent (3D Secure left open) does not expire by itself.
-    attempts = await db.run_sync(open_payment_attempts, order.id)
     restocked = products_with_cached_stock(
         [(item.product_id, item.variant_id) for item in order.items]
     )
     await db.commit()
     await _drop_product_details(redis, restocked)
-    if attempts:
-        background_tasks.add_task(close_attempts_at_provider, get_payment_provider(), attempts)
 
     if not is_anonymised_email(current_user.email):
         background_tasks.add_task(

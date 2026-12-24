@@ -1019,6 +1019,14 @@ class PaymentWorld(RuleBasedStateMachine):
         assert response.status_code == (409 if blocked else 200), response.text
         self._observe("checkout_session")
 
+    def _cannot_be_closed(self, payment):
+        # A /pay attempt is moments old here; a Checkout Session is expired
+        # on request unless its customer has completed it.
+        if payment.checkout_session_id is None:
+            return True
+        session = StripePaymentProvider._sessions_by_id[payment.checkout_session_id]
+        return session.status == CheckoutSessionStatus.COMPLETE
+
     @rule(order_id=orders, stranger=st.integers(0, 4), act=rarely(3))
     def customer_cancels(self, order_id, stranger, act):
         if not act:
@@ -1028,7 +1036,7 @@ class PaymentWorld(RuleBasedStateMachine):
         if stranger == 0:
             expected = 404
         elif any(p.status in ("processing", "requires_action", "unknown")
-                 for p in self._payments(order_id)):
+                 and self._cannot_be_closed(p) for p in self._payments(order_id)):
             expected = 409  # it could still be paid: PAY-01
         elif order.status == "new" and order.payment_status in ("pending", "failed"):
             expected = 200

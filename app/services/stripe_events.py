@@ -31,7 +31,8 @@ from app.models.payment import (
     Payment,
     WebhookEvent,
 )
-from app.services.orders import LIVE_ATTEMPT_STATUSES
+from app.services.orders import LIVE_ATTEMPT_STATUSES, close_attempts_at_provider
+from app.services.payment import get_payment_provider
 from app.services.payment.attempts import (
     _PENDING_INTENT_ID_PREFIX,
     _is_checkout_row,
@@ -286,9 +287,17 @@ def _apply_intent_failed(
 ) -> dict[str, Any]:
     if not _is_checkout_row(payment_row):
         _store_intent_id(payment_row, object_data)
-        return _apply_attempt_ended(
+        result = _apply_attempt_ended(
             db, event_type, order, payment_row, object_data, background_tasks, event_id
         )
+        if payment_row.status == "failed" and payment_row.client_secret:
+            # A failed 3D Secure step: like a decline on /pay, the
+            # PaymentIntent would take another card (_close_declined_intent).
+            background_tasks.add_task(
+                close_attempts_at_provider, get_payment_provider(),
+                [(None, payment_row.payment_intent_id)],
+            )
+        return result
     # A decline on Stripe's hosted page is not the end of the attempt:
     # the customer can retry on the same open Session, and the Session's
     # own events (completed, expired) end it. Marking the attempt and the
@@ -318,6 +327,8 @@ def _apply_attempt_ended(
     # (_guard_no_attempt_in_flight). A succeeded intent cannot be canceled,
     # and _apply_payment_failure never touches an attempt that succeeded or
     # a paid order.
+    if event_type == "payment_intent.canceled":
+        payment_row.client_secret = None  # nothing left to close (open_payment_attempts)
     _apply_payment_failure(db, order, payment_row)
     return {"status": "processed", "applied": True}
 

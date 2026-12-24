@@ -46,6 +46,7 @@ from app.schemas.order import (
     PaymentResponse,
     PaymentStatus,
 )
+from app.services.orders import close_attempts_at_provider
 from app.services.payment.attempts import (
     _PENDING_INTENT_ID_PREFIX,
     _PENDING_NAMED_ID_PREFIX,
@@ -288,7 +289,7 @@ async def process_payment(
     )
 
     return await _answer(
-        db, order, payment_row, payment, intent, background_tasks, current_user.email
+        db, provider, order, payment_row, payment, intent, background_tasks, current_user.email
     )
 
 
@@ -381,6 +382,26 @@ async def _dispatch_provider_charge(
     return intent
 
 
+async def _close_declined_intent(db, provider, payment_row) -> None:
+    """
+    A declined PaymentIntent goes back to requires_payment_method and takes
+    another card from whoever holds its client_secret, also after the order
+    was cancelled (https://docs.stripe.com/payments/paymentintents/lifecycle).
+    A retry here is a new attempt, so the old one is cancelled. The
+    client_secret is kept until that worked: it marks an attempt that still
+    has to be closed (open_payment_attempts).
+    """
+    if (
+        payment_row.status == "failed"
+        and payment_row.client_secret
+        and await run_in_threadpool(
+            close_attempts_at_provider, provider, [(None, payment_row.payment_intent_id)]
+        )
+    ):
+        payment_row.client_secret = None
+        await db.commit()
+
+
 async def _charge(
     db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
 ):
@@ -463,6 +484,7 @@ async def _charge(
         # helper: the order may have been paid by another attempt (a Checkout
         # Session completing) since the guard above read it.
         await db.run_sync(_apply_payment_failure, order, payment_row)
+        await _close_declined_intent(db, provider, payment_row)
         raise Problem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.PAYMENT_DECLINED,
@@ -473,7 +495,7 @@ async def _charge(
 
 
 async def _answer(
-    db, order, payment_row, payment, intent, background_tasks, user_email
+    db, provider, order, payment_row, payment, intent, background_tasks, user_email
 ) -> PaymentResponse:
     """Handle the PaymentIntent outcome and build the payment response."""
     if intent.status == PaymentIntentStatus.REQUIRES_ACTION:
@@ -514,6 +536,7 @@ async def _answer(
         # Confirmed without an error and still unpaid (requires_payment_method,
         # canceled, ...): a failed attempt, like a decline.
         await db.run_sync(_apply_payment_failure, order, payment_row)
+        await _close_declined_intent(db, provider, payment_row)
         raise Problem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.PAYMENT_DECLINED,
