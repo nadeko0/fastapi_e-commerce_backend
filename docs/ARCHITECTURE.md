@@ -75,7 +75,7 @@ sequenceDiagram
 
     Customer->>API: POST /api/v1/orders/{id}/pay (Idempotency-Key, amount, currency, confirmation_token or payment_method_token)
     API->>DB: Commit Payment row (placeholder intent id, status: processing)
-    API->>Stripe: Create & confirm PaymentIntent (confirm=true, one idempotency key), no transaction open
+    API->>Stripe: Close the order's earlier open attempts, then create & confirm PaymentIntent (confirm=true, one idempotency key, order_id and payment_id in the metadata), no transaction open
     Stripe-->>API: PaymentIntent (status: succeeded, requires_action or processing)
     API->>DB: On succeeded mark the payment paid and confirm the order
     API-->>Customer: 200 OK (PaymentResponse)
@@ -144,7 +144,7 @@ stateDiagram-v2
     PROCESSING --> CANCELLED: Admin cancels (restocks inventory)
 
     SENT --> DELIVERED: Admin records delivery (Paid only)
-    SENT --> CANCELLED: Admin cancels (restocks inventory)
+    SENT --> CANCELLED: Admin cancels (no restock, the goods are on their way)
 
     DELIVERED --> [*]
     CANCELLED --> [*]
@@ -208,8 +208,8 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 ### 7. Store-Then-Process Webhooks with Reconciliation
 - **Decision:** Incoming Stripe webhooks are verified via HMAC signature and persisted to `webhook_events` (`status: received`) before returning HTTP 200 to Stripe. Processing runs asynchronously in Celery (`process_stripe_event`). A daily scheduled job reconciles local payments against the Stripe API, taking those compared longest ago first (`payments.reconciled_at`) so that above `RECONCILIATION_MAX_PAYMENTS` the older ones come round on later runs.
 - **Alternatives:** Synchronous webhook execution inside the route handler; transient Redis queue ingestion without database persistence; relying entirely on external provider retries.
-- **Reason:** Webhook routes must respond within seconds to avoid provider timeouts. Synchronous execution risks event loop stalls. Persisting to PostgreSQL guarantees zero event loss during broker downtime. Daily reconciliation detects drift from unhandled edge events or administrative portal adjustments.
-- **Consequence:** Financial confirmation is eventually consistent. Webhook processing must handle race conditions where an event arrives before the API finishes recording the payment attempt. A Checkout attempt is found by `order_id` and `payment_id` in the PaymentIntent metadata, so `payment_intent.succeeded` alone settles it and `checkout.session.completed` is then a no-op. A decline on the hosted page is only logged, because the session stays open for a retry. A lost dispute only flags the order (`dispute_status`, payment status `refunded`): it neither cancels it nor restocks, and the manager corrects stock by hand in the admin API.
+- **Reason:** Webhook routes must respond within seconds to avoid provider timeouts. Synchronous execution risks event loop stalls. An event stored in PostgreSQL survives broker downtime. Daily reconciliation detects drift from unhandled edge events or administrative portal adjustments.
+- **Consequence:** Financial confirmation is eventually consistent. Webhook processing must handle race conditions where an event arrives before the API finishes recording the payment attempt. An attempt, of `/pay` or Checkout, is found by `order_id` and `payment_id` in the PaymentIntent metadata, so `payment_intent.succeeded` alone settles it, also when the answer to `/pay` was lost, and `checkout.session.completed` is then a no-op. A decline on the hosted page is only logged, because the session stays open for a retry. A lost dispute only flags the order (`dispute_status`, payment status `refunded`): it neither cancels it nor restocks, and the manager corrects stock by hand in the admin API.
 
 ### 8. Fail-Closed Token Revocation in Redis Answering HTTP 503
 - **Decision:** When Redis is unreachable, token blacklist verification cannot complete. The API refuses authenticated requests with HTTP 503 Service Unavailable (`Retry-After: 30`) rather than HTTP 401 Unauthorized or failing open.
@@ -224,7 +224,7 @@ Because computers excel at arithmetic until asked to add 0.1 and 0.2, and time z
 - **Consequence:** Traffic spikes shed cleanly with standard retry guidance without destabilizing the application or exhausting database memory.
 
 ### 10. Strict Input Parsing (`extra = "forbid"`)
-- **Decision:** All 26 request body models inherit from `RequestBody` with `model_config = ConfigDict(extra="forbid")`. Any undeclared field in request payloads triggers an HTTP 422 validation failure with error type `extra_forbidden`.
+- **Decision:** All 27 request body models inherit from `RequestBody` with `model_config = ConfigDict(extra="forbid")`. Any undeclared field in request payloads triggers an HTTP 422 validation failure with error type `extra_forbidden`.
 - **Alternatives:** Permissive parsing (`extra="ignore"`); ad-hoc manual validation in service layers; applying strict configuration to response models.
 - **Reason:** Silently ignoring misspelled fields (e.g. `"pirce": 10.00`) causes clients to assume values were accepted when they were ignored. Strict rejection also prevents mass-assignment vulnerabilities (such as injecting `role: "admin"`). Response models remain permissive to preserve backward compatibility.
 - **Consequence:** Client requests must strictly conform to documented schemas. Input and output schemas must be decoupled where request and response structures differ.

@@ -272,7 +272,7 @@ async def get_current_user(
     # the first two are the answers of the token's own state, the third is
     # not the client's doing and is not a 401 (token_check_unavailable).
     try:
-        # A token issued before 7.2 has no sid and ends by its jti alone.
+        # A token issued before 8.0 has no sid and ends by its jti alone.
         if await is_token_blacklisted(_blacklist_id(payload), payload.get("sid")):
             raise credentials_exception
 

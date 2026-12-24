@@ -11,12 +11,12 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
   - *Why not:* Supporting multiple store currencies introduces foreign exchange volatility, conversion rounding rules, cross-currency refund tracking, and complex accounting reports. The store operates in a single currency (`STORE_CURRENCY`), while orders record their currency at placement. Store analytics sum totals assuming `STORE_CURRENCY`; changing store currency mixes historical totals.
   - *Where to start:* Add exchange rate snapshot tables and compute sales analytics per presentment currency.
 - **Full-Text Catalog Search:**
-  - *Why not:* The catalog size is adequately served by case-insensitive substring matching (`lower(column) LIKE`, via SQLAlchemy `icontains`) on name and description; an older btree index on `(name, description)` was removed in v3.2.1 as ineffective for infix queries.
-  - *Where to start:* Add PostgreSQL `tsvector` or `pg_trgm` indexes, or integrate an external search engine.
+  - *Why not:* The catalog size is adequately served by case-insensitive substring matching (`lower(column) LIKE`, via SQLAlchemy `icontains`) on name and description, served by trigram indexes (`pg_trgm`) since 8.0.0. There is no stemming, ranking or tolerance for typing errors, and a query shorter than three characters still reads the whole table.
+  - *Where to start:* Add PostgreSQL `tsvector` columns, or integrate an external search engine.
 - **Administrative UI and GraphQL:**
   - *Why not:* This repository provides a backend REST API; an administrative dashboard is a frontend concern. REST with OpenAPI, ETag validation, and JSON merge-patch covers all client integration needs.
 - **Data Retention for Inactive Live Accounts:**
-  - *Why not:* GDPR storage limitations (`USER_DATA_RETENTION_DAYS`) currently apply only to deactivated accounts (`is_active=False`). Deleting live accounts without clear policy definitions or explicit warning notices risks deleting active customers.
+  - *Why not:* GDPR storage limitations (`USER_DATA_RETENTION_DAYS`) currently apply only to deactivated accounts (`is_active=False`), and to accounts whose email was never confirmed and that have no order, which are deleted after 30 days. Deleting other live accounts without clear policy definitions or explicit warning notices risks deleting active customers.
   - *Where to start:* Establish formal retention terms and implement pre-erasure notification emails.
 
 ## Platform and Operations Limitations
@@ -33,6 +33,12 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
 - **Containers on the Demo Host Can Reach the Provider's Metadata Address:**
   - *Why not:* Checked while preparing the host: from inside a container, `169.254.169.254` (the cloud provider's metadata service) answers. The demo's own isolation (see [DEPLOYMENT.md](DEPLOYMENT.md#isolation)) does not block it, and whether a rule in Docker's `DOCKER-USER` chain should has not been decided.
   - *Where to start:* Drop traffic to `169.254.169.254` from the demo's networks in `DOCKER-USER`, then check that the worker still reaches Stripe and that the other services on the host are unaffected.
+- **Celery Beat Holds Every Secret:**
+  - *Why not:* Beat only publishes task messages, but the settings are validated as a whole when the process starts, so its container receives the same `.env` as the api and the worker, the Stripe and SMTP credentials included.
+  - *Where to start:* Split the settings by service, or give beat an entry point that needs only the broker's address.
+- **Audit Events Have No Store of Their Own:**
+  - *Why not:* `app.audit` lines go to stdout with the rest of the log, so they live as long as the container log does, and whoever controls the host can remove them.
+  - *Where to start:* Ship the `app.audit` logger to a separate, append-only store.
 - **Kubernetes and Helm Manifests:**
   - *Why not:* The application is Twelve-Factor compliant (environment configuration, `/livez` and `/readyz` probes, graceful SIGTERM shutdown, stdout logging), but deployment manifests belong in infrastructure repositories.
   - *Where to start:* Author Helm charts defining PodDisruptionBudgets, resource quotas, and horizontal pod autoscalers.
@@ -49,7 +55,7 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
   - *Why not:* The API and the Celery worker connect as `APP_DB_USER`, a role that can read and write rows and nothing else (no superuser, no DDL, no new databases or roles). Migrations run through the `migrate` profile service as `POSTGRES_USER`, which is the superuser the PostgreSQL image creates and the owner of the schema. That superuser is not used by the running application and the port is published on loopback only, but it is still the account that owns the data.
   - *Where to start:* Create a second, non-superuser owner role in `docker/postgres/initdb/`, give it `CREATE` on the schema, and run the `migrate` service as that role. Until then, keep the `migrate` service run on demand only and use a long random `POSTGRES_PASSWORD` (the application refuses to start outside development with a shorter one).
 - **Dedicated Email Queue and Retries:**
-  - *Why not:* Emails are sent after commit without retries: from API routes in-process via BackgroundTasks, and from webhook processing, the expiry task and the export build inside the Celery task that ran them. The order received mail (sent when the order is created) and the payment received mail (sent when a payment succeeds) are among the in-process ones. A crash after commit loses the email, and an SMTP error loses it too: the provider logs one ERROR line and returns False, and nothing retries the send.
+  - *Why not:* Emails are sent after commit without retries: from API routes in-process via BackgroundTasks, and from webhook processing, the expiry task and the export build inside the Celery task that ran them. The order received mail (sent when the order is created) and the payment received mail (sent when a payment succeeds) are among the in-process ones. A crash after commit loses the email, and an SMTP error loses it too: the provider logs one ERROR line and returns False, and nothing retries the send. Closing a payment attempt at Stripe, which also happens after the commit, is made up for by the expiry task.
   - *Where to start:* Route email tasks to a dedicated Celery queue with exponential backoff and dead-letter handling.
 - **One SMTP Connection per Email:**
   - *Why not:* `SmtpEmailProvider.send` opens an SMTP connection, performs STARTTLS and logs in for every message. The batch loops in `app/tasks.py` (deletion completion mails and expired-order cancellation mails) call it once per recipient, so a batch of N mails costs N connections and N logins instead of one.
@@ -76,14 +82,14 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
   - *Why not:* The auth service enforces strict token family revocation. Two concurrent requests using the same refresh token (e.g. multi-tab browser races) trigger theft detection and revoke the entire token family.
   - *Where to start:* Introduce a brief grace period (e.g. 5 seconds) during which a reused refresh token returns the newly issued pair instead of revoking the family.
 - **Email Address in Verification and Reset Links:**
-  - *Why not:* The email verification and password reset tokens carry the account's email address in their `sub` claim, and the mails put the token in the query string (`?token=...`). A JWT payload is readable without the key, so the address appears in browser history and in proxy or frontend logs that record query strings. The reset token also carries a password fingerprint, so the exposed identity is the address, not the password hash. The links are single use and short lived (60 minutes for a reset, 48 hours for verification).
+  - *Why not:* The email verification and password reset tokens carry the account's email address in their `sub` claim, and the mails put the token in the query string (`?token=...`). A JWT payload is readable without the key, so the address appears in browser history and in proxy or frontend logs that record query strings. The reset token also carries a password fingerprint, so the exposed identity is the address, not the password hash. The links are short lived (60 minutes for a reset, which also works once only, 48 hours for verification).
   - *Where to start:* Put the user id in `sub` and look the account up by id, as access tokens do. Links already sent stay valid until they expire; a password change also ends a reset link issued against the old hash.
 - **Delayed Payment Methods Returning 409 Until Webhook (Campaign Finding):**
   - *Why not:* Retrying `POST /orders/{id}/pay` with the same `Idempotency-Key` while an asynchronous payment method is pending returns HTTP 409 with `Retry-After` until resolved by a webhook. Differentiating "request currently in progress" from "payment pending at provider" requires an additional database state column.
   - *Where to start:* Add a `provider_pending` state and migration to distinguish in-flight requests from provider processing.
-- **`POST /pay` Accepts Cards Only:**
-  - *Why not:* The PaymentIntent behind `/pay` is created with `allowed_payment_method_types: ["card"]`, so wallets and other methods enabled on the Stripe account are not offered there. The hosted Checkout Session does not set a method list and uses the account's dynamic payment methods instead.
-  - *Where to start:* Add the methods to the `/pay` flow with the matching client-side confirmation, or send customers who want them to `/checkout-session`.
+- **Payments Are Cards Only:**
+  - *Why not:* The PaymentIntent behind `/pay` and the hosted Checkout Session are both created for cards only, so other methods enabled on the Stripe account are not offered. A method that settles days later would hold stock for an order that expires after `UNPAID_ORDER_EXPIRE_MINUTES`.
+  - *Where to start:* Decide how long an order may wait for a delayed method, then add the methods to the Checkout Session, and to `/pay` with the matching client-side confirmation.
 - **Checkout Fulfilment Uses the Event Snapshot:**
   - *Why not:* `checkout.session.completed` and `checkout.session.async_payment_succeeded` are applied from the signed webhook payload; the Session is not fetched from Stripe again before the order is marked paid. The event's `amount_total` and currency are checked against the order. If Stripe changes the object after the event, the change reaches the order only through a later event, or shows as a discrepancy in reconciliation.
   - *Where to start:* Re-read the Session from Stripe before applying the success, or keep the signed snapshot and use reconciliation to catch a mismatch.
@@ -96,9 +102,6 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
 - **Provider-Enforced Over-Refunds (Campaign Finding):**
   - *Why not:* The API delegates balance checking for refunds exceeding the remaining amount to Stripe (which returns HTTP 400). Pre-validating with an internal HTTP 409 requires checking remaining refundable balance before calling Stripe while excluding valid idempotent replays (`refund_attempts` tracks each attempt's key, sent amount, and `refund_id` for the 23-hour retry cutoff and parameter parity, while over-refund validation on new keys remains delegated to Stripe).
   - *Where to start:* Check the remaining refundable amount locally whenever no matching `RefundAttempt` exists yet, answering 409 when the requested amount exceeds it.
-- **Lax Boolean and Number Coercion (Campaign Finding T3 F5):**
-  - *Why not:* Pydantic's non-strict mode accepts `0`/`1` as booleans and numeric strings as timestamps. Enforcing `StrictBool` and strict dates changes acceptable input contracts, which would represent a breaking API change.
-  - *Where to start:* Enable strict schema validation globally.
 - **Pagination and Country Validation:**
   - *Why not:* Offset pagination (`page` / `size`) is simple but scales poorly on deep sets; country fields accept any string of 2 to 100 characters (a two-letter value is upper-cased, anything else title-cased) without checking it against ISO 3166-1.
   - *Where to start:* Adopt keyset/cursor pagination using opaque tokens, and enforce strict ISO country validation.
@@ -120,20 +123,17 @@ Every engineering design is a series of deliberate tradeoffs. This document outl
 A full code review found these. Each was judged low impact and is accepted as it is.
 
 - **Stale Product Detail in the Cache:**
-  - *Why not:* A reader can load a product row, a writer can commit and delete the cache key, and the reader then stores the old row under that key. `GET /products/{id}` serves it until the entry expires, at most 5 minutes later (`PRODUCT_CACHE_TTL` in `app/services/redis_codec.py`; `REDIS_PRODUCT_CACHE_TTL_HOURS` is the category tree's lifetime). This is display only: carts and checkout price from the database.
+  - *Why not:* A reader can load a product row, a writer can commit and delete the cache key, and the reader then stores the old row under that key. `GET /products/{id}` serves it until the entry expires, at most 5 minutes later (`PRODUCT_CACHE_TTL` in `app/services/redis_codec.py`). The cached category tree has the same race and the same lifetime. This is display only: carts and checkout price from the database.
   - *Where to start:* Store a version (for example `updated_at`) with the entry and refuse to overwrite a newer one, or shorten the TTL.
 - **In-Flight Limit Counts Requests Still Sending Their Body:**
   - *Why not:* `InFlightLimitMiddleware` counts a request from its start until its response has been sent, which includes receiving the body, so `MAX_IN_FLIGHT_REQUESTS` slow uploads can hold every slot of a worker and the rest get 503. A reverse proxy that buffers request bodies (the nginx default) hands the application only complete requests, so it is not reachable there; Compose has no proxy, so a deployment without one is exposed.
   - *Where to start:* Run behind a buffering proxy, or count a request only from the moment its body has been read.
 - **Token `iat` and the Password-Change Watermark Use Different Clocks:**
-  - *Why not:* An access token is revoked after a password change when its `iat` is older than the user's watermark in Redis. The `iat` is written by the host that issued the token and the watermark by the host that handled the change, so with hosts whose clocks differ by more than the time between a login and the change, a token issued before the change can look newer and live on until it expires (`ACCESS_TOKEN_EXPIRE_MINUTES`, 15). Refresh tokens are revoked by family, not by clock.
+  - *Why not:* An access token is revoked after a password change when its `iat` is older than the user's watermark in Redis. The `iat` is written by the host that issued the token and the watermark by the host that handled the change, so with hosts whose clocks differ by more than the time between a login and the change, a token issued before the change can look newer and live on until it expires (`ACCESS_TOKEN_EXPIRE_MINUTES`, 15). Refresh tokens are revoked by family, not by clock, and so are the access tokens of a session that has ended (`sid`); a password change ends every session of the account, so what is left is a token issued before 8.0.0, which has no `sid`, and a login that runs at the same moment as the change.
   - *Where to start:* Keep every host on NTP, or take both timestamps from the Redis server's clock.
 - **Downgrade of Revision `821e97899aca` Can Fail:**
   - *Why not:* The downgrade recreates the B-tree index on product `(name, description)`. A description long enough to exceed the index's row size limit makes it fail. Upgrades are not affected, and a downgrade is preceded by a backup anyway (see `docs/OPERATIONS.md`).
   - *Where to start:* Do not recreate that index in the downgrade, or index `md5(description)`.
-- **Settings Without Bounds:**
-  - *Why not:* `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` and `STRIPE_WEBHOOK_TOLERANCE_SECONDS` accept any integer, so a zero, a negative or an absurd value starts the application and breaks it later. The provider checks both sides of a webhook timestamp itself, so a tolerance of 0 is a zero-second window and rejects every delivery whose timestamp is not the current second; it does not turn the check off. The settings that guard money and security have bounds or deployment checks; these are operator choices.
-  - *Where to start:* Add `Field(ge=..., le=...)` to each, as the newer settings have.
 - **A Misspelled Setting Name Is Not Detected:**
   - *Why not:* Settings are read from the environment by field name only (pydantic-settings), and docker-compose.yml passes the same `.env` to the containers as environment variables, so `JWT_SECRT_KEY=...` is simply never read and the setting keeps its default or fails as missing. `extra="forbid"` would not help: it applies only to a dotenv file the application reads itself, and the shared `.env` also holds docker-compose-only variables. The names have no common prefix that would let the application reject unknown ones. `tests/unit/test_settings_inventory.py` checks that `.env.example` names only settings and docker-compose.yml variables, and that every setting is read by the code.
   - *Where to start:* A common prefix (`APP_`) on every setting, with a startup check that rejects unknown `APP_` variables. It renames every variable, so it is a breaking change for every deployment.
@@ -151,6 +151,9 @@ A full code review found these. Each was judged low impact and is accepted as it
 
 Implemented: access and portability (Art. 15 and 20, `POST /legal/data-request` with `export`, a zip archive downloaded after login), erasure (Art. 17) with order and dispute protections, consent records, and retention of deactivated accounts. Not implemented:
 
+- **Consent Status of Accounts Registered with a Null Consent:**
+  - *Why not:* Before 8.0.0 a registration with `marketing_consent: null` stored that null in the consent history, and `GET /legal/consent-status` answers 500 for such an account. New registrations record a refusal instead; the stored entries were not changed.
+  - *Where to start:* Find the accounts by the null in `users.consent_history` and correct the entry by hand, or read a null as a refusal.
 - **Restriction of Processing (Art. 18):**
   - *Why not:* There is no "freeze but do not delete" account state. It would need a new user state handled in every query path (orders, cart, admin), and it is rarely used in a small shop.
   - *Where to start:* Add an account flag that blocks logins and processing jobs while keeping the data, and handle requests manually until then.
@@ -173,19 +176,19 @@ Implemented: access and portability (Art. 15 and 20, `POST /legal/data-request` 
 ## Payment Reconciliation and Rate Limiting
 
 - **Reconciliation Starts from Local Rows:**
-  - *Why not:* The daily reconciliation takes payments recorded in the database and compares each with Stripe. A charge that exists at Stripe but has no local payment row (for example one created by hand in the Dashboard, or by another integration on the same account) is never discovered.
+  - *Why not:* The daily reconciliation takes payments recorded in the database and compares each with Stripe. A charge that exists at Stripe but has no local payment row (for example one created by hand in the Dashboard, or by another integration on the same account) is never discovered. A `/pay` attempt that never got an answer from Stripe is reported without a comparison, because there is no id to ask about; when Stripe never received it, the discrepancy stays open until it is closed by hand in the database (no route does it).
   - *Where to start:* List recent PaymentIntents from Stripe and report those without a local row as a new discrepancy kind.
 - **Reconciliation Does Not List Disputes from Stripe:**
   - *Why not:* Reconciliation reads the disputes stored on local payment rows and flags a local open dispute past its `evidence_due_by` date. It never lists disputes at Stripe, so a dispute that never produced a local row (for example an event that was lost and not replayed) stays invisible, and its deadline can pass unseen.
   - *Where to start:* List disputes for the reconciliation window at Stripe, which needs the "Disputes: Read" permission on the restricted key (the permission list in `docs/OPERATIONS.md` does not grant it), and compare them with `payment_disputes`.
 - **Fixed-Window Rate Limit Residuals:**
-  - *Why not:* The limiter counts in fixed windows, so a caller can spend one window's budget at its end and the next one's at its start: up to twice the limit within a short span. Password-reset and verification mail routes are limited per requesting address (`RATE_LIMIT_AUTH`), not per target mailbox, so many addresses can each send mail to one mailbox. When Redis cannot be reached the limiter lets every request through (fail open; only the failed-login count fails closed), so there is no ceiling during an outage.
-  - *Where to start:* Smooth bursts with `limit_req` at the proxy; add a per-mailbox counter on the reset and verification routes; for the outage case, a per-process in-memory fallback limit.
+  - *Why not:* The limiter counts in fixed windows, so a caller can spend one window's budget at its end and the next one's at its start: up to twice the limit within a short span. When Redis cannot be reached the limiter lets every request through (fail open; only the failed-login count and the count of mails to one mailbox fail closed), so there is no ceiling during an outage.
+  - *Where to start:* Smooth bursts with `limit_req` at the proxy; for the outage case, a per-process in-memory fallback limit.
 - **Per-User Rate-Limit Buckets Multiply One Address's Budget:**
-  - *Why not:* A request with a valid access token is counted per user id, and only the auth routes are always counted per client address. N accounts used from one address get N times `RATE_LIMIT_DEFAULT` (and the other authenticated limits) from that address. Account creation is itself limited per address by `RATE_LIMIT_AUTH` and needs email verification.
+  - *Why not:* A request with a valid access token is counted per user id, and only the auth routes are always counted per client address. N accounts used from one address get N times `RATE_LIMIT_DEFAULT` (and the other authenticated limits) from that address. Account creation is itself limited per address by `RATE_LIMIT_AUTH`; an account can log in before its email is confirmed, which only placing an order requires.
   - *Where to start:* Add an address-wide counter shared by every account behind it, or keep the per-user buckets and rely on the auth-route limits.
 - **Login Lockout Uses a Fixed Window:**
-  - *Why not:* Failed logins are counted in fixed windows: `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS` (10 per 15 minutes) and `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL` (100 per hour). A window expires all at once, the lock does not grow with repeated failures and there is no exponential backoff. A guesser can start again when the window ends, and the count does not carry into the next window.
+  - *Why not:* Failed logins are counted in fixed windows: `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS` (10 per 15 minutes) and `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL` (100 per hour). A window expires all at once, the lock does not grow with repeated failures and there is no exponential backoff. A guesser can start again when the window ends, and the count does not carry into the next window. The per-email count locks the account at every address it was not logged in from within `REFRESH_SESSION_MAX_DAYS`, so an attacker with many addresses can still keep an owner out who logs in from a new network.
   - *Where to start:* Keep a per-email failure history with a growing delay or a sliding window if the fixed window is too permissive, while keeping the per-address and per-email counts.
 
 ## Testing and Verification Limitations

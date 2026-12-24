@@ -7,22 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [7.2.0] - 2026-12-24
+## [8.0.0] - 2026-12-24
+
+This release contains security fixes (see "Security" below).
 
 ### Upgrade notes
+- Breaking for API clients: `POST /api/v1/legal/consent` no longer takes `privacy_policy_accepted: false` (422). The field is optional and can only be `true`; a client that sent `false` leaves it out. This is why 8.0.0 is a major release.
+- API clients should also handle these answers, which are new for requests that used to succeed:
+  - 422 for booleans written as strings or numbers, and for tokens over 8192 characters (see "Changed" and "Fixed");
+  - 409 for a second order from the same cart, for more than `MAX_UNPAID_UNITS_PER_PRODUCT` (20) units of a product in unpaid orders, for a 21st line in a guest cart, for a 51st address, and for a payment while an earlier attempt of the order may still go through;
+  - 429 for a checkout after `MAX_LAPSED_ORDERS_PER_DAY` (10) orders that ended unpaid within 24 hours, for `/pay` after `MAX_FAILED_PAYMENTS_PER_DAY` (10) failed attempts within 24 hours, and for a fourth verification mail within 15 minutes;
+  - `client_secret` is null once an attempt is paid or failed, and a declined card answers "Your card was declined." without the reason;
+  - logging out ends every access token of the session.
+- **Accounts are deleted on the first night.** The task at 02:45 UTC deletes active accounts, other than administrators, whose email was not confirmed within 30 days of registration and that have no order, with their addresses. This cannot be undone except from a backup. Take one first, and look at the list (the query is in `docs/OPERATIONS.md`, "Time, DST, and GDPR Retention"); to keep an account, set its `is_email_verified` to true. Where no mail is delivered, this concerns every registered account.
+- Other data erased: the payload of Stripe events applied more than 120 days ago (03:05 UTC, the rows stay); the `client_secret` of paid attempts (by migration `7d51a9c3e2f8`; a downgrade does not restore it); and, because the current `USER_DATA_RETENTION_DAYS` now applies to every deactivated account and not the value stored at sign-up, possibly more deactivated accounts anonymised at 02:45 UTC.
+- Five migrations run. `9f27c1d84b60` creates the PostgreSQL extension `pg_trgm`: the schema owner needs the CREATE privilege on the database. Start the new release right after them: orders that the old release places in between have no recipient name and phone. v7.1.1 runs on the new schema, so going back needs no downgrade.
 - Replace the server's copy of `deploy/compose.prod.yml` before this release is deployed (see "`compose.prod.yml` changed" in `docs/DEPLOYMENT.md`): the images, the init process, the memory limits and the filesystem and capability settings changed.
-- These settings are now refused at startup; check `.env` against them first. Below 1: `WORKERS`, `DB_POOL_SIZE`, `DB_POOL_TIMEOUT`, `REDIS_POOL_SIZE`, `REDIS_POOL_TIMEOUT`, `REDIS_CART_TTL_DAYS`, `REDIS_PRODUCT_CACHE_TTL_HOURS`, `MAX_IN_FLIGHT_REQUESTS` (0 used to mean no limit: remove the line for that), `USER_DATA_RETENTION_DAYS`, `GDPR_EXPORT_EXPIRY_HOURS`, `SMTP_TIMEOUT_SECONDS`, `EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS`, `STRIPE_WEBHOOK_TOLERANCE_SECONDS`. `DB_MAX_OVERFLOW` and `DATA_DELETION_GRACE_PERIOD_DAYS` below 0, `DB_POOL_RECYCLE` below -1. `STRIPE_EVENT_SWEEP_AFTER_MINUTES` must be longer than `STRIPE_EVENT_RETRY_MAX_SECONDS`.
+- These settings are now refused at startup; check `.env` against them first. Below 1: `WORKERS`, `DB_POOL_SIZE`, `DB_POOL_TIMEOUT`, `REDIS_POOL_SIZE`, `REDIS_POOL_TIMEOUT`, `REDIS_CART_TTL_DAYS`, `MAX_IN_FLIGHT_REQUESTS` (0 used to mean no limit: remove the line for that), `USER_DATA_RETENTION_DAYS`, `GDPR_EXPORT_EXPIRY_HOURS`, `SMTP_TIMEOUT_SECONDS`, `EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS`, `STRIPE_WEBHOOK_TOLERANCE_SECONDS`. `DB_MAX_OVERFLOW` and `DATA_DELETION_GRACE_PERIOD_DAYS` below 0, `DB_POOL_RECYCLE` below -1. `STRIPE_EVENT_SWEEP_AFTER_MINUTES` must be longer than `STRIPE_EVENT_RETRY_MAX_SECONDS`. `ACCESS_TOKEN_EXPIRE_MINUTES` outside 1 to 60, `REFRESH_TOKEN_EXPIRE_DAYS` outside 1 to 30, `REFRESH_SESSION_MAX_DAYS` above 90. A `TRUSTED_PROXIES` entry that is not an address or a network, or that is `*`, `0.0.0.0/0` or `::/0`.
+- New optional settings: `GUEST_CART_MAX_LINES` (20), `MAX_UNPAID_UNITS_PER_PRODUCT` (20; raise it for a shop that sells in bulk), `MAX_LAPSED_ORDERS_PER_DAY` (10) and `MAX_FAILED_PAYMENTS_PER_DAY` (10). `REDIS_PRODUCT_CACHE_TTL_HOURS` is gone and ignored.
+- `STRIPE_WEBHOOK_SECRET` must belong to an endpoint of the same mode, test or live, as `STRIPE_SECRET_KEY`: events of the other mode are now refused with 400.
+- Payment methods other than cards that are enabled in the Stripe Dashboard are no longer offered on the Checkout page.
+- Log alerts: the lines "Queuing", "queued", "Generating tokens" and "Tokens generated" are gone, and "Password reset of user" is now "New password of user"; use the audit events. Alert on "nothing is added to carts" (ERROR), which means that Redis has used 80% of its memory.
+- The local Compose stack publishes the API on 127.0.0.1 only. Set `DOCKER_API_BIND=0.0.0.0` to reach it from another machine. `deploy/compose.prod.yml` publishes no port and is not affected.
 - Development only: a `WORKERS`, `DEBUG`, `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` that is set is now used as set. A `.env` copied from the old example has `DEBUG=False` and `WORKERS=4`, so it gets 4 workers and no auto-reload; delete the two lines for the old behaviour.
 - If `EMAILS_FROM_NAME` was put in quotes to work around a name with a comma or non-ASCII letters, remove the quotes: they are now part of the visible name.
 - The local Compose stack runs one image for `api`, the worker, beat and `migrate`. After `git pull`, run `docker compose up -d --build` before `run --rm migrate`.
 
 ### Added
 - Login and refresh responses carry `expires_in`, the lifetime of the access token in seconds (RFC 6749, section 5.1).
+- `POST /api/v1/users/me/password` changes the password while logged in. It asks for the current password and signs the account out on every device. The account's address is told by mail whenever its password changes, by a reset too.
+- Orders keep and show the customer's name and phone from checkout: `ship_to_name` and `ship_to_phone` (migration `4b8e2f60c917`, which fills existing orders from the accounts). Both are in the personal data export, and are cleared with the address when an erased account's order no longer has to be delivered.
+- `MAX_UNPAID_UNITS_PER_PRODUCT` (20): the most units of one product, all variants together, a user can hold in unpaid orders; `POST /orders` answers 409 beyond it. `MAX_LAPSED_ORDERS_PER_DAY` (10): the most orders of a user that may end unpaid (expired or cancelled) within 24 hours; `POST /orders` then answers 429 with `Retry-After`.
+- `GUEST_CART_MAX_LINES` (20): the most different lines in a guest's cart; the next one answers 409. An account's cart keeps `CART_MAX_LINES` (100).
+- The reconciliation reports `cancelled_not_refunded`: a paid order was cancelled and its money has not been returned.
+- Audit events `user.registered`, `login.succeeded`, `password.reset_requested`, `password.reset_refused`, `password.changed` and `webhook.signature_refused` (a webhook with a missing or wrong signature); a wrong password on an erasure request or a password change is a `login.failed`.
+- Daily task `cleanup_old_stripe_events` (03:05 UTC): clears the payload of Stripe events applied more than 120 days ago. The row stays, so a repeated delivery is still recognised.
 - `POSTGRES_PORT` (default 5432), used when `DATABASE_URI` is built from the `POSTGRES_*` settings.
 - A weekly "Scheduled scan" workflow runs pip-audit on `uv.lock` and Trivy on the latest released image and the server's PostgreSQL and Redis images. A release is scanned with Trivy before its image is pushed.
 - CI checks the production Compose file, runs ShellCheck, Hadolint, zizmor and gitleaks, and checks that a pull request title is a Conventional Commits header.
 
 ### Changed
+- `POST /api/v1/legal/consent`: `privacy_policy_accepted` is optional and can only be `true`; it records the acknowledgement of the policy version in force, once per version. `false`, which only changed a flag, is a 422.
+- `POST /api/v1/users/register`: `gdpr_consent` is no longer required. It is deprecated, accepted and ignored.
+- `POST /api/v1/orders/{id}/cancel` no longer waits up to an hour for an open Checkout Session: the session is expired and the order cancelled. An unfinished 3D Secure step blocks the cancel for `PAYMENT_ATTEMPT_STALE_AFTER_MINUTES` instead of `CHECKOUT_SESSION_EXPIRE_MINUTES`.
+- An unpaid order expires on time even with an open Checkout Session or an unfinished 3D Secure step: the attempt is closed at Stripe once it is `PAYMENT_ATTEMPT_STALE_AFTER_MINUTES` old. It used to keep the stock for up to `CHECKOUT_SESSION_EXPIRE_MINUTES`.
+- Checkout Sessions accept cards only, like `/pay`, whatever payment methods are enabled in the Stripe Dashboard.
+- Cancelling an order that was already `sent` no longer returns its goods to stock: they are with the carrier. An admin adds them back when they arrive.
+- `total_revenue` in `GET /api/v1/admin/stats` leaves out refunds and lost disputes.
+- The daily reconciliation reports `/pay` attempts that never got an answer from Stripe (`kind: status`, `theirs: null`); they used to be skipped.
+- `POST /api/v1/orders` reads the cart before it opens its transaction, so a slow Redis no longer holds a database connection and the user's row. It reads its products and variants at once, not line by line, while the stock rows are locked.
+- The order lists and the catalog sorted by date read a page from an index instead of sorting the whole table, and the text search uses trigram indexes (migration `9f27c1d84b60`, which creates the PostgreSQL extension `pg_trgm`). The admin statistics run two queries less.
+- Migrations `5b0d7e3c91aa` and `c41e8a6f20d7` add `payments.retried_at` and `orders.cart_updated_at`. `alembic upgrade` runs each revision in its own transaction: a failed revision keeps the ones before it, and their locks are released at once.
+- The "Queuing" / "queued" and "Generating tokens" / "Tokens generated" log lines are gone. The audit events carry the same facts.
 - Request bodies are read more strictly, each case answered 422: boolean fields take only `true` and `false` (not `"true"`, `"yes"` or `1`); spaces around street, city, state, country, full name, category name and product name and description are dropped before the length limits are checked, so a value made of spaces is refused; a postal code needs a letter or a digit; `payment_method_token`, `confirmation_token` and the replayed webhook `event_id` are at most 255 characters.
 - `start_date` and `end_date` of `GET /api/v1/admin/orders` take an ISO 8601 date and time only, not a Unix timestamp.
 - `GET /api/v1/products`: a product with active variants is found by the price filter when one variant's price is in the range, and `price_asc` and `price_desc` sort it by its lowest variant price. A `characteristics` value must be a string, a number or a boolean (422 otherwise), and 5 matches a stored 5.0. Equal sales in the admin statistics are ordered by product id.
@@ -45,8 +81,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - The unreachable "Order not found" answer of `POST /api/v1/admin/payments/{payment_id}/refund`; its 404 is "Payment not found".
+- `REDIS_PRODUCT_CACHE_TTL_HOURS`, which set only the lifetime of the cached category tree.
+- Ten database indexes that no query used or that another index already covers. A login no longer writes to every index of `users`.
 
 ### Fixed
+- A card charged by `POST /api/v1/orders/{id}/pay` whose answer from Stripe was lost is no longer lost with it. `/pay` now sends `payment_id` next to `order_id` in the PaymentIntent metadata, so `payment_intent.*` events find their attempt and pay the order, or flag the charge when the order was cancelled or paid by another attempt.
+- A Stripe event for an order with an attempt that never learnt its PaymentIntent id is retried and then marked `failed` (it can be replayed from the admin) instead of being acknowledged as not ours once the attempt was 5 minutes old. A refund event for an unknown PaymentIntent is retried while any attempt still waits for its id; it used to be acknowledged, and the refund was not recorded.
+- `/pay` and `/checkout-session` no longer overwrite the outcome a webhook recorded while they waited for Stripe. A paid order could be left without the charge that paid it, and its refund was refused with 409. A new `/checkout-session` attempt refused by Stripe because of its idempotency key is left `unknown`, as on `/pay`, not `processing`.
+- `/pay` and `/checkout-session` close the order's earlier open attempts at Stripe before sending the new one, not after it charged. When an earlier attempt is already paid, is being paid or cannot be checked, the answer is 409 with `Retry-After` and nothing is charged. Retrying an attempt with its own `Idempotency-Key` blocks other attempts for the order again while the retry is in flight; a second key could charge the order at the same time.
+- The PaymentIntent of a declined `/pay` attempt, or of a failed 3D Secure step, is cancelled at Stripe. It used to accept another card through its `client_secret`, also after the order was cancelled.
+- `POST /api/v1/orders/{id}/cancel` closes the order's open payment attempts at Stripe before it cancels the order and returns the stock. An order whose payment had gone through and whose webhook was late used to be cancelled; the answer is now 409.
+- An order whose charge was refunded in full (or lost to a dispute) before Stripe's success event was applied becomes `refunded` and stays `new`. It used to become `paid` and `confirmed`, and could be shipped. A warning is logged; an admin cancels the order to release its stock.
+- `POST /api/v1/orders/{id}/refund` repeated with its `Idempotency-Key` answers with the recorded refund. After a full refund it answered 409, and once Stripe had forgotten the key a repeated partial refund became a second refund.
+- `/pay` repeated with the key of a charge that did not pay the order (flagged for a refund) answers the original 409 instead of `paid`.
+- Two simultaneous `POST /api/v1/orders` with different `Idempotency-Key`s no longer place two orders from one cart; the second is answered 409. An account erased or deactivated while its order is on the way places no order (403 `account-inactive`). An order with a total of 0.00 is refused (422) in every store currency.
+- An unexpected error on one expired order no longer stops the expiry of the others. Orders without a payment attempt are handled first, and while Stripe is unreachable a run stops asking it after 60 seconds. Payment attempts left open on a paid or cancelled order are closed by the same task.
+- Messages of the tasks that run at an interval expire before the next one is published, so a worker that was down does not work through a backlog of them. `sweep_stripe_events` no longer keeps a transaction open while it publishes to the broker.
+- A request that waits for a row another transaction holds gives up after 5 seconds (`lock_timeout`) with 503 and `Retry-After`. It waited up to a minute, kept its database connection all that time and then answered 500. An admin's change of a product variant no longer deadlocks with a checkout of the same product.
+- `/readyz` and `/health` keep their time limit when PostgreSQL accepts connections but does not answer, and ask PostgreSQL and Redis at most about once a second in each process.
+- A database error during a token refresh no longer ends the session. A session that has ended is taken off the user's session list in Redis, which used to grow with every login, and a refresh token is registered there in one transaction: a connection lost half way left a key that never expired.
+- A deactivated account gets no password reset link.
+- A user can have at most 50 active addresses; the next one is a 409. Adding an address no longer loads all the others.
+- Token fields longer than 8192 characters and a data request `reason` longer than 1000 are a 422.
+- `GET /api/v1/legal/consent-status` answered 500 for an account registered with `marketing_consent: null`; a new registration records the null as a refusal. Accounts registered that way before keep the old entry (see `docs/LIMITATIONS.md`). The consent history is no longer read with the user on every authenticated request.
+- The data export of an account erased while the archive was being built is deleted, and no "ready" mail is sent.
+- The cached category tree lives 5 minutes instead of an hour. A reader could store an old tree just after a category was added, and the category then stayed hidden for the hour.
 - The in-flight limit frees a slot when the response is sent, not when the request's background tasks (mails) finish.
 - `PUT`/`PATCH /users/me`, `POST /legal/consent` and `POST /legal/data-request` answer 503 with `Retry-After` when the database is lost, not 500; an export archive that cannot be deleted after an erasure no longer turns the request into a 500.
 - Two administrators erasing themselves at once can no longer leave the shop without one, and two consent changes at once keep both history entries.
@@ -58,6 +117,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sender names with commas or non-ASCII letters are encoded correctly, and recipients at a non-ASCII domain are sent in its ASCII form.
 - Migrations run with a percent-encoded database password.
 - An amount of `-0` is read as zero.
+
+### Security
+- Access tokens belong to a session (`sid`). Logout and a detected refresh token theft end every access token of the session, not only the one sent. A logout answered 503 can be repeated. An empty `refresh_token` in a logout is a 422.
+- Failed logins are counted by the address the account is looked up by. Other spellings of the same address (full-width letters, an ideographic full stop, a display name) no longer get counters of their own.
+- One address gets at most 3 mails of a kind (registration, verification, password reset) in 15 minutes, whoever asks. These routes answer 503 while Redis cannot count. The per-email login limit no longer shuts the owner out at an address they logged in from within `REFRESH_SESSION_MAX_DAYS`.
+- Accounts whose email is not confirmed within 30 days, and that have no order, are deleted, so nobody can keep an address that is not theirs. Registration and verification mails tell a recipient who did not register not to click the link, and no longer contain the name typed at registration.
+- A login stores the password at the current `BCRYPT_ROUNDS` when its hash was made with fewer.
+- `/pay` can no longer be used to test stolen cards at 10 a minute: a user with `MAX_FAILED_PAYMENTS_PER_DAY` (10) failed attempts within 24 hours, on any order, gets 429 with `Retry-After` for a new one. The hosted Checkout page is not counted. A declined payment always answers "Your card was declined."; the provider's code and decline code are logged, not returned.
+- The `client_secret` of a payment attempt is deleted when the attempt succeeds, also for past payments (migration `7d51a9c3e2f8`), and is not returned for an attempt that is paid or failed.
+- A Stripe event of the other mode (test events in a live deployment, or live events in a test one) is refused with 400 and logged as an error.
+- Nothing is added to carts once Redis uses 80% of `maxmemory` (503, ERROR in the log): guest carts could fill it, and then every login was refused. A guest cart takes about 2.5 KB of Redis instead of 20 KB: fewer lines, and no copy of the product names and images.
+- `TRUSTED_PROXIES` takes only addresses and networks (no `*`, no `/0`, no hostname). A client behind a trusted proxy cannot hide its address by naming the proxy in `X-Forwarded-For`. The token lifetimes are bounded (see "Upgrade notes").
+- Docker Compose publishes the API on 127.0.0.1 by default. The application containers run without capabilities and all services with `no-new-privileges`; the database container no longer gets the whole `.env`.
+- starlette 1.11.2 (GHSA-g2cf-gvmv-xqv6, GHSA-c375-xmjr-3hg8, GHSA-r9ph-x68w-rx5r) and python-multipart 0.0.36 (GHSA-qj86-fwff-p8c8, GHSA-2mhv-3mch-9wvq), both exempted from the one-week age rule until they are a week old; sqlalchemy 2.1.10 and urllib3 2.8.1. A login form sent with an unusual charset is read as UTF-8 instead of being decoded by the client's choice.
 
 ## [7.1.1] - 2026-12-09
 
@@ -760,8 +833,8 @@ Three independent audits of 4.0.3 reviewed the code, ran it under load and fuzzi
 - Structured JSON logging across all application components.
 - Automated CI pipeline with linting, unit/integration testing (85% coverage gate), and Docker container builds.
 
-[Unreleased]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.2.0...HEAD
-[7.2.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.1.1...v7.2.0
+[Unreleased]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v8.0.0...HEAD
+[8.0.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.1.1...v8.0.0
 [7.1.1]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.1.0...v7.1.1
 [7.1.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v7.0.0...v7.1.0
 [7.0.0]: https://github.com/nadeko0/fastapi_e-commerce_backend/compare/v6.2.0...v7.0.0

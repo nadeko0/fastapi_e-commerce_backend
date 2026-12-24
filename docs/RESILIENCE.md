@@ -31,7 +31,7 @@ The downtime exists because there is no second copy of the api beside the one be
 
 ## Webhook Durability Architecture
 
-Stripe webhook processing uses a persistent outbox pattern with database-backed idempotency:
+Stripe webhook processing uses a persistent inbox (each event is stored before it is processed) with database-backed idempotency:
 
 ```mermaid
 sequenceDiagram
@@ -79,7 +79,7 @@ sequenceDiagram
 - **Storage First:** Webhooks are committed to PostgreSQL before returning an acknowledgment to Stripe.
 - **Worker Crash Safety:** Celery tasks run with `acks_late=True` and `reject_on_worker_lost=True`. If a pool process dies the task is requeued at once; if the whole worker is killed, the broker redelivers after `visibility_timeout` (1 hour).
 - **Autonomous Recovery (Sweeper):** The `sweep_stripe_events` Celery beat task (every minute) publishes the events the webhook route could not publish (marked `Not enqueued` in `last_error`) on its next run, and any other event still `received` or `retrying` after `STRIPE_EVENT_SWEEP_AFTER_MINUTES` (20, past the longest backoff). Through 6.1.0 every event waited the 20 minutes: in the November 2026 audit (run on 6.0.0), webhooks stored during a 75 s Redis freeze reached their orders about 21 minutes later.
-- **Event Retries and Dead-Lettering:** Events that cannot be applied yet (an event overtaking its payment attempt, or a `charge.dispute.*` event whose `payment_intent` is not found locally) or fail during processing are retried with exponential backoff (`STRIPE_EVENT_RETRY_BASE_SECONDS` doubling up to `STRIPE_EVENT_RETRY_MAX_SECONDS`) for up to `STRIPE_EVENT_MAX_RETRIES` attempts before moving to `failed` (with an `ERROR` log naming the dispute and payment intent ids for unmatched disputes) for admin replay.
+- **Event Retries and Dead-Lettering:** Events that cannot be applied yet (an event overtaking its payment attempt, an event for an order with an attempt that has not learnt its PaymentIntent id, however old, a refund event for an unknown PaymentIntent while any attempt still waits for its id, or a `charge.dispute.*` event whose `payment_intent` is not found locally) or fail during processing are retried with exponential backoff (`STRIPE_EVENT_RETRY_BASE_SECONDS` doubling up to `STRIPE_EVENT_RETRY_MAX_SECONDS`) for up to `STRIPE_EVENT_MAX_RETRIES` attempts before moving to `failed` (with an `ERROR` log naming the dispute and payment intent ids for unmatched disputes) for admin replay.
 - **Idempotency:** Replaying identical event payloads returns `200 already_processed` with zero ledger duplicate entries.
 
 ## Fail-Closed Token Semantics: Why 503 and Not 401
@@ -103,6 +103,7 @@ Shipped in release v4.0.2 (fix X9) following chaos experiment E3:
   - Connection dropped or reset (`ConnectionResetError`, `DisconnectionError`)
   - Pool checkout exhaustion (`SATimeoutError`)
   - Stale invalidated connections (`DBAPIError.connection_invalidated`)
-- **Outcome:** Reachability failures return HTTP 503 with problem details and `Retry-After: 5`. Genuine application bugs or unhandled constraint violations (including `QueryCanceled` from `statement_timeout`) remain HTTP 500 without leaking query contents or parameters.
+  - A row lock not obtained within `lock_timeout` (5 s), or a deadlock lost to another request (since 8.0.0)
+- **Outcome:** These failures return HTTP 503 with problem details and `Retry-After: 5`. Genuine application bugs or unhandled constraint violations (including `QueryCanceled` from `statement_timeout`) remain HTTP 500 without leaking query contents or parameters.
 
 See also: [reports/T8-chaos.md](reports/T8-chaos.md), [reports/fixes-4.0.x.md](reports/fixes-4.0.x.md), [TESTING.md](TESTING.md), [PERFORMANCE.md](PERFORMANCE.md).

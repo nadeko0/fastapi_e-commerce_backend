@@ -80,8 +80,8 @@ Without concurrency control, requests beyond what the connection pool can serve 
 - Keyed by user ID for authenticated requests, or client IP address (accounting for `TRUSTED_PROXIES` and `/64` IPv6 subnets).
 - Responses include IETF draft headers: `RateLimit-Policy` (e.g. `"default";q=300;w=60`) and `RateLimit` (e.g. `"default";r=285;t=42`).
 - Rejections return HTTP 429 Too Many Requests with `Retry-After` set to seconds remaining in the window.
-- Fail-open policy: if Redis is unreachable, standard routes permit requests rather than causing an outage (auth failed-login counting fails closed).
-- Residuals: a fixed window allows up to twice the limit across a window boundary, mail-sending routes are limited per requesting address and not per target mailbox, and there is no ceiling while Redis is down. Smoothing belongs to the proxy (for example nginx `limit_req`); see [LIMITATIONS.md](LIMITATIONS.md#payment-reconciliation-and-rate-limiting).
+- Fail-open policy: if Redis is unreachable, standard routes permit requests rather than causing an outage (the counts of failed logins and of mails to one address fail closed).
+- Residuals: a fixed window allows up to twice the limit across a window boundary, and there is no ceiling while Redis is down. Smoothing belongs to the proxy (for example nginx `limit_req`); see [LIMITATIONS.md](LIMITATIONS.md#payment-reconciliation-and-rate-limiting).
 
 The permanent demo (`https://api.nadeko.dev`, since v7.1.1) runs on a host of the same kind and is described in [DEPLOYMENT.md](DEPLOYMENT.md). Its container limits come from a local load run on 2 vCPUs, whose working notes are not in this repository, and from the first minutes on the server: the api was resident at 247 MiB (77% of the first 320 MiB limit), so the limit was raised to 384 MiB. A measurement after a day of running had not been made when this was written.
 
@@ -111,6 +111,6 @@ Configuration parameters in `app/core/config.py`:
 | `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS` | `"10/15 minutes"` | Hard lockout for a specific IP targeting an account |
 | `RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL` | `"100/hour"` | Distributed guessing backstop across all IPs |
 | `RATE_LIMIT_GUEST_CART` | `"100/hour"` | Limit on new guest cart creation per IP |
-| `TRUSTED_PROXIES` | `[]` | CIDRs and IPs permitted to set X-Forwarded-For headers |
+| `TRUSTED_PROXIES` | `[]` | CIDRs and IPs permitted to set X-Forwarded-For headers; a hostname, `*` or `/0` is refused at startup |
 
 See also: [reports/T7-load.md](reports/T7-load.md), [reports/T9-live-server.md](reports/T9-live-server.md), [reports/load-testing-3x.md](reports/load-testing-3x.md), [TESTING.md](TESTING.md), [RESILIENCE.md](RESILIENCE.md).
