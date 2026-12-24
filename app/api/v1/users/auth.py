@@ -22,6 +22,7 @@ from app.core.clock import utc_now
 from app.core.config import settings
 from app.core.dependencies import BearerToken, Cache, CurrentUser, DbSession
 from app.core.openapi import CLEAR_GUEST_CART_COOKIE_RESPONSE
+from app.core.password_hashing import hash_is_weaker_than_configured
 from app.core.rate_limit import (
     check_login_attempt,
     clear_login_failures,
@@ -354,6 +355,22 @@ async def login(
     # above, so no database connection is held across this await.
     await clear_login_failures(form_data.username, request)
 
+    # BCRYPT_ROUNDS was raised after this hash was made, and only a login has
+    # the password to make a new one from. Left alone, the hash stays weaker
+    # than the rest, and quicker to check than DUMMY_PASSWORD_HASH, which tells
+    # an existing account by the time of the answer. Hashed with no connection
+    # held, as above.
+    assert hashed_password is not None, "password_valid is False without an account"
+    if hash_is_weaker_than_configured(hashed_password):
+        stronger_hash = await get_password_hash_async(form_data.password)
+        await db.execute(
+            update(User)
+            .where(User.id == user_id, User.hashed_password == hashed_password)
+            .values(hashed_password=stronger_hash)
+            .execution_options(synchronize_session=False)
+        )
+        hashed_password = stronger_hash
+
     await db.execute(
         update(User)
         .where(User.id == user_id)
@@ -378,7 +395,11 @@ async def login(
     # is caught by its second watermark (reset_password).
     current_hash = await db.scalar(select(User.hashed_password).where(User.id == user_id))
     await db.close()
-    if current_hash != hashed_password:
+    # Another hash of the same password: two logins at once both made a
+    # stronger one.
+    if current_hash != hashed_password and not (
+        current_hash and await verify_password_async(form_data.password, current_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
