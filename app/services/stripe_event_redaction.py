@@ -17,6 +17,8 @@ from app.models.payment import Payment, WebhookEvent
 from app.models.user import User
 from app.services.payment.attempts import _PENDING_INTENT_ID_PREFIX
 
+_EVENT_PAGE_SIZE = 1000
+
 
 def _object_id(value: Any) -> str | None:
     """An object reference in an event payload: an id string, or the
@@ -153,27 +155,35 @@ def redact_users_events(db: Session, user_ids: list[int]) -> int:
     if not wanted:
         return 0
 
-    needles = [ref for ref in wanted if not ref.startswith("order:")]
-    needles += [
-        f'"order_id":{sep}"{ref[6:]}"' for ref in wanted if ref.startswith("order:")
-        for sep in ("", " ")
-    ]
-    rows = db.scalars(
-        select(WebhookEvent).where(
-            WebhookEvent.payload.is_not(None),
-            or_(*(WebhookEvent.payload.contains(n, autoescape=True) for n in needles)),
-        )
-    ).all()
+    # The events are read a page at a time and matched here. Matching in SQL
+    # took one LIKE per reference against every payload, so its time grew
+    # with events times references and a batch of accounts ran into
+    # statement_timeout, leaving those accounts to fail on every later run.
     redacted = 0
-    for row in rows:
-        assert row.payload is not None, "query filtered for non-null payload"
-        try:
-            payload = json.loads(row.payload)
-        except ValueError:
-            continue
-        if not isinstance(payload, dict) or payload.get("redacted"):
-            continue
-        if _event_references(payload) & wanted:
-            row.payload = redact_event_payload(row.payload)
-            redacted += 1
-    return redacted
+    last_id = 0
+    while True:
+        rows = db.scalars(
+            select(WebhookEvent)
+            .where(WebhookEvent.id > last_id, WebhookEvent.payload.is_not(None))
+            .order_by(WebhookEvent.id)
+            .limit(_EVENT_PAGE_SIZE)
+        ).all()
+        for row in rows:
+            redacted += _redact_if_about(row, wanted)
+        if len(rows) < _EVENT_PAGE_SIZE:
+            return redacted
+        last_id = rows[-1].id
+
+
+def _redact_if_about(row: WebhookEvent, wanted: set[str]) -> bool:
+    assert row.payload is not None, "query filtered for non-null payload"
+    try:
+        payload = json.loads(row.payload)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or payload.get("redacted"):
+        return False
+    if not _event_references(payload) & wanted:
+        return False
+    row.payload = redact_event_payload(row.payload)
+    return True
