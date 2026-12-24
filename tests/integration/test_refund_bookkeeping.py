@@ -6,19 +6,17 @@ added to what is recorded at the time of writing, not to what was read
 before the provider was called.
 """
 import uuid
-from datetime import timedelta
 
 import pytest
 from conftest import TestingSessionLocal
 from payment_support import (
-    PAY_3DS,
     Shop,
+    charge_twice,
     order_state,
     payment_rows,
     reset_provider,
 )
 
-from app.core.config import settings
 from app.models.payment import Payment
 from app.services.payment.stripe_provider import StripePaymentProvider
 from app.services.payment.types import PaymentIntent, PaymentIntentStatus
@@ -36,34 +34,14 @@ def shop(client, db_session, monkeypatch):
     return Shop(client, db_session)
 
 
-def _age_attempts(shop, order_id):
-    """Move the order's attempts past PAYMENT_ATTEMPT_STALE_AFTER_MINUTES,
-    where one still in flight no longer blocks another."""
-    for payment in shop.payments(order_id):
-        payment.created_at -= timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
-    shop.db.commit()
-
-
-def test_refund_returns_the_charge_that_paid_the_order_not_a_flagged_second_one(shop):
-    # Two charges for one order: a 3DS attempt left in flight long enough
-    # to stop blocking, a second attempt, and the customer finishing 3DS
-    # for both. The first success pays the order, the second is flagged
-    # for manual review. The refund picked the newest succeeded attempt -
-    # the flagged one - so the order became "refunded" while the charge
-    # that paid it was never returned.
-    product = shop.product(price="19.99", stock=4)
+def test_refund_returns_the_charge_that_paid_the_order_not_a_flagged_second_one(shop, monkeypatch):
+    # The refund picked the newest succeeded attempt - the flagged one - so
+    # the order became "refunded" while the charge that paid it was never
+    # returned.
     buyer = shop.buyer()
     admin = shop.admin()
-    order = shop.order_of(buyer, product)
-    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
-    _age_attempts(shop, order["id"])
-    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
-    first, second = shop.payments(order["id"])
-    for payment in (first, second):  # 3D Secure completed at Stripe
-        StripePaymentProvider().confirm_payment_intent(
-            payment.payment_intent_id, return_url="https://shop.test/return")
-    assert shop.intent_event("payment_intent.succeeded", first).status_code == 200
-    assert shop.intent_event("payment_intent.succeeded", second).status_code == 200
+    order = shop.order_of(buyer, shop.product(price="19.99", stock=4))
+    charge_twice(shop, monkeypatch, buyer, order["id"])
     assert payment_rows(shop, order["id"]) == [
         ("succeeded", 1999, 0, "USD", False), ("succeeded", 1999, 0, "USD", True)]
 

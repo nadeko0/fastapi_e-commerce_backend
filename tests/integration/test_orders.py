@@ -681,7 +681,7 @@ def test_cancel_from_processing_succeeds_and_restores_stock(client, db_session):
     assert product.stock_quantity == 10
 
 
-def test_cancel_from_sent_succeeds_and_restores_stock(client, db_session):
+def test_cancel_from_sent_succeeds_and_leaves_the_stock(client, db_session):
     token, address_id = _checkout_ready_buyer(client, db_session)
     category = _make_category(db_session)
     product = _make_product(db_session, category.id, stock=10)
@@ -714,7 +714,7 @@ def test_cancel_from_sent_succeeds_and_restores_stock(client, db_session):
     assert response.status_code == 200
     assert response.json()["status"] == "cancelled"
     db_session.refresh(product)
-    assert product.stock_quantity == 10
+    assert product.stock_quantity == 9  # the goods are with the carrier
 
 
 def test_cancel_from_delivered_is_rejected(client, db_session):
@@ -1331,7 +1331,12 @@ def test_create_order_enforces_exact_max_pending_orders_limit(client, db_session
     assert product.stock_quantity == 5
 
 
-def test_create_order_ignores_cancelled_unpaid_orders_for_pending_limit(client, db_session):
+def test_create_order_ignores_cancelled_unpaid_orders_for_pending_limit(
+    client, db_session, monkeypatch
+):
+    # Cancelled orders have a limit of their own (test_stock_holding_limits.py).
+    monkeypatch.setattr(
+        settings, "MAX_LAPSED_ORDERS_PER_DAY", settings.MAX_PENDING_ORDERS_PER_USER + 1)
     token, address_id = _checkout_ready_buyer(client, db_session, email="cancelled-cap@example.com")
     user = db_session.query(User).filter(User.email == "cancelled-cap@example.com").one()
     category = _make_category(db_session)

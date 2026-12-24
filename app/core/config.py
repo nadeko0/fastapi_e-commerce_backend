@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -167,14 +168,16 @@ class Settings(BaseSettings):
     # flood every request queued until the client or the proxy gave up,
     # still holding its place in the queue.
     BCRYPT_WAIT_TIMEOUT_SECONDS: float = Field(10.0, gt=0)
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # Bounded, as the two below: a typo made tokens that never expire in
+    # practice, or that had expired when they were issued.
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(15, ge=1, le=60)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(7, ge=1, le=30)
     # How long a login's session lasts at most, however often its refresh
     # token is rotated: every rotated token expires by then, and a refresh
     # after it is refused like an expired token (log in again). Without it a
     # session refreshed at least every REFRESH_TOKEN_EXPIRE_DAYS, a stolen
     # one included, never ended. At least REFRESH_TOKEN_EXPIRE_DAYS.
-    REFRESH_SESSION_MAX_DAYS: int = Field(30, ge=1)
+    REFRESH_SESSION_MAX_DAYS: int = Field(30, ge=1, le=90)
 
     @field_validator("REFRESH_SESSION_MAX_DAYS")
     @classmethod
@@ -289,18 +292,22 @@ class Settings(BaseSettings):
     # its identifier, and it only has to last until the visitor logs in.
     REDIS_GUEST_CART_TTL_DAYS: int = Field(7, ge=1)
     # The most distinct lines (product, or product + variant) a cart can
-    # hold, for an account and for a guest alike. It bounds the size of the
+    # hold for an account. It bounds the size of the
     # Redis value and of the IN list in the catalog query that prices a
-    # cart, both of which an anonymous caller could otherwise grow without
-    # limit. Far above what a real basket contains; quantities per line are
+    # cart, both of which a caller could otherwise grow without limit. Far above what a real basket contains; quantities per line are
     # bounded by stock, not by this.
     CART_MAX_LINES: int = Field(100, ge=1)
+    # The same for a guest. Lower, because anyone can create guest carts and
+    # they share Redis with the logins and the Celery queue. At 20 lines a cart
+    # takes about 2.5 KB, so the RATE_LIMIT_GUEST_CART an address may open in
+    # REDIS_GUEST_CART_TTL_DAYS stay below the 64 MB Redis of the demo server:
+    # raising one of the three needs a look at the others.
+    GUEST_CART_MAX_LINES: int = Field(20, ge=1)
     # Whether the guest cart cookie is sent with the Secure attribute (and,
     # with it, under the __Host- name prefix). True everywhere a browser
     # reaches the API over https, which is everywhere but a developer's
     # machine: set it to false only to work over plain http locally.
     GUEST_CART_COOKIE_SECURE: bool = True
-    REDIS_PRODUCT_CACHE_TTL_HOURS: int = Field(1, ge=1)
 
     # Rate limiting settings
     # Reverse proxies/load balancers allowed to set X-Forwarded-For: single
@@ -403,7 +410,7 @@ class Settings(BaseSettings):
     # key-header-08, section 2.3: define the expiry policy and publish it).
     # 24 hours is Stripe's: it prunes its own keys once they are at least
     # that old (https://docs.stripe.com/api/idempotent_requests). Past it the
-    # same value is a new key; see app.tasks.clear_expired_idempotency_keys.
+    # same value is a new key; see app.services.orders.clear_expired_idempotency_keys.
     IDEMPOTENCY_KEY_TTL_HOURS: int = Field(24, ge=1)
     # Grace period between a user requesting erasure (Art. 17) and the
     # scheduled hard delete.
@@ -485,16 +492,27 @@ class Settings(BaseSettings):
     UNPAID_ORDER_EXPIRE_MINUTES: int = Field(30, ge=1)
     # Lifetime of a Stripe Checkout Session (expires_at; Stripe accepts 30 min
     # to 24 h from its call, while expires_at is computed from the attempt's
-    # created_at, so the minimum here is 31) and how long a payment attempt
-    # that can still be paid (processing / requires_action / unknown) keeps its order from
-    # expiring or being cancelled by the customer. Without it an order could
-    # be cancelled and restocked while its customer could still pay for it.
+    # created_at, so the minimum here is 31), unless its order expires first:
+    # the session is then closed. Also how long an attempt whose answer from
+    # Stripe never came, and so cannot be closed, keeps its order from
+    # expiring or being cancelled by the customer.
     CHECKOUT_SESSION_EXPIRE_MINUTES: int = Field(60, ge=31, le=1440)
     # The most unpaid orders (new, payment pending or failed) one user can
     # hold at once. Each reserves stock until it is paid, cancelled or expired
     # (above), and only the checkout rate limit otherwise bounds how much a
     # single account can tie up. A further checkout is refused with 409.
     MAX_PENDING_ORDERS_PER_USER: int = Field(10, ge=1)
+    # The most units of one product (all its variants together) one user can
+    # hold in unpaid orders; a checkout beyond it is refused with 409. Without
+    # it one order could take a product's whole stock off sale for free. Paid
+    # units do not count, so a larger purchase takes several paid orders; a
+    # shop that sells in bulk raises it.
+    MAX_UNPAID_UNITS_PER_PRODUCT: int = Field(20, ge=1)
+    # How many orders of one user may end unpaid (expired or cancelled) within
+    # 24 hours; a further checkout is refused with 429. Without it the same
+    # stock could be taken again as soon as it came back, for as long as one
+    # liked, with two emails each time.
+    MAX_LAPSED_ORDERS_PER_DAY: int = Field(10, ge=1)
     # How long a payment attempt whose outcome is not known yet (talking to
     # the provider, in 3D Secure, an open Checkout Session) keeps another
     # attempt for the same order from starting (409). Long enough for 3D
@@ -502,6 +520,12 @@ class Settings(BaseSettings):
     # or a Checkout Session the customer walked away from, does not keep
     # the order from being paid.
     PAYMENT_ATTEMPT_STALE_AFTER_MINUTES: int = Field(5, ge=1)
+    # How many /pay attempts of one user may fail within 24 hours; a further
+    # one is refused with 429. Without it one account could try 10 stolen
+    # cards a minute (RATE_LIMIT_CHECKOUT), on one order or on many. A customer
+    # with a mistyped or empty card needs a few tries, a card tester needs
+    # hundreds. The hosted Checkout page is not counted: Stripe limits it.
+    MAX_FAILED_PAYMENTS_PER_DAY: int = Field(10, ge=1)
     # How long a call to api.stripe.com may take before it is given up as
     # "outcome unknown" (PaymentProviderTimeoutError, 503): seconds to open
     # the connection, and seconds to wait for the response. The Stripe SDK's
@@ -558,6 +582,22 @@ class Settings(BaseSettings):
     RECONCILIATION_MIN_AGE_MINUTES: int = Field(60, ge=0)
     RECONCILIATION_MAX_PAYMENTS: int = Field(200, ge=1)
     RECONCILIATION_MAX_CONSECUTIVE_ERRORS: int = Field(5, ge=1)
+
+    @field_validator("TRUSTED_PROXIES")
+    @classmethod
+    def validate_trusted_proxies(cls, v: list[str]) -> list[str]:
+        for entry in v:
+            try:
+                network = ipaddress.ip_network(entry, strict=False)
+            except ValueError:
+                raise ValueError(
+                    f"TRUSTED_PROXIES entry {entry!r} is not an IP address or a network in CIDR form"
+                ) from None
+            # Every client would be a proxy whose X-Forwarded-For is believed:
+            # a new identity, and fresh rate limits, with each request.
+            if network.prefixlen == 0:
+                raise ValueError(f"TRUSTED_PROXIES entry {entry!r} trusts every address; name the proxy")
+        return v
 
     @field_validator("FRONTEND_URL")
     @classmethod

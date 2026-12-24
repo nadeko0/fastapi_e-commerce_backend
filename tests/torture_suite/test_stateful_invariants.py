@@ -629,8 +629,17 @@ class CartWorld(RuleBasedStateMachine):
             assert row.stock_quantity == self._stock(key), (key, row.stock_quantity, self._stock(key))
 
 
+@pytest.fixture(autouse=True)
+def _no_holding_limits(monkeypatch):
+    """The models are about stock and money; how much one customer may hold is
+    in tests/integration/test_stock_holding_limits.py."""
+    monkeypatch.setattr(settings, "MAX_UNPAID_UNITS_PER_PRODUCT", 10**6)
+    monkeypatch.setattr(settings, "MAX_LAPSED_ORDERS_PER_DAY", 10**6)
+
+
 def test_cart_world_matches_its_model(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "CART_MAX_LINES", CART_MAX_LINES)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", CART_MAX_LINES)
     CartWorld.shop = Shop(client, db_session)
     SEEN.clear()
     try:
@@ -655,7 +664,8 @@ def test_cart_world_matches_its_model(client, db_session, monkeypatch):
 # Stock model (app/api/v1/orders.py create_order, app/services/orders.py
 # cancel_order_and_restock): stock_quantity is the AVAILABLE count. It is
 # decremented when an order is placed (whether or not it is ever paid) and
-# incremented only when an order is cancelled (customer, admin, expiry).
+# incremented only when an order not yet sent is cancelled (customer, admin,
+# expiry); one cancelled on its way counts as sold until its parcel is back.
 # Payment, refunds and disputes never move stock. The requested formula
 #     initial == current + reserved + sold - refunded
 # therefore maps to, per stock unit (product or variant):
@@ -708,6 +718,7 @@ class PaymentWorld(RuleBasedStateMachine):
         self.buyers = [self.shop.buyer(), self.shop.buyer()]
         self.admin = self.shop.admin()
         self.order_ids = []
+        self.cancelled_on_the_way = set()
         self.owner = {}
         self.order_keys = []  # (order_id, buyer, key)
         self.pay_keys = []  # (order_id, key, token)
@@ -744,6 +755,11 @@ class PaymentWorld(RuleBasedStateMachine):
         stale = utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
         return any(p.status in ("processing", "requires_action", "unknown")
                    and p.created_at.replace(tzinfo=None) > stale.replace(tzinfo=None)
+                   for p in self._payments(order_id))
+
+    def _failed_payments(self, owner):
+        return sum(p.status == "failed" and p.checkout_session_id is None
+                   for order_id in self.order_ids if self.owner[order_id] == owner
                    for p in self._payments(order_id))
 
     def _window_closed(self, order):
@@ -963,13 +979,15 @@ class PaymentWorld(RuleBasedStateMachine):
         elif (order.payment_status in ("paid", "refunded") or order.status == "cancelled"
               or self._in_flight(order_id) or self._window_closed(order)):
             expected = 409
+        elif self._failed_payments(owner) >= settings.MAX_FAILED_PAYMENTS_PER_DAY:
+            expected = 429
         elif token == PAY_DECLINED:
             expected = 422
         else:
             expected = 200
         key = new_key()
         response = check(self.shop.pay(who, order_id, token=token, amount=order.total_amount, key=key),
-                         200, 404, 409, 422)
+                         200, 404, 409, 422, 429)
         assert response.status_code == expected, (token, response.text, order.status,
                                                   order.payment_status)
         if expected in (200, 422):
@@ -1019,6 +1037,14 @@ class PaymentWorld(RuleBasedStateMachine):
         assert response.status_code == (409 if blocked else 200), response.text
         self._observe("checkout_session")
 
+    def _cannot_be_closed(self, payment):
+        # A /pay attempt is moments old here; a Checkout Session is expired
+        # on request unless its customer has completed it.
+        if payment.checkout_session_id is None:
+            return True
+        session = StripePaymentProvider._sessions_by_id[payment.checkout_session_id]
+        return session.status == CheckoutSessionStatus.COMPLETE
+
     @rule(order_id=orders, stranger=st.integers(0, 4), act=rarely(3))
     def customer_cancels(self, order_id, stranger, act):
         if not act:
@@ -1028,7 +1054,7 @@ class PaymentWorld(RuleBasedStateMachine):
         if stranger == 0:
             expected = 404
         elif any(p.status in ("processing", "requires_action", "unknown")
-                 for p in self._payments(order_id)):
+                 and self._cannot_be_closed(p) for p in self._payments(order_id)):
             expected = 409  # it could still be paid: PAY-01
         elif order.status == "new" and order.payment_status in ("pending", "failed"):
             expected = 200
@@ -1271,13 +1297,12 @@ class PaymentWorld(RuleBasedStateMachine):
     @rule(index=st.integers(0, 20))
     def admin_replays_a_refund(self, index):
         order_id, key, value, refund_id = self.refund_keys[index % len(self.refund_keys)]
-        order = self._order(order_id)
         before = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
         response = check(self.shop.refund(self.admin, order_id, amount=value, key=key),
                          200, 409)
-        if order.payment_status == "paid" and not self._open_dispute(order_id, include_inquiries=False):
-            assert response.status_code == 200, response.text
-            assert response.json()["id"] == refund_id
+        # Whatever the order has become since.
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == refund_id
         after = {r.refund_id for p in self._payments(order_id) for r in p.refunds}
         assert after == before, "a refund replay recorded a new refund"
         self._observe("admin_replays_a_refund")
@@ -1291,6 +1316,8 @@ class PaymentWorld(RuleBasedStateMachine):
             expected = 409
         else:
             expected = 200
+            if order.status == "sent" and status == "cancelled":
+                self.cancelled_on_the_way.add(order_id)
         response = check(self.shop.set_status(self.admin, order_id, status), 200, 409)
         assert response.status_code == expected, (order.status, order.payment_status, status,
                                                   response.text)
@@ -1301,7 +1328,7 @@ class PaymentWorld(RuleBasedStateMachine):
         if not act:
             return
         order = self._order(order_id)
-        window = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
+        window = utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
         payable = any(p.status in ("processing", "requires_action", "unknown")
                       and p.created_at.replace(tzinfo=None) > window.replace(tzinfo=None)
                       for p in self._payments(order_id))  # PAY-01: it could still be paid
@@ -1339,7 +1366,7 @@ class PaymentWorld(RuleBasedStateMachine):
         held = dict.fromkeys(self.lines, 0)
         for order_id in self.order_ids:
             order = db.get(Order, order_id)
-            if order.status == "cancelled":
+            if order.status == "cancelled" and order_id not in self.cancelled_on_the_way:
                 continue
             for item in order.items:
                 held[(item.product_id, item.variant_id)] += item.quantity
@@ -1445,6 +1472,7 @@ def test_merge_at_login_sums_overlaps_appends_and_keeps_lines_beyond_the_cap(cli
     Lines beyond the cap stay in the guest cart under its cookie; with none
     left, the guest cart and its cookie are gone."""
     monkeypatch.setattr(settings, "CART_MAX_LINES", 3)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", 3)
     shop = Shop(client, db_session)
     products = [make_product(db_session, "1.25", 50) for _ in range(5)]
     lines = st.dictionaries(st.integers(0, 4), st.integers(1, 7), max_size=3)

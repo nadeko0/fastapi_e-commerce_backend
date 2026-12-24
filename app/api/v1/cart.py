@@ -44,7 +44,7 @@ from app.schemas.common import (
     cart_unit_price,
     resolve_cart_line,
 )
-from app.services.orders import product_has_active_variants
+from app.services.orders import with_active_variants
 from app.services.redis import (
     CartFullError,
     CartNotFoundError,
@@ -261,7 +261,7 @@ async def _get_active_product(db: AsyncSession, product_id: int) -> Product:
 async def _require_variant_if_product_has_variants(db: AsyncSession, product_id: int) -> None:
     """A product with active variants is bought through one of them: a line
     without variant_id would sell the parent's own price and stock."""
-    if await db.scalar(product_has_active_variants(product_id)):
+    if await db.scalar(with_active_variants([product_id])):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="variant_id is required: this product has variants"
@@ -324,10 +324,11 @@ async def _priced_cart(db: AsyncSession, cart: Cart) -> CartResponse:
 
 
 def _cart_or_503(cart: Cart | None) -> Cart:
-    """The atomic cart mutations return None when Redis failed and nothing
-    was written. That None used to go straight into CartResponse.from_cart
-    and surface as a 500 (AttributeError on None.items); a 503 tells the
-    client what actually happened - nothing changed, retry."""
+    """The atomic cart mutations return None when Redis failed, or has no
+    memory to spare for carts, and nothing was written. That None used to go
+    straight into CartResponse.from_cart and surface as a 500 (AttributeError
+    on None.items); a 503 tells the client what actually happened - nothing
+    changed, retry."""
     if cart is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -454,7 +455,8 @@ async def get_user_cart(
         409: {
             "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line "
                            "would exceed the stock), the product has variants and no variant_id was sent, "
-                           "or the cart already holds CART_MAX_LINES (100 by default) different items",
+                           "or the cart already holds CART_MAX_LINES (100 by default; for a guest "
+                           "GUEST_CART_MAX_LINES, 20) different items",
             "model": InsufficientStockProblem | ProblemSchema,
         },
         404: {"description": "Product not found or inactive, or variant_id doesn't belong to product_id / isn't active"},
@@ -485,7 +487,7 @@ async def add_to_cart(
     The quantity of a line cannot go above the stock of the product (or of
     the variant, when `variant_id` is sent); a product that has active
     variants can only be added with one. A cart holds at most CART_MAX_LINES
-    (100 by default) different lines.
+    (100 by default) different lines, a guest's GUEST_CART_MAX_LINES (20).
 
     The fields (`product_id`, optional `quantity` (default 1) and `variant_id`)
     go in the JSON body."""

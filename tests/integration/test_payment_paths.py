@@ -27,6 +27,7 @@ from payment_support import (
     Outbox,
     Shop,
     cents,
+    intent_object,
     new_key,
     order_state,
     payment_rows,
@@ -1064,6 +1065,7 @@ def test_pay_unknown_attempt_retried_at_22h_reaches_provider_and_at_24h_returns_
             product = shop.product(price="19.99", stock=5)
             buyer = shop.buyer()
             order_22h = shop.order_of(buyer, product)
+            clock.tick()  # another cart, not the one just ordered
             order_24h = shop.order_of(buyer, product)
             key_22h = new_key()
             key_24h = new_key()
@@ -1306,7 +1308,7 @@ def test_pay_3ds_response_and_replay_preserve_fields_and_requires_action(shop):
     assert replay_body["client_secret"] == first_body["client_secret"]
 
 
-def test_pay_paid_response_and_replay_preserve_client_secret_and_fields(shop):
+def test_pay_paid_response_and_replay_have_the_same_fields_and_no_client_secret(shop):
     product = shop.product(price="19.99")
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
@@ -1315,11 +1317,13 @@ def test_pay_paid_response_and_replay_preserve_client_secret_and_fields(shop):
     first = shop.pay(buyer, order["id"], key=key)
     assert first.status_code == 200, first.text
     first_body = first.json()
-    provider_intent = StripePaymentProvider._intents_by_id[first_body["transaction_id"]]
+    assert first_body["transaction_id"] in StripePaymentProvider._intents_by_id
     assert first_body["status"] == "paid"
     assert first_body["requires_action"] is False
-    assert first_body["client_secret"] == provider_intent.client_secret
-    assert first_body["client_secret"]
+    # Only the browser needs it, to finish a payment; this one is finished.
+    assert first_body["client_secret"] is None
+    [paid] = shop.payments(order["id"])
+    assert (paid.status, paid.client_secret) == ("succeeded", None)
 
     replay = shop.pay(buyer, order["id"], key=key)
     assert replay.status_code == 200, replay.text
@@ -1331,7 +1335,26 @@ def test_pay_paid_response_and_replay_preserve_client_secret_and_fields(shop):
     assert replay_body["client_secret"] == first_body["client_secret"]
 
 
-def test_pay_sends_order_id_metadata_to_provider(shop):
+def test_a_success_event_ahead_of_the_pay_answer_leaves_no_client_secret(shop, monkeypatch):
+    # The event has paid the attempt when /pay writes down Stripe's answer,
+    # the secret included.
+    order = shop.order_of(buyer := shop.buyer(), shop.product(price="19.99"))
+    real_create = StripePaymentProvider.create_payment_intent
+
+    def _event_first(self, **kwargs):
+        intent = real_create(self, **kwargs)
+        event = shop.webhook("payment_intent.succeeded", intent_object(intent))
+        assert event.json() == {"status": "processed", "applied": True}
+        return intent
+
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _event_first)
+
+    assert shop.pay(buyer, order["id"]).json()["status"] == "paid"
+    [paid] = shop.payments(order["id"])
+    assert (paid.status, paid.client_secret) == ("succeeded", None)
+
+
+def test_pay_names_the_order_and_the_attempt_in_the_metadata(shop):
     product = shop.product(price="19.99")
     buyer = shop.buyer()
     order = shop.order_of(buyer, product)
@@ -1340,7 +1363,8 @@ def test_pay_sends_order_id_metadata_to_provider(shop):
 
     assert response.status_code == 200, response.text
     intent = StripePaymentProvider._intents_by_id[response.json()["transaction_id"]]
-    assert intent.metadata == {"order_id": str(order["id"])}
+    assert intent.metadata == {
+        "order_id": str(order["id"]), "payment_id": str(response.json()["id"])}
 
 
 def test_pay_provider_idempotency_error_returns_idempotency_key_in_use_problem(shop, monkeypatch):
@@ -1357,25 +1381,6 @@ def test_pay_provider_idempotency_error_returns_idempotency_key_in_use_problem(s
 
     assert response.status_code == 409
     assert response.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
-
-
-def test_pay_declined_stores_client_secret_for_replay(shop):
-    product = shop.product(price="19.99")
-    buyer = shop.buyer()
-    order = shop.order_of(buyer, product)
-    key = new_key()
-
-    declined = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
-    assert declined.status_code == 422
-
-    [attempt] = shop.payments(order["id"])
-    assert attempt.client_secret
-    assert attempt.client_secret == StripePaymentProvider._intents_by_id[attempt.payment_intent_id].client_secret
-
-    replay = shop.pay(buyer, order["id"], token=PAY_DECLINED, key=key)
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["status"] == "failed"
-    assert replay.json()["client_secret"] == attempt.client_secret
 
 
 def test_legacy_pending_row_without_cached_intent_sends_payment_method_and_stores_secret(shop):
@@ -1398,7 +1403,7 @@ def test_legacy_pending_row_without_cached_intent_sends_payment_method_and_store
             body={
                 "amount": str(order_row.total_amount),
                 "currency": None,
-                "payment_method_token": "pm_card_visa",
+                "payment_method_token": PAY_3DS,
             },
         ),
         amount=1999,
@@ -1407,12 +1412,13 @@ def test_legacy_pending_row_without_cached_intent_sends_payment_method_and_store
     ))
     shop.db.commit()
 
-    retried = shop.pay(buyer, order["id"], key=key)
+    # 3D Secure: the secret of an attempt that is paid at once is not kept.
+    retried = shop.pay(buyer, order["id"], token=PAY_3DS, key=key)
     assert retried.status_code == 200, retried.text
-    assert retried.json()["status"] == "paid"
+    assert retried.json()["status"] == "requires_action"
     assert retried.json()["client_secret"]
 
-    replay = shop.pay(buyer, order["id"], key=key)
+    replay = shop.pay(buyer, order["id"], token=PAY_3DS, key=key)
     assert replay.status_code == 200, replay.text
     assert replay.json()["client_secret"] == retried.json()["client_secret"]
 

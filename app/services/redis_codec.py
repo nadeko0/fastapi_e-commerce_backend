@@ -39,6 +39,9 @@ CATEGORY_TREE_KEY = "category:tree"
 # the staleness when that drop is lost (Redis unreachable at that moment) or
 # a reader re-caches the old row just before the commit.
 PRODUCT_CACHE_TTL = timedelta(minutes=5)
+# As short for the same race: a reader can store the tree it loaded just
+# before a category was added and the entry dropped.
+CATEGORY_TREE_CACHE_TTL = timedelta(minutes=5)
 
 
 class InsufficientStockError(Exception):
@@ -70,8 +73,8 @@ class CartNotFoundError(Exception):
 
 class CartFullError(Exception):
     """Raised by add_to_cart_atomic when the add would be a new line in a
-    cart that already holds settings.CART_MAX_LINES of them. Nothing is
-    written."""
+    cart that already holds settings.CART_MAX_LINES of them, or
+    settings.GUEST_CART_MAX_LINES for a guest's. Nothing is written."""
 
     def __init__(self, max_lines: int):
         self.max_lines = max_lines
@@ -90,7 +93,10 @@ def cart_ttl(user_id: CartOwnerRef | None = None) -> timedelta:
 
 
 def serialize(data: Any) -> str:
-    if isinstance(data, (Cart, CartItem)) or hasattr(data, 'model_dump'):
+    if isinstance(data, Cart):
+        # A guest's is kept small (GUEST_CART_MAX_LINES); both forms load.
+        return data.model_dump_json(exclude_none=data.user_id is None)
+    if isinstance(data, CartItem) or hasattr(data, 'model_dump'):
         dumped: str = data.model_dump_json()
         return dumped
     return json.dumps(data, default=str)
@@ -256,8 +262,10 @@ def add_mutator(
         # More of a line already in the cart is always allowed; only a
         # new line counts against the cap. A cart that somehow holds
         # more than the cap still loads and can be reduced.
-        if str_id not in cart.items and len(cart.items) >= settings.CART_MAX_LINES:
-            raise CartFullError(settings.CART_MAX_LINES)
+        is_guest = cart.user_id is None
+        max_lines = settings.GUEST_CART_MAX_LINES if is_guest else settings.CART_MAX_LINES
+        if str_id not in cart.items and len(cart.items) >= max_lines:
+            raise CartFullError(max_lines)
         current_quantity = cart.items[str_id].quantity if str_id in cart.items else 0
         if stock_quantity < current_quantity + quantity:
             raise InsufficientStockError(stock_quantity, current_quantity + quantity)
@@ -265,8 +273,10 @@ def add_mutator(
             product_id=product_id,
             quantity=quantity,
             price=price,
-            name=name,
-            image=image,
+            # Most of the size of a line, and only a record: not kept for a
+            # guest, whose carts anyone can create (GUEST_CART_MAX_LINES).
+            name=None if is_guest else name,
+            image=None if is_guest else image,
             variant_id=variant_id,
         )
 

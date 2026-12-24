@@ -12,6 +12,7 @@ from pydantic import (
     StrictBool,
     field_validator,
     model_validator,
+    validate_email,
 )
 
 from app.core.passwords import BLOCKED_MESSAGE, is_blocked_password, normalize_password
@@ -26,7 +27,7 @@ from app.schemas.common import (
 
 
 class ConsentType(str, Enum):
-    GDPR = "gdpr"
+    GDPR = "gdpr"  # only on accounts from before registration stopped asking for it
     MARKETING = "marketing"
     COOKIES = "cookies"
     PRIVACY_POLICY = "privacy_policy"
@@ -75,6 +76,21 @@ def normalize_email(email: str) -> str:
     letters whose lower case is a sequence. ASCII is unchanged."""
     composed = unicodedata.normalize("NFC", email.strip())
     return unicodedata.normalize("NFC", composed.lower())
+
+
+def canonical_email(email: str) -> str:
+    """The spelling registration stores for this address, whichever of its
+    spellings was typed: normalize_email, then the check behind EmailStr, which
+    also maps the domain (IDNA, UTS #46: a full-width letter or full stop is the
+    plain one). The account lookup and every counter kept per email use this one
+    function; where they differed, one account had as many failed-login counts
+    as its address has spellings. Text that is no address, or is longer than
+    EmailStr accepts, has no account and stays as normalize_email leaves it."""
+    normalized = normalize_email(email)
+    try:
+        return validate_email(normalized)[1]
+    except ValueError:
+        return normalized
 
 
 class ConsentHistory(ResponseBody):
@@ -151,31 +167,25 @@ class UserCreate(RequestBody, UserBase):
             raise ValueError(BLOCKED_MESSAGE)
         return self
 
-    gdpr_consent: StrictBool = Field(..., description="GDPR consent is required")
-    privacy_policy_accepted: StrictBool = Field(..., description="Privacy policy must be accepted")
+    gdpr_consent: StrictBool | None = Field(None, description=(
+        "Not needed any more, accepted and ignored: an account is processed for the contract and by law, which takes no consent."
+    ))
+    privacy_policy_accepted: StrictBool = Field(
+        ..., description="Must be true: the privacy policy was read. Recorded with its version."
+    )
     marketing_consent: StrictBool | None = Field(default=False)
 
-    # The two consents are required booleans that must be true (the validators
-    # below refuse false): a registration is not made by declining them.
     model_config = ConfigDict(json_schema_extra=input_schema(
-        rules={"gdpr_consent": {"const": True}, "privacy_policy_accepted": {"const": True}},
+        rules={"privacy_policy_accepted": {"const": True}},
         model={"examples": [{
             "email": "jane.doe@example.com",
             "password": "correct horse battery staple 42",
             "full_name": "Jane Doe",
             "phone": "+14155550123",
-            "gdpr_consent": True,
             "privacy_policy_accepted": True,
             "marketing_consent": False,
         }]},
     ))
-
-    @field_validator('gdpr_consent')
-    @classmethod
-    def validate_gdpr_consent(cls, v):
-        if not v:
-            raise ValueError('GDPR consent is required')
-        return v
 
     @field_validator('privacy_policy_accepted')
     @classmethod
@@ -230,11 +240,16 @@ class Token(ResponseBody):
         "expires_in": 900,
     }]})
 
+# Far above any token this server issues: the longest carries an email address.
+TOKEN_MAX_LENGTH = 8192
+
+
 class RefreshTokenRequest(RequestBody):
-    refresh_token: str
+    refresh_token: str = Field(..., max_length=TOKEN_MAX_LENGTH)
 
 class LogoutRequest(RequestBody):
-    refresh_token: str | None = None
+    # Not empty: "" signed the user out everywhere and was logged as one session.
+    refresh_token: str | None = Field(None, min_length=1, max_length=TOKEN_MAX_LENGTH)
 
 class PasswordReset(RequestBody):
     email: EmailStr
@@ -248,7 +263,7 @@ class TokenBody(RequestBody):
     """Body of the routes that take an emailed token (email verification,
     reset-token check): in the body rather than the URL, where it would end
     up in access logs, browser history and Referer."""
-    token: str = Field(..., min_length=1)
+    token: str = Field(..., min_length=1, max_length=TOKEN_MAX_LENGTH)
 
 
 class NewPassword(RequestBody):
@@ -258,6 +273,10 @@ class NewPassword(RequestBody):
     @classmethod
     def validate_new_password_strength(cls, v):
         return validate_new_password(v)
+
+
+class PasswordChange(NewPassword):
+    current_password: str = Field(..., min_length=1)
 
 
 class PasswordResetConfirm(TokenBody, NewPassword):

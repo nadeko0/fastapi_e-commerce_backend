@@ -1,4 +1,5 @@
 import logging
+import uuid
 from typing import Annotated
 
 from fastapi import (
@@ -22,10 +23,13 @@ from app.core.clock import utc_now
 from app.core.config import settings
 from app.core.dependencies import BearerToken, Cache, CurrentUser, DbSession
 from app.core.openapi import CLEAR_GUEST_CART_COOKIE_RESPONSE
+from app.core.password_hashing import hash_is_weaker_than_configured
 from app.core.rate_limit import (
     check_login_attempt,
     clear_login_failures,
     login_unavailable,
+    seconds_until_mail_allowed,
+    too_many_requests,
 )
 from app.core.security import (
     DUMMY_PASSWORD_HASH,
@@ -58,8 +62,7 @@ from app.services.email import (
     send_email_verification,
     send_welcome_email,
 )
-from app.services.gdpr import consent_user_agent
-from app.services.legal_documents import privacy_policy_version
+from app.services.gdpr import consent_entry, consent_user_agent
 from app.services.redis_async import TokenStateUnavailable
 
 # The name the module had before the users package split: log filters and
@@ -79,9 +82,9 @@ REGISTRATION_RECEIVED = (
     responses={
         202: {"description": "Registration received, whether or not the email already had an account"},
         422: {"description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly "
-                             "used password or one derived from the email), or gdpr_consent or "
-                             "privacy_policy_accepted is not true"},
-        503: {"description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), retry later"},
+                             "used password or one derived from the email), or privacy_policy_accepted is not true"},
+        503: {"description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), "
+                             "or the mails to this address cannot be counted (Retry-After: 30); nothing was created, retry later"},
     },
 )
 async def register_user(
@@ -102,11 +105,14 @@ async def register_user(
     The welcome email carries a verification link, valid for
     EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order
     needs a verified email, a full name and a phone number. Limited per
-    client address by RATE_LIMIT_AUTH (20/minute by default)."""
+    client address by RATE_LIMIT_AUTH (20/minute by default). At most 3
+    registration emails go to one address in 15 minutes; past that the answer
+    is the same and no email is sent."""
+    mail_allowed = not await seconds_until_mail_allowed("registration", user_in.email)
     now = utc_now()
     client_ip = request.client.host if request.client else None
     client_ua = consent_user_agent(request)
-    policy_version = privacy_policy_version()
+    marketing = bool(user_in.marketing_consent)  # null is accepted and means no
     # Hashed in both cases, before the database is asked, so that the
     # answer for an existing email does not come back a bcrypt early.
     hashed_password = await get_password_hash_async(user_in.password)
@@ -115,42 +121,25 @@ async def register_user(
         hashed_password=hashed_password,
         full_name=user_in.full_name,
         phone=user_in.phone,
-        gdpr_consent=user_in.gdpr_consent,
-        gdpr_consent_date=now if user_in.gdpr_consent else None,
         privacy_policy_accepted=user_in.privacy_policy_accepted,
         privacy_policy_accepted_date=now if user_in.privacy_policy_accepted else None,
-        marketing_consent=user_in.marketing_consent,
-        marketing_consent_date=now if user_in.marketing_consent else None,
-        consent_history=[{
-            "type": ConsentType.GDPR.value,
-            "granted": user_in.gdpr_consent,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }, {
-            "type": ConsentType.PRIVACY_POLICY.value,
-            "granted": user_in.privacy_policy_accepted,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }, {
-            "type": ConsentType.MARKETING.value,
-            "granted": user_in.marketing_consent,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }]
+        marketing_consent=marketing,
+        marketing_consent_date=now if marketing else None,
+        consent_history=[
+            consent_entry(kind, granted, now, client_ip, client_ua)
+            for kind, granted in (
+                (ConsentType.PRIVACY_POLICY, user_in.privacy_policy_accepted),
+                (ConsentType.MARKETING, marketing),
+            )
+        ],
     )
     db.add(user)
-    new_full_name: str | None = None
     new_user_id: int | None = None
     try:
         await db.commit()
         existing_email = None
-        new_email, new_full_name, new_user_id = user.email, user.full_name, user.id
+        new_email, new_user_id = user.email, user.id
+        audit("user.registered", user_id=new_user_id)
     except IntegrityError:
         # The email (in any case: see uq_users_email_lower) has an account.
         await db.rollback()
@@ -166,16 +155,15 @@ async def register_user(
     # login()).
     await db.close()
 
-    if new_email:
+    if not mail_allowed:
+        logger.info("Registration mail not sent: this address had its share")
+    elif new_email:
         verification_token = generate_email_verification_token(new_email)
-        logger.info("Queuing welcome email for user %s", new_user_id)
         background_tasks.add_task(
             send_welcome_email,
             new_email,
-            new_full_name,
             verification_token
         )
-        logger.info("Welcome email task queued for user %s", new_user_id)
     elif existing_email:
         # To the address on the account, which may differ in case from
         # the one typed.
@@ -234,7 +222,10 @@ async def _confirm_email(token: str, db: AsyncSession):
 @router.post(
     "/verify-email/resend",
     response_model=Message,
-    responses={409: {"description": "Email already verified"}},
+    responses={
+        409: {"description": "Email already verified"},
+        503: {"description": "The mails to this address cannot be counted (Retry-After: 30), retry later"},
+    },
 )
 async def resend_verification_email(
     current_user: CurrentUser,
@@ -242,16 +233,20 @@ async def resend_verification_email(
 ):
     """Resend the email verification link to the current user. The link is
     valid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited
-    per client address by RATE_LIMIT_AUTH (20/minute by default)."""
+    per client address by RATE_LIMIT_AUTH (20/minute by default), and to 3
+    emails in 15 minutes."""
 
     if current_user.is_email_verified:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already verified"
         )
+    # Told, unlike a password reset: the account is the caller's own.
+    retry_after = await seconds_until_mail_allowed("verification", current_user.email)
+    if retry_after:
+        raise too_many_requests("Too many verification emails", retry_after)
 
     verification_token = generate_email_verification_token(current_user.email)
-    logger.info("Queuing verification email resend for user %s", current_user.id)
     background_tasks.add_task(
         send_email_verification,
         current_user.email,
@@ -354,6 +349,22 @@ async def login(
     # above, so no database connection is held across this await.
     await clear_login_failures(form_data.username, request)
 
+    # BCRYPT_ROUNDS was raised after this hash was made, and only a login has
+    # the password to make a new one from. Left alone, the hash stays weaker
+    # than the rest, and quicker to check than DUMMY_PASSWORD_HASH, which tells
+    # an existing account by the time of the answer. Hashed with no connection
+    # held, as above.
+    assert hashed_password is not None, "password_valid is False without an account"
+    if hash_is_weaker_than_configured(hashed_password):
+        stronger_hash = await get_password_hash_async(form_data.password)
+        await db.execute(
+            update(User)
+            .where(User.id == user_id, User.hashed_password == hashed_password)
+            .values(hashed_password=stronger_hash)
+            .execution_options(synchronize_session=False)
+        )
+        hashed_password = stronger_hash
+
     await db.execute(
         update(User)
         .where(User.id == user_id)
@@ -362,10 +373,10 @@ async def login(
     )
     await db.commit()
 
-    logger.info("Generating tokens for user %s", user_id)
-    access_token = create_access_token(user_id)
+    session = str(uuid.uuid4())
+    access_token = create_access_token(user_id, session=session)
     try:
-        refresh_token = await issue_refresh_token(user_id)
+        refresh_token = await issue_refresh_token(user_id, family=session)
     except TokenStateUnavailable as e:
         # The refresh token could not be recorded, so it would fail at its
         # first use with a 401 and log the user out; hand out neither token.
@@ -378,13 +389,17 @@ async def login(
     # is caught by its second watermark (reset_password).
     current_hash = await db.scalar(select(User.hashed_password).where(User.id == user_id))
     await db.close()
-    if current_hash != hashed_password:
+    # Another hash of the same password: two logins at once both made a
+    # stronger one.
+    if current_hash != hashed_password and not (
+        current_hash and await verify_password_async(form_data.password, current_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    logger.info("Tokens generated for user %s", user_id)
+    audit("login.succeeded", user_id=user_id)
 
     # The cart the visitor filled before logging in becomes part of the
     # account's cart. Last, and Redis only: the password is verified, the
@@ -465,10 +480,10 @@ async def logout(
     current_user: CurrentUser,
     logout_in: LogoutRequest = _NO_LOGOUT_BODY,
 ):
-    """Log out the current user: blacklist the access token in use and,
-    if a refresh token is supplied, revoke its whole token family so it
-    (and any refresh token rotated from it) can no longer be redeemed.
-    Without a refresh token, every access and refresh token of the user
+    """Log out the current user: end the session of the access token in use
+    and, if a refresh token is supplied, that token's session too. None of
+    their refresh tokens can be redeemed and none of their access tokens is
+    accepted any more. Without a refresh token, every access and refresh token of the user
     issued before now is revoked: the user is signed out on every device.
 
     503 when that could not be recorded (Redis unavailable): the client

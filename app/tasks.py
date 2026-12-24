@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -8,6 +9,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.schedules import crontab
 from celery.signals import (
     setup_logging as configure_celery_logging,
@@ -23,8 +25,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, selectinload, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker, undefer
 
 from app.core import celery_context
 from app.core.clock import utc_now
@@ -53,10 +54,13 @@ from app.services.gdpr_export import (
     update_export_status,
 )
 from app.services.orders import (
+    ANONYMISED_EMAIL_DOMAIN,
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
+    clear_expired_idempotency_keys,
     close_attempts_at_provider,
-    has_live_payment_attempt,
+    close_leftover_attempts,
+    has_unclosable_payment_attempt,
     is_anonymised_email,
     is_unpaid_and_new,
     open_payment_attempts,
@@ -66,8 +70,13 @@ from app.services.payment import get_payment_provider
 from app.services.reconciliation import reconcile_payments
 from app.services.redis import RedisService
 from app.services.stock_alerts import low_stock
+from app.services.unverified_accounts import delete_unverified_accounts
 
 logger = logging.getLogger(__name__)
+
+# How long one run of cancel_expired_unpaid_orders goes on closing attempts: with
+# Stripe unreachable each call waits for its timeouts and holds up the worker.
+EXPIRY_PROVIDER_SECONDS = 60
 
 
 def build_redis_broker_url(
@@ -231,6 +240,10 @@ def task_session() -> Iterator[Session]:
 # rolled back on every run.
 PURGE_BATCH_SIZE = 100
 
+# The email _anonymise_account writes, and the same as SQL for the purges.
+_ANONYMISED_EMAIL_PREFIX = "deleted-user-"
+_ANONYMISED_EMAIL = literal(_ANONYMISED_EMAIL_PREFIX) + cast(User.id, String) + literal(ANONYMISED_EMAIL_DOMAIN)
+
 def purge_expired_deletion_requests(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
     """
     Anonymizes accounts whose GDPR Article 17 erasure request has passed
@@ -270,16 +283,13 @@ def purge_expired_deletion_requests(db: Session, batch_size: int = PURGE_BATCH_S
     # rolled back - every day, silently, with no new erasure getting
     # through. The marker is the email this function writes, matched
     # exactly (id included), so no column or migration is needed.
-    anonymised_email = (
-        literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
-    )
-    pending = select(User).options(selectinload(User.addresses)).where(
+    pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - `not User.is_active` evaluates in
         # Python immediately instead of building a SQL clause and silently
         # produces an always-false filter; explicit `== False` is required.
         User.data_deletion_requested,
         User.data_deletion_date <= grace_cutoff,
-        User.email != anonymised_email,
+        User.email != _ANONYMISED_EMAIL,
     ).order_by(User.id)
 
     purged = _anonymise_pending(db, pending, batch_size)
@@ -291,7 +301,7 @@ ORDER_SNAPSHOT_MAX_HOLD_DAYS = 30
 
 
 def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
-    """Scrubs ship_to_* address snapshots on finished orders of erased accounts,
+    """Scrubs ship_to_* (recipient and address) on finished orders of erased accounts,
     and unfinished orders older than ORDER_SNAPSHOT_MAX_HOLD_DAYS, unless a
     payment dispute is open (Art. 17(3)(b)/(e))."""
     cutoff_30d = utc_now() - timedelta(days=ORDER_SNAPSHOT_MAX_HOLD_DAYS)
@@ -309,7 +319,7 @@ def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_S
         .where(
             # Anonymised already, whichever purge did it: a request still in
             # its grace period keeps the order as it is.
-            User.email.like("%@deleted.invalid"),
+            User.email.like(f"%{ANONYMISED_EMAIL_DOMAIN}"),
             Order.ship_to_street.isnot(None),
             Order.ship_to_street != "REDACTED",
             ~open_dispute,
@@ -331,6 +341,8 @@ def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_S
             update(Order)
             .where(Order.id.in_(ids))
             .values(
+                ship_to_name=None,
+                ship_to_phone=None,
                 ship_to_street="REDACTED",
                 ship_to_city="REDACTED",
                 ship_to_state="REDACTED",
@@ -388,7 +400,7 @@ def _anonymise_pending(
                     recipient,
                     [
                         "Accounting and invoice records required by statutory retention obligations",
-                        "Shipping address snapshots of active orders or open disputes",
+                        "Name, phone and shipping address on active orders or orders with an open dispute",
                     ],
                 )
             except Exception:
@@ -399,7 +411,7 @@ def _anonymise_pending(
     return purged_count
 
 def _anonymise_account(account: User, unusable_hash: str) -> None:
-    account.email = f"deleted-user-{account.id}@deleted.invalid"
+    account.email = f"{_ANONYMISED_EMAIL_PREFIX}{account.id}{ANONYMISED_EMAIL_DOMAIN}"
     account.hashed_password = unusable_hash
     account.full_name = None
     account.phone = None
@@ -452,13 +464,10 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     purge_expired_deletion_requests / skipped. Idempotent; commits per
     batch.
     """
-    anonymised_email = (
-        literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
-    )
-    pending = select(User).options(selectinload(User.addresses)).where(
+    pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - see purge_expired_deletion_requests
         User.role != "admin",
-        User.email != anonymised_email,
+        User.email != _ANONYMISED_EMAIL,
     ).order_by(User.id)
     now = utc_now()
 
@@ -471,7 +480,7 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
 )
 def cleanup_expired_retention() -> int:
     with task_session() as db:
-        return purge_expired_retention(db)
+        return purge_expired_retention(db) + delete_unverified_accounts(db)
 
 def expire_unpaid_orders(db: Session) -> int:
     """
@@ -488,6 +497,9 @@ def expire_unpaid_orders(db: Session) -> int:
     completes after its order expired is flagged for manual review by the
     payment code, not applied. The customer is told by email.
 
+    An error on one order is logged and the others go on. Orders without a
+    payment attempt come first: they do not wait for Stripe.
+
     Extracted from the cancel_expired_unpaid_orders task so it can be tested
     against a session without Celery, like purge_expired_deletion_requests.
     """
@@ -499,10 +511,12 @@ def expire_unpaid_orders(db: Session) -> int:
                 Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
                 Order.created_at < cutoff,
             )
+            .order_by(exists().where(Payment.order_id == Order.id), Order.created_at)
         )
     )
     db.commit()
 
+    stop_asking_at = time.monotonic() + EXPIRY_PROVIDER_SECONDS
     cancelled = 0
     for order_id in candidates:
         try:
@@ -512,18 +526,21 @@ def expire_unpaid_orders(db: Session) -> int:
             if order is None or not is_unpaid_and_new(order) or order.created_at >= cutoff:
                 db.rollback()
                 continue
-            if has_live_payment_attempt(db, order):
-                # Left for a later run: the attempt settles (webhook) or ages
-                # out together with its Checkout Session.
+            if has_unclosable_payment_attempt(db, order, spare_new_sessions=True):
+                # Left for a later run: the attempt settles or stops being recent.
                 db.rollback()
                 continue
             attempts = open_payment_attempts(db, order_id)
             if attempts:
-                # An attempt older than the window can still be paid at the
-                # provider: closed first, so nothing is charged for an order
-                # already restocked. No lock is held across those calls, and
-                # an order whose attempt cannot be closed waits for a later run.
+                # An open attempt can still be paid at the provider. It does not
+                # extend the hold on the stock: closed first, so nothing is
+                # charged for an order already restocked. No lock is held across
+                # those calls, and an order whose attempt cannot be closed waits
+                # for a later run.
                 db.rollback()
+                if time.monotonic() > stop_asking_at:
+                    logger.warning("Closing payment attempts took too long, the rest waits for the next run")
+                    break
                 if not close_attempts_at_provider(get_payment_provider(), attempts):
                     continue
                 order = db.scalars(
@@ -560,12 +577,11 @@ def expire_unpaid_orders(db: Session) -> int:
                 cache.invalidate_product_cache(product_id)
             if not is_anonymised_email(recipient):
                 send_order_cancellation_email(recipient, notice)
-        except OperationalError as exc:
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception:
             db.rollback()
-            logger.warning(
-                "OperationalError while expiring order %s: %s", order_id, exc
-            )
-            continue
+            logger.exception("Order %s could not be expired", order_id)
     return cancelled
 
 @celery.task(
@@ -573,7 +589,9 @@ def expire_unpaid_orders(db: Session) -> int:
 )
 def cancel_expired_unpaid_orders() -> int:
     with task_session() as db:
-        return expire_unpaid_orders(db)
+        cancelled = expire_unpaid_orders(db)
+        close_leftover_attempts(db, get_payment_provider())
+        return cancelled
 
 @celery.task(
     name="check_payment_reconciliation",
@@ -672,58 +690,21 @@ celery.conf.beat_schedule = {
         'task': 'cleanup_expired_idempotency_keys',
         'schedule': crontab(hour=3, minute=0),
     },
+    # Drops the content of Stripe events applied long ago (PAYLOAD_KEPT_FOR).
+    'cleanup-old-stripe-events': {
+        'task': 'cleanup_old_stripe_events',
+        'schedule': crontab(hour=3, minute=5),
+    },
     # Deletes expired GDPR export zips (GDPR_EXPORT_EXPIRY_HOURS) and stale tmp files.
     'cleanup-expired-gdpr-exports': {
         'task': 'cleanup_expired_gdpr_exports',
         'schedule': timedelta(hours=1),
     },
 }
-
-
-def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
-    """
-    Expires the Idempotency-Keys of orders older than IDEMPOTENCY_KEY_TTL_HOURS
-    (draft-ietf-httpapi-idempotency-key-header-09, section 2.3). The key and
-    its fingerprint are set to NULL; the unique index on (user, key) then
-    accepts the same value again, as a new key. Nothing is deleted and
-    updated_at is left as it was (expiring a key is not a change of the order).
-
-    Done by clearing, not by comparing created_at at lookup time, because the
-    unique index would still refuse a second row under the old value.
-
-    Only ORDER keys expire: POST /orders sends nothing to a provider. The key
-    of a payment attempt (/pay, /checkout-session) is never cleared: Stripe
-    keeps keys for at least 24 hours (and may keep them longer, or prune them
-    after 24 hours), so a new local attempt under a cleared key could collide
-    with the unique payment_intent_id; unresolved attempts stop retrying at
-    Stripe after 23 hours in the routes instead. The sweep is daily, so an
-    order key lives up to the TTL plus a day; it is never shorter.
-    Idempotent; commits per batch of `batch_size` rows.
-
-    Returns the number of keys cleared.
-    """
-    cutoff = utc_now() - timedelta(hours=settings.IDEMPOTENCY_KEY_TTL_HOURS)
-    cleared = 0
-    while True:
-        ids = db.execute(
-            select(Order.id).where(
-                Order.idempotency_key.isnot(None),
-                Order.created_at < cutoff,
-            ).order_by(Order.id).limit(batch_size)
-        ).scalars().all()
-        if not ids:
-            break
-        db.execute(
-            update(Order).where(Order.id.in_(ids)).values(
-                idempotency_key=None,
-                idempotency_fingerprint=None,
-                updated_at=Order.updated_at,
-            )
-        )
-        db.commit()
-        cleared += len(ids)
-    logger.info("Idempotency sweep cleared %d expired key(s)", cleared)
-    return cleared
+# While the worker is down beat goes on publishing; one run does the work of all.
+for _entry in celery.conf.beat_schedule.values():
+    if isinstance(_entry['schedule'], timedelta):
+        _entry['options'] = {'expires': _entry['schedule'].total_seconds() - 10}
 
 
 @celery.task(
@@ -731,7 +712,15 @@ def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SI
 )
 def cleanup_expired_idempotency_keys() -> int:
     with task_session() as db:
-        return clear_expired_idempotency_keys(db)
+        return clear_expired_idempotency_keys(db, PURGE_BATCH_SIZE)
+
+
+@celery.task(
+    name="cleanup_old_stripe_events",
+)
+def cleanup_old_stripe_events() -> int:
+    with task_session() as db:
+        return stripe_event_redaction.drop_old_payloads(db, PURGE_BATCH_SIZE)
 
 
 @celery.task(name="build_gdpr_export")

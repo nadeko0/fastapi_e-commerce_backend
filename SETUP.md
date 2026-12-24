@@ -55,9 +55,9 @@ Token lifetimes have defaults and are listed in `.env.example`:
 
 | Setting Name | Purpose | Default |
 |---|---|---|
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Lifetime of an access token | `15` |
-| `REFRESH_TOKEN_EXPIRE_DAYS` | Lifetime of one refresh token; each refresh hands out a new one | `7` |
-| `REFRESH_SESSION_MAX_DAYS` | Longest a login's session lasts, however often it is refreshed; after it `POST /api/v1/users/refresh` answers 401 and the user logs in again. At least 1 and at least `REFRESH_TOKEN_EXPIRE_DAYS` | `30` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Lifetime of an access token (1 to 60) | `15` |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | Lifetime of one refresh token; each refresh hands out a new one (1 to 30) | `7` |
+| `REFRESH_SESSION_MAX_DAYS` | Longest a login's session lasts, however often it is refreshed; after it `POST /api/v1/users/refresh` answers 401 and the user logs in again. At least `REFRESH_TOKEN_EXPIRE_DAYS` and at most 90 | `30` |
 | `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | Lifetime of a password-reset link (at least 1) | `60` |
 
 #### Environment Modes (`ENVIRONMENT`)
@@ -134,7 +134,7 @@ docker compose --profile migrate run --rm migrate
 > Never attempt to run `docker compose exec api alembic upgrade head`. The runtime application role has no DDL permissions, and Alembic will fail with a PostgreSQL permission denied error.
 
 Published host ports:
-- API: `http://localhost:8000` (port controlled by `DOCKER_API_PORT`, bind address by `DOCKER_API_BIND`, default `0.0.0.0`; set `127.0.0.1` to keep it behind a same-host proxy; the container binds to internal 8000)
+- API: `http://localhost:8000` (port controlled by `DOCKER_API_PORT`, bind address by `DOCKER_API_BIND`, default `127.0.0.1`: this machine only; to reach it from another one, a phone on the same network for example, set `0.0.0.0` together with your own secrets in `.env`; the container binds to internal 8000)
 - PostgreSQL: `127.0.0.1:5432` (loopback only, controlled by `DOCKER_POSTGRES_PORT`)
 - Redis: `127.0.0.1:6379` (loopback only, controlled by `DOCKER_REDIS_PORT`)
 
@@ -146,7 +146,7 @@ There is no command-line tool to create an administrator. To create one:
    ```bash
    curl -X POST http://localhost:8000/api/v1/users/register \
      -H "Content-Type: application/json" \
-     -d '{"email": "admin@example.com", "password": "SuperSecretPassword123!", "gdpr_consent": true, "privacy_policy_accepted": true}'
+     -d '{"email": "admin@example.com", "password": "SuperSecretPassword123!", "privacy_policy_accepted": true}'
    ```
 2. Promote the user to the `admin` role (and mark the e-mail verified) as the database owner. The variables are expanded inside the `db` container, which has them from `.env`:
    ```bash
@@ -206,7 +206,7 @@ Note: `ctoken_card_*` tokens are provided by the in-process `mock` provider to m
 
 ## Running Tests
 
-The test suite includes 7,320 automated test cases covering unit logic, PostgreSQL concurrency, property-based invariants, and Stripe test-mode workflows.
+The test suite includes 7,626 automated test cases covering unit logic, PostgreSQL concurrency, property-based invariants, and Stripe test-mode workflows.
 
 To run the full suite locally:
 

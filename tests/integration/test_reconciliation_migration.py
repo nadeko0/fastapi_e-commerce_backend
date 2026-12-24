@@ -57,7 +57,10 @@ def test_the_migration_builds_the_table_of_the_model(database):
         c.name: (str(c.type), c.nullable) for c in model.columns}
     assert {u["name"]: u["column_names"] for u in inspector.get_unique_constraints(TABLE)} == {
         "uix_payment_discrepancy": ["payment_id", "kind", "subject"]}
-    assert {i["name"] for i in inspector.get_indexes(TABLE)} == {i.name for i in model.indexes}
+    # The one more was dropped later (9f27c1d84b60): the unique constraint
+    # begins with the same column.
+    assert {i["name"] for i in inspector.get_indexes(TABLE)} == {
+        "idx_payment_discrepancy_payment_id", *(i.name for i in model.indexes)}
     assert [(f["constrained_columns"], f["referred_table"])
             for f in inspector.get_foreign_keys(TABLE)] == [(["payment_id"], "payments")]
 

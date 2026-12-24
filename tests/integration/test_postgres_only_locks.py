@@ -101,7 +101,7 @@ def _age_past_the_expiry_window(db_session, order_id):
 
 def _attach_an_abandoned_attempt(db_session, order):
     """An open attempt too old to still be paid (CHECKOUT_SESSION_EXPIRE_MINUTES
-    has passed, so has_live_payment_attempt is false), yet open_payment_attempts
+    has passed, so has_unclosable_payment_attempt is false), yet open_payment_attempts
     still returns it: the sweep closes it and then reads the order row a second
     time under FOR UPDATE. A "pending-" intent is one that never reached the
     provider, so closing it asks the provider nothing."""
@@ -461,7 +461,7 @@ def test_consent_changes_made_at_once_are_all_recorded(client, db_session):
         lambda: client.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
         lambda: client.post(
             f"{LEGAL}/consent", headers=buyer.headers,
-            json={"marketing_consent": True, "privacy_policy_accepted": False},
+            json={"marketing_consent": True, "privacy_policy_accepted": True},
         ),
     )
 

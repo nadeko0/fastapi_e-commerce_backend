@@ -226,8 +226,8 @@ class RedisService:
         cart quantity for this item would exceed stock_quantity (the
         variant's own stock when variant_id is given, else the product's),
         CartFullError (nothing written) if this would be a new line in a
-        cart already holding settings.CART_MAX_LINES lines, and, with
-        `must_exist`, CartNotFoundError if no cart is stored for the owner
+        cart already holding settings.CART_MAX_LINES lines
+        (GUEST_CART_MAX_LINES for a guest), and, with `must_exist`, CartNotFoundError if no cart is stored for the owner
         (see _atomic_mutate_cart).
         """
         mutator = codec.add_mutator(
@@ -431,12 +431,8 @@ class RedisService:
 
     def register_refresh_token(self, jti: str, user_id: int, family_id: str, ttl_seconds: int) -> bool:
         try:
-            key = f"refresh_active:{jti}"
             value = json.dumps({"user_id": user_id, "family": family_id})
-            self._redis.set(key, value, ex=ttl_seconds)
             family_key = f"refresh_family:{family_id}"
-            self._redis.sadd(family_key, jti)
-            self._redis.expire(family_key, ttl_seconds)
             # Every family of the user, so that a logout without a refresh
             # token can end all of their sessions (revoke_user_refresh_families).
             # Not the token's TTL, which is shorter for a family near its
@@ -444,8 +440,15 @@ class RedisService:
             # set's other families: no token lives longer than
             # REFRESH_TOKEN_EXPIRE_DAYS from its issue, so none outlives this.
             user_key = f"refresh_user:{user_id}"
-            self._redis.sadd(user_key, family_id)
-            self._redis.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+            # One transaction: an error between SADD and EXPIRE left a set that
+            # never expired.
+            with self._redis.pipeline(transaction=True) as pipe:
+                pipe.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
+                pipe.sadd(family_key, jti)
+                pipe.expire(family_key, ttl_seconds)
+                pipe.sadd(user_key, family_id)
+                pipe.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+                pipe.execute()
             return True
         except RedisError as e:
             self._handle_redis_error(f"register_refresh_token: {str(e)}")
@@ -480,7 +483,7 @@ class RedisService:
             self._handle_redis_error(f"consume_refresh_token: {str(e)}")
             return None
 
-    def revoke_refresh_family(self, family_id: str) -> bool:
+    def revoke_refresh_family(self, family_id: str, user_id: int | None) -> bool:
         """Revoke every jti ever issued in a rotation chain - used on reuse
         detection (stolen-token signal) and on logout."""
         try:
@@ -497,6 +500,7 @@ class RedisService:
                 keys = [f"refresh_active:{jti}" for jti in members]
                 self._redis.delete(*keys)
             self._redis.delete(family_key)
+            self._redis.srem(f"refresh_user:{user_id}", family_id)
             return True
         except RedisError as e:
             self._handle_redis_error(f"revoke_refresh_family: {str(e)}")
@@ -510,7 +514,7 @@ class RedisService:
         try:
             user_key = f"refresh_user:{user_id}"
             for family_id in cast(set[str], self._redis.smembers(user_key)):
-                if not self.revoke_refresh_family(family_id):
+                if not self.revoke_refresh_family(family_id, user_id):
                     return False
             self._redis.delete(user_key)
             return True
@@ -538,7 +542,7 @@ class RedisService:
             result = self._redis.set(
                 "category:tree",
                 serialized,
-                ex=timedelta(hours=settings.REDIS_PRODUCT_CACHE_TTL_HOURS),
+                ex=codec.CATEGORY_TREE_CACHE_TTL,
             )
 
             if not result:

@@ -99,3 +99,4 @@ class WebhookEventData:
     type: str
     data: dict[str, Any]
     created: int
+    livemode: bool | None = None  # None: the body does not say

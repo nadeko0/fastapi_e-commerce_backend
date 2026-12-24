@@ -108,13 +108,6 @@ def test_registering_an_existing_email_answers_exactly_like_a_new_one(
     assert not _can_log_in(client, email, "Different1")
 
 
-def test_register_requires_gdpr_consent(client, valid_registration_payload):
-    valid_registration_payload["gdpr_consent"] = False
-    response = client.post(f"{API_PREFIX}/register", json=valid_registration_payload)
-
-    assert response.status_code == 422
-
-
 def test_login_returns_tokens_for_valid_credentials(client, valid_registration_payload):
     client.post(f"{API_PREFIX}/register", json=valid_registration_payload)
 
@@ -1291,7 +1284,7 @@ def test_password_reset_that_cannot_revoke_old_tokens_changes_nothing(
 
     assert response.status_code == 503
     assert response.headers["Retry-After"]
-    assert response.json()["detail"] == "Password reset is temporarily unavailable, please retry"
+    assert response.json()["detail"] == "Changing the password is temporarily unavailable, please retry"
     assert _can_log_in(client, email, valid_registration_payload["password"])
     assert client.get(
         f"{API_PREFIX}/me", headers={"Authorization": f"Bearer {old_access}"}

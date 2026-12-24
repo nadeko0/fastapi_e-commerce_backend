@@ -122,34 +122,37 @@ def test_order_refund_records_attempt_and_sets_refund_id(shop, amount, expected_
 
 
 def test_order_refund_replay_sends_stored_amount_with_mock_parity(shop, monkeypatch):
-    # Pending full refund (amount=None) keeps order paid so replay reaches provider.
-    # Even after another partial refund changes remaining refundable on the charge,
+    # The provider makes the refund and its answer is lost: nothing is recorded,
+    # so the replay reaches the provider. Even after another partial refund changes remaining refundable on the charge,
     # replaying with the first key sends amount=None (the stored amount), matching
     # the mock's parameter-parity check instead of sending a computed integer.
     order, payment = _paid_order(shop, price="20.00", token=TOKEN_PENDING_REFUND)
     admin = shop.admin()
     key = new_key()
 
-    seen_amounts = []
+    seen_amounts, refunds = [], []
     real_create_refund = StripePaymentProvider.create_refund
 
     def _spy(self, *, payment_intent_id, amount=None, idempotency_key=None):
         seen_amounts.append(amount)
-        return real_create_refund(
+        refunds.append(real_create_refund(
             self,
             payment_intent_id=payment_intent_id,
             amount=amount,
             idempotency_key=idempotency_key,
-        )
+        ))
+        if len(refunds) == 1:
+            raise PaymentProviderTimeoutError()
+        return refunds[-1]
 
     monkeypatch.setattr(StripePaymentProvider, "create_refund", _spy)
 
     first = shop.refund(admin, order["id"], amount=None, key=key)
-    assert first.status_code == 200, first.text
+    assert first.status_code == 503, first.text
 
     replay = shop.refund(admin, order["id"], amount=None, key=key)
     assert replay.status_code == 200, replay.text
-    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["id"] == refunds[0].id
     assert seen_amounts == [None, None]
 
 
@@ -336,9 +339,11 @@ def test_order_refund_provider_idempotency_error_on_same_key_across_order_paymen
     first = _admin_refund_flagged(client, admin, flagged.id, key)
     assert first.status_code == 200, first.text
 
-    second = shop.refund(admin, order["id"], key=key)
-    assert second.status_code == 409, second.text
-    assert second.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
+    # Not answered with the flagged charge's refund, for the same amount either.
+    for amount in (None, "20.00"):
+        second = shop.refund(admin, order["id"], amount=amount, key=key)
+        assert second.status_code == 409, second.text
+        assert second.json()["type"] == ProblemType.IDEMPOTENCY_KEY_IN_USE
 
 
 def test_order_refund_unrelated_integrity_error_is_not_swallowed(shop, monkeypatch):

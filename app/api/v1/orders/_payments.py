@@ -3,7 +3,9 @@ import logging
 from datetime import timedelta
 
 from fastapi import HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
@@ -13,7 +15,14 @@ from app.core.idempotency import PROVIDER_IDEMPOTENCY_WINDOW_HOURS
 from app.models.order import Order
 from app.models.payment import Payment
 from app.schemas.order import OrderStatus, PaymentStatus
+from app.services.orders import (
+    LIVE_ATTEMPT_STATUSES,
+    close_attempts_at_provider,
+    open_payment_attempts,
+)
+from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import PaymentProviderTimeoutError
+from app.services.payment.order_state import _record_attempt_status
 
 # The name the module had before the orders package split: log filters and
 # alerts keep matching.
@@ -84,16 +93,6 @@ def _guard_payment_window_open(order: Order) -> None:
         )
 
 
-# Payment.status values of an attempt whose outcome is not known yet: the
-# request is still talking to the provider (or died doing so), the customer
-# is in 3D Secure, or a Checkout Session has not been completed or expired.
-# "unknown" is an attempt (/pay or /checkout-session) whose request to the
-# provider timed out: the provider may or may not have carried it out, so
-# it is neither failed nor still running, and only a retry with its own
-# Idempotency-Key settles it.
-_IN_FLIGHT_PAYMENT_STATUSES = ("processing", "requires_action", "unknown")
-
-
 def _guard_no_attempt_in_flight(
     db: Session, order: Order, except_payment_id: int | None = None
 ) -> None:
@@ -107,12 +106,12 @@ def _guard_no_attempt_in_flight(
     success was only flagged for manual review. The caller's own key was
     already checked for a replay, so any attempt found here is another one.
 
-    An attempt in flight for longer than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES
-    no longer blocks: a request that crashed after recording its attempt
-    would otherwise lock the order until it expires. Once an attempt succeeds,
-    other open attempts are closed at the provider (sessions expired,
-    requires_action intents cancelled); if a second charge completes nonetheless,
-    it is flagged for manual review.
+    An attempt last sent to the provider more than
+    PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago no longer blocks: a request that
+    crashed after recording its attempt would otherwise lock the order until
+    it expires. It is closed at the provider before the new one is sent
+    (_close_other_attempts); if a second charge completes nonetheless, it is
+    flagged for manual review.
 
     `except_payment_id` is the attempt being retried by its own key.
     """
@@ -121,8 +120,8 @@ def _guard_no_attempt_in_flight(
     )
     query = select(Payment.id).where(
         Payment.order_id == order.id,
-        Payment.status.in_(_IN_FLIGHT_PAYMENT_STATUSES),
-        Payment.created_at > started_after,
+        Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+        Payment.last_sent_at > started_after,
     )
     if except_payment_id is not None:
         query = query.where(Payment.id != except_payment_id)
@@ -135,6 +134,42 @@ def _guard_no_attempt_in_flight(
                 "finish it or retry with the same Idempotency-Key"
             ),
         )
+
+
+async def _close_other_attempts(
+    db: AsyncSession, provider: PaymentProvider, order: Order, payment_row: Payment,
+    *, retried: bool,
+) -> None:
+    """
+    Shared by /pay and /checkout-session: make the order's earlier attempts
+    unpayable before `payment_row`, already recorded, is sent. An open
+    Checkout Session stays payable for CHECKOUT_SESSION_EXPIRE_MINUTES, far
+    longer than it blocks a new attempt, and used to be closed only after the
+    new charge: a customer with both tabs open could pay twice.
+
+    409, with nothing charged, when an earlier one is not known to be closed:
+    it is paid or being paid, or the provider could not be asked.
+    """
+    attempts = await db.run_sync(
+        open_payment_attempts, order.id, except_payment_id=payment_row.id
+    )
+    await db.commit()  # no transaction stays open while the provider is asked
+    if not attempts or await run_in_threadpool(close_attempts_at_provider, provider, attempts):
+        return
+    if not retried:
+        # Never sent, so the key stays free for the client's next try.
+        await db.delete(payment_row)
+        await db.commit()
+    else:
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
+    raise Problem(
+        status.HTTP_409_CONFLICT,
+        detail=(
+            "An earlier payment attempt for this order may still go through; "
+            "check the order before paying again"
+        ),
+        retry_after=5,
+    )
 
 
 def _log_attempt_left_unknown(

@@ -6,7 +6,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from app.core.passwords import is_blocked_password
-from app.schemas.user import PasswordReset, UserCreate, normalize_email
+from app.schemas.user import PasswordReset, UserCreate, canonical_email, normalize_email
 
 # Local parts and domains that email-validator accepts, in mixed case.
 _local = st.from_regex(r"[A-Za-z][A-Za-z0-9._]{0,15}[A-Za-z0-9]", fullmatch=True).filter(
@@ -97,10 +97,9 @@ def test_the_policy_is_the_blocklist_and_nothing_else(password):
         assert not blocked
 
 
-@pytest.mark.parametrize("consent", ["gdpr_consent", "privacy_policy_accepted"])
-def test_registration_needs_both_consents(consent):
+def test_registration_needs_the_privacy_policy_read():
     with pytest.raises(ValidationError):
-        UserCreate(**_registration(**{consent: False}))
+        UserCreate(**_registration(privacy_policy_accepted=False))
 
 
 def test_normalize_email_composes_canonically_equivalent_spellings():
@@ -115,3 +114,16 @@ def test_normalize_email_output_is_nfc(text):
 
     once = normalize_email(text)
     assert unicodedata.is_normalized("NFC", once)
+
+
+@given(_emails)
+def test_canonical_email_is_what_registration_stores(email):
+    assert canonical_email(email) == UserCreate(**_registration(email=email)).email
+
+
+def test_canonical_email_leaves_text_that_is_no_address_alone():
+    assert canonical_email(" Not An Address ") == "not an address"
+    # Past the length EmailStr reads, and so never parsed: parsing 1 MB of
+    # local part held the event loop for a second.
+    oversized = "a" * 3000 + "@\uff45xample.com"
+    assert canonical_email(oversized) == oversized

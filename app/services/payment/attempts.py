@@ -54,6 +54,13 @@ _PENDING_INTENT_ID_PREFIX = "pending-"
 # distinguishing it from pre-7.1.0 two-call /pay rows ("pending-<hex>") whose
 # create call used confirm=False and no return_url.
 _PENDING_ONE_CALL_ID_PREFIX = f"{_PENDING_INTENT_ID_PREFIX}1c-"
+# Placeholder of a single-call attempt whose create call names the attempt
+# (payment_id) in the PaymentIntent's metadata, so a webhook finds the attempt
+# even when the create answer was lost. The metadata is part of what Stripe
+# compares when an Idempotency-Key is sent again, so an attempt started by an
+# earlier release ("pending-1c-<hex>"; "p" is not a hex digit) must be retried
+# without payment_id.
+_PENDING_NAMED_ID_PREFIX = f"{_PENDING_ONE_CALL_ID_PREFIX}p-"
 # The placeholder of a Checkout Session attempt (still starts with the
 # prefix above, so everything that looks for "pending-" sees it). It tells
 # the two flows apart while an attempt has no session id: a key whose

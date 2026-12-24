@@ -61,11 +61,10 @@ def test_registration_records_each_consent_with_when_and_from_where(client, db_s
     )
 
     user = _stored(db_session)
-    assert user.gdpr_consent_date is not None
     assert user.privacy_policy_accepted_date is not None
     assert user.marketing_consent is True and user.marketing_consent_date is not None
     assert [(entry["type"], entry["granted"]) for entry in user.consent_history] == [
-        ("gdpr", True), ("privacy_policy", True), ("marketing", True),
+        ("privacy_policy", True), ("marketing", True),
     ]
     assert {entry["user_agent"] for entry in user.consent_history} == {"signup-agent"}
 
@@ -99,13 +98,12 @@ def test_a_client_cannot_register_itself_as_an_admin(client, db_session):
         {"phone": "+0000000"},
         {"phone": "+1234567890123456"},
         {"email": "not-an-email"},
-        {"gdpr_consent": False},
         {"privacy_policy_accepted": False},
         {"password": "short1"},
     ],
     ids=[
         "name-too-short", "name-too-long", "phone-without-plus", "phone-too-short", "phone-leading-zero", "phone-over-15-digits",
-        "bad-email", "no-gdpr-consent", "no-privacy-policy", "short-password",
+        "bad-email", "no-privacy-policy", "short-password",
     ],
 )
 def test_invalid_registrations_are_422_and_create_nothing(client, db_session, overrides):

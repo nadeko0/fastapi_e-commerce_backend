@@ -251,6 +251,20 @@ class OrderResponse(ResponseBody, OrderInDB):
     shipping_address: "AddressResponse" = Field(
         validation_alias=AliasChoices("shipping_address_shown", "shipping_address")
     )
+    ship_to_name: str | None = Field(
+        None,
+        description=(
+            "Whom the order is for: the customer's full name when it was placed. Null once the "
+            "account is erased and the order no longer has to be delivered."
+        ),
+    )
+    ship_to_phone: str | None = Field(
+        None,
+        description=(
+            "The customer's phone when the order was placed; null like ship_to_name. A phone given "
+            "for the address itself is shipping_address.delivery_phone."
+        ),
+    )
     # A narrower item type than OrderInDB's: Pydantic validates each class by
     # its own annotation, mypy sees an incompatible override of a mutable list.
     items: list[OrderItemResponse]  # type: ignore[assignment]
@@ -350,10 +364,12 @@ class PaymentResponse(ResponseBody):
     )
     created_at: datetime
     transaction_id: str | None = None
-    # Client-side secret needed to complete 3D Secure authentication via
-    # Stripe.js when status == requires_action; mirrors the real
-    # PaymentIntent.client_secret / next_action shape.
-    client_secret: str | None = None
+    # Mirrors the real PaymentIntent.client_secret / next_action shape. Not
+    # kept once the payment is over: Stripe asks not to store it
+    # (https://docs.stripe.com/api/payment_intents/object).
+    client_secret: str | None = Field(None, description=(
+        "Completes a 3D Secure step in the browser with Stripe.js. Null once the attempt is paid or failed."
+    ))
     requires_action: bool = False
     next_action: dict[str, Any] | None = None
 
@@ -468,7 +484,8 @@ class CheckoutSessionResponse(BaseModel):
     # The hosted page stops taking payment then (CHECKOUT_SESSION_EXPIRE_MINUTES
     # after the attempt was created); a new session is needed after it.
     expires_at: datetime = Field(
-        description="When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES"
+        description="When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES; "
+                    "it is closed earlier when its order is cancelled or expires unpaid"
     )
 
     model_config = ConfigDict(from_attributes=True)

@@ -1218,7 +1218,7 @@
             "type": "string"
           },
           "expires_at": {
-            "description": "When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES",
+            "description": "When the Checkout Session expires (UTC): created_at plus CHECKOUT_SESSION_EXPIRE_MINUTES; it is closed earlier when its order is cancelled or expires unpaid",
             "format": "date-time",
             "title": "Expires At",
             "type": "string"
@@ -1344,14 +1344,21 @@
             "type": "boolean"
           },
           "privacy_policy_accepted": {
-            "description": "Whether the privacy policy is accepted.",
-            "title": "Privacy Policy Accepted",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "true records that the current version of the privacy policy was acknowledged. It cannot be taken back (false is a 422): the account and its orders are processed for the contract and by law, not by consent. To end that, request the deletion of the account.",
+            "title": "Privacy Policy Accepted"
           }
         },
         "required": [
-          "marketing_consent",
-          "privacy_policy_accepted"
+          "marketing_consent"
         ],
         "title": "ConsentUpdate",
         "type": "object"
@@ -1431,6 +1438,7 @@
           "reason": {
             "anyOf": [
               {
+                "maxLength": 1000,
                 "type": "string"
               },
               {
@@ -1826,6 +1834,8 @@
           "refresh_token": {
             "anyOf": [
               {
+                "maxLength": 8192,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -2517,6 +2527,30 @@
           "payment_status": {
             "$ref": "#/components/schemas/PaymentStatus"
           },
+          "ship_to_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom the order is for: the customer's full name when it was placed. Null once the account is erased and the order no longer has to be delivered.",
+            "title": "Ship To Name"
+          },
+          "ship_to_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer's phone when the order was placed; null like ship_to_name. A phone given for the address itself is shipping_address.delivery_phone.",
+            "title": "Ship To Phone"
+          },
           "shipping_address": {
             "$ref": "#/components/schemas/AddressResponse"
           },
@@ -2559,6 +2593,8 @@
           "updated_at",
           "items",
           "shipping_address",
+          "ship_to_name",
+          "ship_to_phone",
           "dispute_status"
         ],
         "title": "OrderResponse",
@@ -2643,6 +2679,28 @@
         "title": "OrderStatusUpdate",
         "type": "object"
       },
+      "PasswordChange": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "new_password": {
+            "description": "At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8 (one non-ASCII character takes 2 to 4); not a commonly used password",
+            "minLength": 8,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password",
+          "current_password"
+        ],
+        "title": "PasswordChange",
+        "type": "object"
+      },
       "PasswordReset": {
         "additionalProperties": false,
         "properties": {
@@ -2669,6 +2727,7 @@
             "type": "string"
           },
           "token": {
+            "maxLength": 8192,
             "minLength": 1,
             "title": "Token",
             "type": "string"
@@ -2762,6 +2821,7 @@
                 "type": "null"
               }
             ],
+            "description": "Completes a 3D Secure step in the browser with Stripe.js. Null once the attempt is paid or failed.",
             "title": "Client Secret"
           },
           "created_at": {
@@ -3862,6 +3922,7 @@
         "additionalProperties": false,
         "properties": {
           "refresh_token": {
+            "maxLength": 8192,
             "title": "Refresh Token",
             "type": "string"
           }
@@ -4025,6 +4086,7 @@
         "description": "Body of the routes that take an emailed token (email verification,\nreset-token check): in the body rather than the URL, where it would end\nup in access logs, browser history and Referer.",
         "properties": {
           "token": {
+            "maxLength": 8192,
             "minLength": 1,
             "title": "Token",
             "type": "string"
@@ -4094,7 +4156,6 @@
           {
             "email": "jane.doe@example.com",
             "full_name": "Jane Doe",
-            "gdpr_consent": true,
             "marketing_consent": false,
             "password": "correct horse battery staple 42",
             "phone": "+14155550123",
@@ -4121,10 +4182,16 @@
             "title": "Full Name"
           },
           "gdpr_consent": {
-            "const": true,
-            "description": "GDPR consent is required",
-            "title": "Gdpr Consent",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not needed any more, accepted and ignored: an account is processed for the contract and by law, which takes no consent.",
+            "title": "Gdpr Consent"
           },
           "marketing_consent": {
             "anyOf": [
@@ -4159,7 +4226,7 @@
           },
           "privacy_policy_accepted": {
             "const": true,
-            "description": "Privacy policy must be accepted",
+            "description": "Must be true: the privacy policy was read. Recorded with its version.",
             "title": "Privacy Policy Accepted",
             "type": "boolean"
           }
@@ -4167,7 +4234,6 @@
         "required": [
           "email",
           "password",
-          "gdpr_consent",
           "privacy_policy_accepted"
         ],
         "title": "UserCreate",
@@ -9281,7 +9347,7 @@
     },
     "/api/v1/admin/stats": {
       "get": {
-        "description": "Retrieve order/revenue statistics and popular products for a time period.\n\nOnly orders that are paid and not cancelled, created within the period,\nare counted. The result is cached for 5 minutes, so it can lag behind\nnew payments. `popular_products` lists up to 10 products by quantity\nsold.",
+        "description": "Retrieve order/revenue statistics and popular products for a time period.\n\nOnly orders that are paid and not cancelled, created within the period,\nare counted. `total_revenue` is what was kept: refunds and lost disputes\nare taken off. `average_order_value` and the revenue of a product are at\nthe prices ordered, refunds included. The result is cached for 5 minutes, so it can lag behind\nnew payments. `popular_products` lists up to 10 products by quantity\nsold.",
         "operationId": "get_statistics",
         "parameters": [
           {
@@ -10347,7 +10413,7 @@
     },
     "/api/v1/cart/items": {
       "post": {
-        "description": "Add a product (optionally, a specific variant) to the caller's cart,\nor increase its quantity. A given product_id+variant_id pair merges\nquantities; a different variant_id is tracked as a separate cart line.\n\nWithout an `Authorization` header this is a guest's cart. The first\nsuccessful add creates it and sets the guest cart cookie (HttpOnly);\nthe client only has to send cookies back.\n\nThe quantity of a line cannot go above the stock of the product (or of\nthe variant, when `variant_id` is sent); a product that has active\nvariants can only be added with one. A cart holds at most CART_MAX_LINES\n(100 by default) different lines.\n\nThe fields (`product_id`, optional `quantity` (default 1) and `variant_id`)\ngo in the JSON body.",
+        "description": "Add a product (optionally, a specific variant) to the caller's cart,\nor increase its quantity. A given product_id+variant_id pair merges\nquantities; a different variant_id is tracked as a separate cart line.\n\nWithout an `Authorization` header this is a guest's cart. The first\nsuccessful add creates it and sets the guest cart cookie (HttpOnly);\nthe client only has to send cookies back.\n\nThe quantity of a line cannot go above the stock of the product (or of\nthe variant, when `variant_id` is sent); a product that has active\nvariants can only be added with one. A cart holds at most CART_MAX_LINES\n(100 by default) different lines, a guest's GUEST_CART_MAX_LINES (20).\n\nThe fields (`product_id`, optional `quantity` (default 1) and `variant_id`)\ngo in the JSON body.",
         "operationId": "add_to_cart",
         "parameters": [
           {
@@ -10489,7 +10555,7 @@
                 }
               }
             },
-            "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line would exceed the stock), the product has variants and no variant_id was sent, or the cart already holds CART_MAX_LINES (100 by default) different items",
+            "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line would exceed the stock), the product has variants and no variant_id was sent, or the cart already holds CART_MAX_LINES (100 by default; for a guest GUEST_CART_MAX_LINES, 20) different items",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -11918,7 +11984,7 @@
     },
     "/api/v1/legal/consent": {
       "post": {
-        "description": "Update user's consent preferences for marketing and analytics.\n\nThis endpoint allows users to update their consent preferences for:\n* Marketing communications\n* Analytics tracking\n* Privacy policy acceptance\n\nThe endpoint also maintains a complete history of consent changes.\n\nEvery call counts against RATE_LIMIT_CONSENT (10/hour by default, per\nuser), whether or not a value changes; the same limit covers a change of\n`marketing_consent` through PATCH/PUT /users/me. Over the limit the\nanswer is 429 with Retry-After.",
+        "description": "Give or withdraw the consent to marketing emails, and record that the\ncurrent privacy policy was acknowledged.\n\nEvery change is kept in the consent history with its time and the policy\nversion. A version already acknowledged is not recorded again.\n\nEvery call counts against RATE_LIMIT_CONSENT (10/hour by default, per\nuser), whether or not a value changes; the same limit covers a change of\n`marketing_consent` through PATCH/PUT /users/me. Over the limit the\nanswer is 429 with Retry-After.",
         "operationId": "update_user_consent",
         "requestBody": {
           "content": {
@@ -12243,6 +12309,24 @@
               }
             },
             "description": "The account is inactive (problem type account-inactive)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "User not found (the account was removed after the token was issued)",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -12683,7 +12767,7 @@
     },
     "/api/v1/legal/data-request": {
       "post": {
-        "description": "Handle GDPR data access and deletion requests.\n\nThis endpoint allows users to:\n* Request export of their personal data\n* Request deletion of their account and personal data - with the\n  account's current password\n\nThe process is asynchronous and returns a request ID for tracking.\n\n`request_type` is `export` or `deletion` (since 6.0.0 any other value is\na 422 from the schema, before 6.0.0 it was a 400). An export is built in\nthe background as a zip archive; a mail tells the account when it can be\ndownloaded from `GET /legal/data-export/{request_id}`, for\nGDPR_EXPORT_EXPIRY_HOURS (24 by default). While one is being built or can\nstill be downloaded, a new export request answers its request_id again. A deletion deactivates the account at once (it can no longer\nlog in) and the account is anonymised after DATA_DELETION_GRACE_PERIOD_DAYS\n(1 by default); it needs the account's password, and the only active\nadministrator cannot be erased (409). The account's new, unpaid orders\nare cancelled with it, their stock returned and their open payment\nattempts closed at the provider; paid orders are kept. It also deletes the account's personal data exports at once: a ready archive cannot be downloaded or recovered afterwards, and one still being built is discarded. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).\n\nThe confirmation mails are sent after the response: once the request is\nrecorded, a mail that cannot be sent does not turn the answer into an\nerror.",
+        "description": "Handle GDPR data access and deletion requests.\n\nThis endpoint allows users to:\n* Request export of their personal data\n* Request deletion of their account and personal data - with the\n  account's current password\n\nBoth are finished after the response. The request_id of an export is what\ndownloads it; the one of a deletion is only named in the mails, there is\nno route that follows it.\n\n`request_type` is `export` or `deletion` (since 6.0.0 any other value is\na 422 from the schema, before 6.0.0 it was a 400). An export is built in\nthe background as a zip archive; a mail tells the account when it can be\ndownloaded from `GET /legal/data-export/{request_id}`, for\nGDPR_EXPORT_EXPIRY_HOURS (24 by default). While one is being built or can\nstill be downloaded, a new export request answers its request_id again. A deletion deactivates the account at once (it can no longer\nlog in) and the account is anonymised after DATA_DELETION_GRACE_PERIOD_DAYS\n(1 by default); it needs the account's password, and the only active\nadministrator cannot be erased (409). The account's new, unpaid orders\nare cancelled with it, their stock returned and their open payment\nattempts closed at the provider; paid orders are kept. It also deletes the account's personal data exports at once: a ready archive cannot be downloaded or recovered afterwards, and one still being built is discarded. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).\n\nThe confirmation mails are sent after the response: once the request is\nrecorded, a mail that cannot be sent does not turn the answer into an\nerror.",
         "operationId": "request_personal_data",
         "requestBody": {
           "content": {
@@ -13349,7 +13433,7 @@
     },
     "/api/v1/orders": {
       "post": {
-        "description": "Create an order from the current user's cart, decrementing stock atomically.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used by this user returns the order created the first time;\na key already used with a different `shipping_address_id` is answered 422.\nThe answer to a replay is the first one, 201 and Location included.\n\nRules: the account needs a verified email, a full name and a phone\nnumber. The shipping address must be an active address of the user. The\norder is built from the whole cart and takes its stock at once; the cart\nlines it was built from are removed. The total must not exceed\n21,474,836.47 and must reach the payment provider's minimum charge for\nthe store currency (0.50 for USD, 0.50 EUR, 0.30 GBP and others). A user\ncan hold at most MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid\norders. An unpaid order is cancelled, and its stock returned,\nUNPAID_ORDER_EXPIRE_MINUTES (30 by default) after it was placed. This\nroute is limited per user by RATE_LIMIT_CHECKOUT (10/minute by default).",
+        "description": "Create an order from the current user's cart, decrementing stock atomically.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used by this user returns the order created the first time;\na key already used with a different `shipping_address_id` is answered 422.\nThe answer to a replay is the first one, 201 and Location included.\n\nRules: the account needs a verified email, a full name and a phone\nnumber. The shipping address must be an active address of the user. The\norder is built from the whole cart and takes its stock at once; the cart\nlines it was built from are removed. The total must not exceed\n21,474,836.47 and must reach the payment provider's minimum charge for\nthe store currency (0.50 for USD, 0.50 EUR, 0.30 GBP and others). A user\ncan hold at most MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid\norders, with at most MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units\nof one product in them, and gets 429 once MAX_LAPSED_ORDERS_PER_DAY (10\nby default) orders placed within 24 hours were cancelled unpaid. An unpaid order is cancelled, and its stock returned,\nUNPAID_ORDER_EXPIRE_MINUTES (30 by default) after it was placed. This\nroute is limited per user by RATE_LIMIT_CHECKOUT (10/minute by default).",
         "operationId": "create_order",
         "parameters": [
           {
@@ -13487,7 +13571,7 @@
                 }
               }
             },
-            "description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product with variants was added without a variant, or the user already holds MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel one first",
+            "description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product with variants was added without a variant, the cart has already been ordered (another request got there first), or the user already holds MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders, or would hold more than MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units of a product in them: pay for or cancel one first",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -13702,7 +13786,7 @@
                 }
               }
             },
-            "description": "Missing or invalid webhook signature",
+            "description": "Missing or invalid webhook signature, or an event of the other Stripe mode (test or live) than the server's key",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -13996,7 +14080,7 @@
     },
     "/api/v1/orders/{order_id}/cancel": {
       "post": {
-        "description": "Cancel one of the current user's own orders that has not been paid,\nreturning its items to stock.\n\nStock is taken when an order is placed, not when it is paid, and only\nan admin could cancel: an order its customer abandoned kept its items\nout of sale until someone noticed. A paid order is not cancelled here;\nthat goes through support, with a refund. Unpaid orders are also\ncancelled automatically UNPAID_ORDER_EXPIRE_MINUTES (30 by default)\nafter they were placed (cancel_expired_unpaid_orders in app/tasks.py).\n\nOnly an order with status new and payment_status pending or failed can\nbe cancelled here. While a payment attempt can still be paid (in\nprogress, 3D Secure pending, outcome unknown, or an open Checkout\nSession, for up to CHECKOUT_SESSION_EXPIRE_MINUTES, 60 by default) the\nanswer is 409 with Retry-After: 60.",
+        "description": "Cancel one of the current user's own orders that has not been paid,\nreturning its items to stock.\n\nStock is taken when an order is placed, not when it is paid, and only\nan admin could cancel: an order its customer abandoned kept its items\nout of sale until someone noticed. A paid order is not cancelled here;\nthat goes through support, with a refund. Unpaid orders are also\ncancelled automatically UNPAID_ORDER_EXPIRE_MINUTES (30 by default)\nafter they were placed (cancel_expired_unpaid_orders in app/tasks.py).\n\nOnly an order with status new and payment_status pending or failed can\nbe cancelled here. Its open payment attempts (an open Checkout Session, a\n3D Secure step left unfinished) are closed at the payment provider first.\nThe answer is 409 with Retry-After: 60, and nothing changes, while one\nwas sent less than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago (5 by\ndefault; an open Checkout Session does not count), when its outcome is\nunknown, or when the provider does not confirm that it is closed.",
         "operationId": "cancel_own_order",
         "parameters": [
           {
@@ -14098,7 +14182,7 @@
                 }
               }
             },
-            "description": "Order is paid, or no longer new; or a payment attempt for it is still in progress (Retry-After: 60): finish or abandon it first",
+            "description": "Order is paid, or no longer new; or a payment attempt for it is still in progress or could not be closed (Retry-After: 60)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -14253,7 +14337,7 @@
     },
     "/api/v1/orders/{order_id}/checkout-session": {
       "post": {
-        "description": "Create a Stripe Checkout Session (the fully-hosted-redirect flow) for an\norder's total. Unlike /pay - which confirms a PaymentIntent server-side\nusing a payment_method_token the client already collected via\nStripe.js/Elements - this flow hands card entry/3DS/the entire payment\nUI to Stripe's own hosted page: the caller redirects the customer to the\nreturned `url`, and the eventual outcome is reported back asynchronously\nvia /webhooks/stripe (checkout.session.completed/.expired/\n.async_payment_failed), never in this response. Both flows remain\navailable side by side; this does not replace or change /pay.\n\nPayment window: as on /pay, a new attempt is accepted only within\nUNPAID_ORDER_EXPIRE_MINUTES (30 by default) of the order's `created_at`;\nafter that it is a 409 and the customer places a new order. A retry with\nthe key of a session started in time returns that session; one whose\noutcome is still unknown is retried at the provider only for 23 hours,\nthen it is a 409 (payment-attempt-unresolved).\n\nThe session expires CHECKOUT_SESSION_EXPIRE_MINUTES (60 by default)\nafter the attempt was created, and until then the customer cannot cancel\nthe order (409). While an attempt is open, a new attempt with another key\nis a 409 for up to PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by default).\nThe amount is always the order's total. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
+        "description": "Create a Stripe Checkout Session (the fully-hosted-redirect flow) for an\norder's total. Unlike /pay - which confirms a PaymentIntent server-side\nusing a payment_method_token the client already collected via\nStripe.js/Elements - this flow hands card entry/3DS/the entire payment\nUI to Stripe's own hosted page: the caller redirects the customer to the\nreturned `url`, and the eventual outcome is reported back asynchronously\nvia /webhooks/stripe (checkout.session.completed/.expired/\n.async_payment_failed), never in this response. Both flows remain\navailable side by side; this does not replace or change /pay.\n\nPayment window: as on /pay, a new attempt is accepted only within\nUNPAID_ORDER_EXPIRE_MINUTES (30 by default) of the order's `created_at`;\nafter that it is a 409 and the customer places a new order. A retry with\nthe key of a session started in time returns that session; one whose\noutcome is still unknown is retried at the provider only for 23 hours,\nthen it is a 409 (payment-attempt-unresolved).\n\nThe session expires CHECKOUT_SESSION_EXPIRE_MINUTES (60 by default)\nafter the attempt was created. It is closed earlier when the customer\ncancels the order, or when the order expires unpaid\n(UNPAID_ORDER_EXPIRE_MINUTES after it was placed), except in the first\nPAYMENT_ATTEMPT_STALE_AFTER_MINUTES of the session. Cards only, as on\n/pay. While an attempt is open, a new attempt with another key\nis a 409 for up to PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by default).\nThe amount is always the order's total. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
         "operationId": "create_checkout_session",
         "parameters": [
           {
@@ -14582,7 +14666,7 @@
     },
     "/api/v1/orders/{order_id}/pay": {
       "post": {
-        "description": "Charge an order's total via the payment provider, creating and confirming a PaymentIntent.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used for this order returns the first attempt's outcome; a key\nalready used with a different request body is answered 422.\n\nBody (updated in 7.1.0): `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"confirmation_token\": \"<ctoken_... from\nStripe.js>\"}` or legacy `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"payment_method_token\": \"<pm_... from\nStripe.js>\"}`. Send exactly one of `confirmation_token` or\n`payment_method_token` (422 otherwise); `order_id` (the order is the one\nin the path) and `payment_method` (always Stripe) are no longer accepted,\nand a body that still sends them is a 422 (`extra_forbidden`). The\nresponse still carries `order_id` and `payment_method` (\"stripe\").\n\nCreates and confirms the PaymentIntent in a single provider request\n(`confirm=True`) using the attempt's provider idempotency key (retries of\nunresolved pre-7.1.0 attempts that already hold an unconfirmed\nPaymentIntent id still complete via `:confirm`).\n\nPayment window: a new attempt (a new key, on this route or on\n/checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES\n(30 by default) of the order's `created_at`; after that it is a 409 and\nthe unpaid order is cancelled by the expiry task. A retry with the key of\nan attempt started in time is still served; one whose outcome is still\nunknown is retried at the provider only for 23 hours, then it is a 409\n(payment-attempt-unresolved). A card declined after the\nwindow cannot be retried with a new key: the customer places a new order.\n\nOnly one attempt per order can be in progress: another one is a 409\nuntil the first settles, or PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by\ndefault) have passed. `amount` must equal the order's total, and\n`currency`, if sent, its currency. The 200 answer is not always a paid\norder: `status` is `paid`, `requires_action` (3D Secure: finish it with\n`client_secret` and `next_action`; the outcome then arrives by webhook)\nor `pending` (accepted, not settled yet). A declined attempt is a 422;\nrepeating its key answers 200 with status `failed`. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
+        "description": "Charge an order's total via the payment provider, creating and confirming a PaymentIntent.\n\nRequires an `Idempotency-Key` header. Repeating a request with a key\nalready used for this order returns the first attempt's outcome; a key\nalready used with a different request body is answered 422.\n\nBody (updated in 7.1.0): `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"confirmation_token\": \"<ctoken_... from\nStripe.js>\"}` or legacy `{\"amount\": \"<order total>\", \"currency\":\n\"<optional, the order's>\", \"payment_method_token\": \"<pm_... from\nStripe.js>\"}`. Send exactly one of `confirmation_token` or\n`payment_method_token` (422 otherwise); `order_id` (the order is the one\nin the path) and `payment_method` (always Stripe) are no longer accepted,\nand a body that still sends them is a 422 (`extra_forbidden`). The\nresponse still carries `order_id` and `payment_method` (\"stripe\").\n\nCreates and confirms the PaymentIntent in a single provider request\n(`confirm=True`) using the attempt's provider idempotency key (retries of\nunresolved pre-7.1.0 attempts that already hold an unconfirmed\nPaymentIntent id still complete via `:confirm`).\n\nA user with MAX_FAILED_PAYMENTS_PER_DAY (10 by default) failed attempts\nwithin 24 hours, on any order, gets 429 for a new one. A decline does not\nsay why the card was declined.\n\nPayment window: a new attempt (a new key, on this route or on\n/checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES\n(30 by default) of the order's `created_at`; after that it is a 409 and\nthe unpaid order is cancelled by the expiry task. A retry with the key of\nan attempt started in time is still served; one whose outcome is still\nunknown is retried at the provider only for 23 hours, then it is a 409\n(payment-attempt-unresolved). A card declined after the\nwindow cannot be retried with a new key: the customer places a new order.\n\nOnly one attempt per order can be in progress: another one is a 409\nuntil the first settles, or PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by\ndefault) have passed. `amount` must equal the order's total, and\n`currency`, if sent, its currency. The 200 answer is not always a paid\norder: `status` is `paid`, `requires_action` (3D Secure: finish it with\n`client_secret` and `next_action`; the outcome then arrives by webhook)\nor `pending` (accepted, not settled yet). A declined attempt is a 422;\nrepeating its key answers 200 with status `failed`. This route is limited per user by\nRATE_LIMIT_CHECKOUT (10/minute by default).",
         "operationId": "process_payment",
         "parameters": [
           {
@@ -15435,7 +15519,7 @@
     },
     "/api/v1/orders/{order_id}/status": {
       "put": {
-        "description": "Transition an order to a new status (admin only).\n\nAllowed moves: new to confirmed or cancelled, confirmed to processing or\ncancelled, processing to sent or cancelled, sent to delivered or\ncancelled; delivered and cancelled are final. Moving an order to\nconfirmed, processing, sent or delivered needs payment_status paid.\nAn order whose payment is disputed is on hold: it cannot be moved on,\nonly cancelled. Cancelling returns the stock and closes the order's open\npayment attempts at the provider; a paid order is not refunded by it\n(use the refund route).",
+        "description": "Transition an order to a new status (admin only).\n\nAllowed moves: new to confirmed or cancelled, confirmed to processing or\ncancelled, processing to sent or cancelled, sent to delivered or\ncancelled; delivered and cancelled are final. Moving an order to\nconfirmed, processing, sent or delivered needs payment_status paid.\nAn order whose payment is disputed is on hold: it cannot be moved on,\nonly cancelled. Cancelling returns the stock (not that of an order already\nsent: correct it when the parcel is back) and closes the order's open\npayment attempts at the provider; a paid order is not refunded by it\n(use the refund route), and the reconciliation reports it until it is.",
         "operationId": "update_order_status",
         "parameters": [
           {
@@ -16719,7 +16803,7 @@
         ]
       },
       "post": {
-        "description": "Add a new address for the current user.\n\nThe first address, and one sent with `is_default` true, becomes the\ndefault; the previous default is unset. Whitespace in `postal_code` is\nremoved and `country` is normalised (a two-letter code is upper-cased).\nThere is no limit on the number of addresses.",
+        "description": "Add a new address for the current user.\n\nThe first address, and one sent with `is_default` true, becomes the\ndefault; the previous default is unset. Whitespace in `postal_code` is\nremoved and `country` is normalised (a two-letter code is upper-cased).\nA user can have at most 50 addresses; a deleted one does not count.",
         "operationId": "create_address",
         "requestBody": {
           "content": {
@@ -16824,7 +16908,7 @@
                 }
               }
             },
-            "description": "This address already exists for the current user (same street, city, state, postal code and country as an active address), or another request made a different address the default at the same time",
+            "description": "This address already exists for the current user (same street, city, state, postal code and country as an active address), the user already has 50 addresses, or another request made a different address the default at the same time",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -18521,7 +18605,7 @@
     },
     "/api/v1/users/logout": {
       "post": {
-        "description": "Log out the current user: blacklist the access token in use and,\nif a refresh token is supplied, revoke its whole token family so it\n(and any refresh token rotated from it) can no longer be redeemed.\nWithout a refresh token, every access and refresh token of the user\nissued before now is revoked: the user is signed out on every device.\n\n503 when that could not be recorded (Redis unavailable): the client\nmust not be told it is logged out while its tokens still work.",
+        "description": "Log out the current user: end the session of the access token in use\nand, if a refresh token is supplied, that token's session too. None of\ntheir refresh tokens can be redeemed and none of their access tokens is\naccepted any more. Without a refresh token, every access and refresh token of the user\nissued before now is revoked: the user is signed out on every device.\n\n503 when that could not be recorded (Redis unavailable): the client\nmust not be told it is logged out while its tokens still work.",
         "operationId": "logout",
         "requestBody": {
           "content": {
@@ -19472,6 +19556,259 @@
         ]
       }
     },
+    "/api/v1/users/me/password": {
+      "post": {
+        "description": "Change the password of the current user, who proves to be its owner with\nthe current one (401 if it is wrong).\n\nSigns the account out on every device, this one included: log in again\nwith the new password. The account's address is told by email. A wrong\ncurrent password counts as a failed login. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request cannot be served as sent",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing, invalid, expired or revoked access token",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge, \"Bearer\" (RFC 6750, section 3).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The account is inactive (problem type account-inactive)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request body is too large (MAX_REQUEST_BODY_BYTES, 1 MiB by default)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is not sent as JSON",
+            "headers": {
+              "Accept": {
+                "description": "The media type the request body can be sent as (RFC 9110, section 15.5.16).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ],
+                  "title": "Response 422 Change Password"
+                }
+              }
+            },
+            "description": "Invalid new password (8 characters to 72 bytes, not a commonly used password or one derived from the account's email)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too many requests, or too many failed password checks for this account",
+            "headers": {
+              "RateLimit": {
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait before repeating the request.",
+                "schema": {
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Server error",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Old tokens could not be revoked or failed attempts not counted (Retry-After), nothing changed; retry; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before repeating the request.",
+                "schema": {
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Change Password",
+        "tags": [
+          "users"
+        ]
+      }
+    },
     "/api/v1/users/orders": {
       "get": {
         "description": "List the current user's orders, most recent first, paginated (`page`\nfrom 1, `size` 1 to 100, 20 by default). `sort_by` is one of id,\ncreated_at, total_amount, with `sort_order` asc (the default when `sort_by`\nis given) or desc. An unpaid order shows status `new` until it is paid,\ncancelled, or expired UNPAID_ORDER_EXPIRE_MINUTES (30 by default) after\nit was placed.",
@@ -19729,7 +20066,7 @@
     },
     "/api/v1/users/password/reset": {
       "post": {
-        "description": "Request a password reset email; always succeeds to avoid leaking registered emails.\n\nThe link is valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES (60 by\ndefault) and only until the password changes. Limited per client address\nby RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Request a password reset email; always succeeds to avoid leaking registered emails.\n\nThe link is valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES (60 by\ndefault) and only until the password changes. Limited per client address\nby RATE_LIMIT_AUTH (20/minute by default). At most 3 reset emails go to one\naddress in 15 minutes; past that the answer is the same and no email is\nsent (the links already sent still work).",
         "operationId": "request_password_reset",
         "requestBody": {
           "content": {
@@ -19909,7 +20246,7 @@
                 }
               }
             },
-            "description": "Temporarily unavailable: the server is at capacity (Retry-After: 1), or a service it needs cannot answer (the token check or the cart store, Retry-After 5 to 30; the database; the payment provider, Retry-After: 5). Repeat the request after Retry-After seconds, with the same Idempotency-Key where the route takes one",
+            "description": "The mails to this address cannot be counted (Retry-After: 30), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -20159,7 +20496,7 @@
     },
     "/api/v1/users/password/reset/confirm": {
       "post": {
-        "description": "Reset a user's password using a valid reset token, both sent in the body.\n\nThe token is single use and valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES\n(60 by default). A reset signs the account out on every device and clears\nits failed-login counters. Limited per client address by RATE_LIMIT_AUTH\n(20/minute by default).",
+        "description": "Reset a user's password using a valid reset token, both sent in the body.\n\nThe token is single use and valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES\n(60 by default). A reset signs the account out on every device, clears\nits failed-login counters and tells the account's address by email. Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default).",
         "operationId": "reset_password",
         "requestBody": {
           "content": {
@@ -20613,7 +20950,7 @@
     },
     "/api/v1/users/register": {
       "post": {
-        "description": "Register a new user account and queue a welcome/verification email.\n\nAnswers 202 (RFC 9110 15.3.3: accepted for processing, the outcome is\nin the email), exactly the same whether or not the email already has an\naccount, so that registration cannot be used to find out which emails\nare registered (login and password reset already take care not to).\nFor an existing account nothing is created or changed; its owner gets\na \"you already have an account\" email instead of the welcome one.\n\nThe welcome email carries a verification link, valid for\nEMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order\nneeds a verified email, a full name and a phone number. Limited per\nclient address by RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Register a new user account and queue a welcome/verification email.\n\nAnswers 202 (RFC 9110 15.3.3: accepted for processing, the outcome is\nin the email), exactly the same whether or not the email already has an\naccount, so that registration cannot be used to find out which emails\nare registered (login and password reset already take care not to).\nFor an existing account nothing is created or changed; its owner gets\na \"you already have an account\" email instead of the welcome one.\n\nThe welcome email carries a verification link, valid for\nEMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order\nneeds a verified email, a full name and a phone number. Limited per\nclient address by RATE_LIMIT_AUTH (20/minute by default). At most 3\nregistration emails go to one address in 15 minutes; past that the answer\nis the same and no email is sent.",
         "operationId": "register_user",
         "requestBody": {
           "content": {
@@ -20720,7 +21057,7 @@
                 }
               }
             },
-            "description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly used password or one derived from the email), or gdpr_consent or privacy_policy_accepted is not true",
+            "description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly used password or one derived from the email), or privacy_policy_accepted is not true",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -20793,7 +21130,7 @@
                 }
               }
             },
-            "description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
+            "description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), or the mails to this address cannot be counted (Retry-After: 30); nothing was created, retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -21043,7 +21380,7 @@
     },
     "/api/v1/users/verify-email/resend": {
       "post": {
-        "description": "Resend the email verification link to the current user. The link is\nvalid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Resend the email verification link to the current user. The link is\nvalid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default), and to 3\nemails in 15 minutes.",
         "operationId": "resend_verification_email",
         "responses": {
           "200": {
@@ -21205,7 +21542,7 @@
                 }
               }
             },
-            "description": "Temporarily unavailable: the server is at capacity (Retry-After: 1), or a service it needs cannot answer (the token check or the cart store, Retry-After 5 to 30; the database; the payment provider, Retry-After: 5). Repeat the request after Retry-After seconds, with the same Idempotency-Key where the route takes one",
+            "description": "The mails to this address cannot be counted (Retry-After: 30), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",

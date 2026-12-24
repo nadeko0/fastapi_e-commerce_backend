@@ -27,7 +27,8 @@ Invariants (checked after every rule, for every order):
 - every attempt: 0 <= amount_refunded <= amount, equal to the sum of its
   recorded refunds that have not failed, and equal to what the provider
   says it refunded; an attempt that did not succeed has refunded nothing;
-- stock = initial stock - the quantities of the orders not cancelled
+- stock = initial stock - the quantities of the orders not cancelled, or
+  cancelled after they were sent
   (stock is taken at checkout and returned only by cancellation; refunds
   and expiry of a paid order never move it);
 - an order on hold (open dispute) or cancelled is never moved on;
@@ -107,6 +108,7 @@ class PaymentChain(RuleBasedStateMachine):
         self.buyer = self.shop.buyer()
         self.admin = self.shop.admin()
         self.orders = []
+        self.cancelled_on_the_way = set()
 
     # -- helpers ------------------------------------------------------------
 
@@ -286,6 +288,8 @@ class PaymentChain(RuleBasedStateMachine):
         order_id = self._order_id(index)
         before = self.shop.order(order_id).status
         response = self._ok(self.shop.set_status(self.admin, order_id, status), 200, 409)
+        if response.status_code == 200 and before == "sent" and status == "cancelled":
+            self.cancelled_on_the_way.add(order_id)
         if response.status_code == 200 and status != "cancelled":
             assert self.shop.order(order_id).payment_status == "paid"
         if response.status_code == 409:
@@ -350,7 +354,7 @@ class PaymentChain(RuleBasedStateMachine):
                     assert intent.amount_refunded == payment.amount_refunded
             if order.status in ("confirmed", "processing", "sent", "delivered"):
                 assert order.payment_status in ("paid", "refunded"), (order.status, order.payment_status)
-            if order.status != "cancelled":
+            if order.status != "cancelled" or order_id in self.cancelled_on_the_way:
                 live_quantity += sum(item.quantity for item in order.items)
         assert db.get(Product, self.product.id).stock_quantity == STOCK - live_quantity
 
@@ -365,6 +369,9 @@ def _quiet(monkeypatch):
     ):
         monkeypatch.setattr(name, lambda *a, **k: True)
     monkeypatch.setattr("app.tasks.send_order_cancellation_email", lambda *a, **k: True)
+    # The model is about money and stock, not about how often one may try.
+    for limit in ("MAX_LAPSED_ORDERS_PER_DAY", "MAX_FAILED_PAYMENTS_PER_DAY"):
+        monkeypatch.setattr(settings, limit, 10**6)
     yield
     reset_provider()
 

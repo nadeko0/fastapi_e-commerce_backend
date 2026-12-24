@@ -49,22 +49,17 @@ def _dpo_block(html):
     assert "<p>1 Main Street, Bratislava</p>" in html
 
 
-def test_welcome_email_names_the_project_the_expiry_and_a_default_recipient(outbox):
-    assert email_module.send_welcome_email("a@example.com", None, "tok")
+def test_welcome_email_names_the_project_the_expiry_and_who_must_not_click(outbox):
+    assert email_module.send_welcome_email("a@example.com", "tok")
 
     to_email, subject, html = _one(outbox)
     assert to_email == "a@example.com"
     assert subject == "Welcome to Acme Shop! Please Verify Your Email"
     assert "<h2>Welcome to Acme Shop!</h2>" in html
-    assert "Dear customer," in html
     assert "This link will expire in 37 hours." in html
+    assert "If it was not you, do not click the link." in html
+    assert "deleted after 30 days" in html
     assert "The Acme Shop Team" in html
-
-
-def test_welcome_email_greets_the_given_name(outbox):
-    email_module.send_welcome_email("a@example.com", "Ann", "tok")
-
-    assert "Dear Ann," in _one(outbox)[2]
 
 
 def test_account_exists_email_names_the_project(outbox):

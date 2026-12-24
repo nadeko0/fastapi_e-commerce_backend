@@ -105,6 +105,11 @@ def run_migrations_online() -> None:
                 compare_type=True,  # Enable column type comparison
                 compare_server_default=True,  # Compare server defaults
                 render_item=render_item,
+                # Each revision in its own transaction. In one for all of them, an
+                # autocommit_block committed the revisions before it, and an
+                # error rolled back finished ones after it; and the locks of
+                # the first were held until the last was done.
+                transaction_per_migration=True,
             )
 
             with context.begin_transaction():

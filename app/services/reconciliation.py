@@ -47,9 +47,11 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import as_utc, utc_now
 from app.core.config import settings
+from app.models.enums import OrderStatus
 from app.models.payment import Payment
 from app.models.payment_discrepancy import (
     KIND_AMOUNT,
+    KIND_CANCELLED_NOT_REFUNDED,
     KIND_CURRENCY,
     KIND_DISPUTE_PAST_DUE,
     KIND_PAYMENT_MISSING,
@@ -62,6 +64,10 @@ from app.models.payment_discrepancy import (
     PaymentDiscrepancy,
 )
 from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
+from app.services.payment.attempts import (
+    _PENDING_INTENT_ID_PREFIX,
+    _PENDING_ONE_CALL_ID_PREFIX,
+)
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import CardError, PaymentProviderError
 from app.services.payment.types import (
@@ -72,11 +78,6 @@ from app.services.payment.types import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Payment.payment_intent_id of a Checkout Session attempt before the customer
-# completed the hosted page (app/api/v1/orders/, _PENDING_INTENT_ID_PREFIX):
-# there is no PaymentIntent to ask about yet.
-PENDING_INTENT_ID_PREFIX = "pending-"
 
 # Refund statuses whose money is not going back to the customer; they are
 # left out of the provider's refunded total, like Payment.amount_refunded.
@@ -135,6 +136,7 @@ class PaymentSnapshot:
     currency: str
     refunds: tuple[RefundSnapshot, ...]
     disputes: tuple[DisputeSnapshot, ...] = ()
+    owed: int = 0             # what a cancelled order's customer has not got back
 
 
 @dataclass
@@ -174,7 +176,19 @@ def snapshot_payment(payment: Payment) -> PaymentSnapshot:
             DisputeSnapshot(d.dispute_id, d.status, d.evidence_due_by)
             for d in sorted(getattr(payment, "disputes", ()), key=lambda d: d.id)
         ),
+        owed=_owed_to_customer(payment),
     )
+
+
+def _owed_to_customer(payment: Payment) -> int:
+    """What is left of the charge that paid an order since cancelled: nothing
+    else reminds of it (a flagged charge has its own list)."""
+    if (payment.order.status != OrderStatus.CANCELLED or payment.status != "succeeded"
+            or payment.requires_manual_review):
+        return 0
+    lost = sum(d.amount for d in payment.disputes
+               if d.status == "lost" and d.currency == payment.currency)
+    return max(payment.amount - payment.amount_refunded - lost, 0)
 
 
 def provider_refunded_total(refunds: list[Refund]) -> int:
@@ -255,6 +269,8 @@ def compare(
             if ours_r.amount != theirs_r.amount:
                 found.append(Difference(
                     KIND_REFUND_AMOUNT, refund_id, str(ours_r.amount), str(theirs_r.amount)))
+    if payment.owed:
+        found.append(Difference(KIND_CANCELLED_NOT_REFUNDED, "", str(payment.owed), None))
     found.extend(_past_due_dispute_differences(payment.disputes, now or utc_now()))
     return found
 
@@ -368,17 +384,27 @@ def reconcile_payments(
                 PaymentDispute.evidence_due_by < now,
             )
         )
-        has_unresolved_dispute_discrepancy = exists(
+        # Settled on our side, not by the provider: compared until resolved,
+        # also after the payment has left the window.
+        has_unresolved_local_discrepancy = exists(
             select(PaymentDiscrepancy.id).where(
                 PaymentDiscrepancy.payment_id == Payment.id,
-                PaymentDiscrepancy.kind == KIND_DISPUTE_PAST_DUE,
+                PaymentDiscrepancy.kind.in_((KIND_DISPUTE_PAST_DUE, KIND_CANCELLED_NOT_REFUNDED)),
                 PaymentDiscrepancy.resolved_at.is_(None),
             )
         )
-        query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_dispute_discrepancy))
-    query = query.where(
-        ~(Payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX) & Payment.checkout_session_id.is_(None))
-    )
+        query = query.where(or_(in_window, has_overdue_dispute, has_unresolved_local_discrepancy))
+    # A placeholder with no session has nothing to ask the provider about. It
+    # is left out, except a /pay attempt still open: Stripe may have charged
+    # it, so it is reported for a person to look up in the Dashboard.
+    query = query.where(or_(
+        ~Payment.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX),
+        Payment.checkout_session_id.isnot(None),
+        and_(
+            Payment.payment_intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX),
+            Payment.status.in_(("processing", "unknown")),
+        ),
+    ))
     # Least recently compared first (never compared before all), so above the
     # cap every payment of the window still comes round on a later run.
     # One more than the cap, to know whether the cap cut anything off.
@@ -398,19 +424,19 @@ def reconcile_payments(
     for payment_id in ids[:limit]:
         payment = db.get(Payment, payment_id)
         assert payment is not None, "payment_id was selected from Payment table"
-        session_id = None
         ours_status = payment.status
-        if payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX):
-            # A Checkout attempt whose checkout.session.completed never arrived
-            # still looks pending: the session is the only place that shows it.
-            # (A pending row with no session is left out by the query above.)
-            session_id = payment.checkout_session_id
+        no_provider_id = payment.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX)
+        # A Checkout attempt whose checkout.session.completed never arrived
+        # still looks pending: the session is the only place that shows it.
+        session_id = payment.checkout_session_id if no_provider_id else None
         snapshot = snapshot_payment(payment)
         # End the read transaction: no connection waits on the provider.
         db.commit()
         try:
             if session_id is not None:
                 found = _compare_session(provider, session_id, ours_status)
+            elif no_provider_id:
+                found = [Difference(KIND_STATUS, "", ours_status, None)]
             else:
                 intent, refunds = _ask_provider(provider, snapshot.payment_intent_id)
                 found = compare(snapshot, intent, refunds, now=now)

@@ -491,12 +491,12 @@ def test_current_user_is_detached_with_every_column_loaded(client, db_session):
 
     assert inspect(user).detached
     assert user_in_session is False
-    # No column is left to be loaded later - there is no session to load it.
-    assert inspect(user).unloaded == {"addresses", "orders"}
+    # No column is left to be loaded later - there is no session to load it -
+    # but the consent history, which its routes load with a user of their own.
+    assert inspect(user).unloaded == {"addresses", "orders", "consent_history"}
     assert user.email == "auth.user@example.com"
     assert user.role == UserRole.CLIENT
     assert user.is_active is True
-    assert user.consent_history
 
 
 def test_auth_releases_its_connection_before_the_route_runs(client):

@@ -45,7 +45,10 @@ class User(Base):
     # Callable defaults - see app/models/category.py's `path` column comment:
     # a literal [] would be one list object shared (and mutated together)
     # across every User row that doesn't set this column explicitly.
-    consent_history: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # Deferred: it grows with every change of a consent, and the user is read
+    # on every authenticated request. Code on an AsyncSession that needs it
+    # loads the user with undefer(User.consent_history).
+    consent_history: Mapped[list[Any]] = mapped_column(JSON, default=list, deferred=True)
     data_export_requests: Mapped[list[Any]] = mapped_column(JSON, default=list)
     last_login: Mapped[datetime | None]
     last_activity_date: Mapped[datetime | None] = mapped_column(default=utc_now, onupdate=utc_now)
@@ -59,10 +62,9 @@ class User(Base):
             f"role IN {tuple(r.value for r in UserRole)}",
             name="ck_user_role"
         ),
-        Index('idx_user_email_verified', 'is_email_verified'),
+        # None on last_login: with an index on it every login would have to
+        # write to all of them (no heap-only update).
         Index('idx_user_role', 'role'),
-        Index('idx_user_gdpr', 'gdpr_consent', 'privacy_policy_accepted', 'data_deletion_requested'),
-        Index('idx_user_activity', 'last_login', 'last_activity_date', 'is_active'),
         # One account per mailbox, whatever the case: ix_users_email above
         # is case-sensitive, and "Case@x.com" next to "case@x.com" were two
         # accounts. Created by migration 3f6c2a9d1b7e, which first refuses

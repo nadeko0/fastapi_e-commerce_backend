@@ -159,7 +159,9 @@ def test_payment_windows_hold_to_the_minute_across_awkward_instants(
         assert second.status_code == 200, second.text
         clock.move_to(start + stale - timedelta(seconds=1))
 
-        # The customer completes 3D Secure at Stripe.
+        # The customer completes 3D Secure at Stripe, for the second attempt:
+        # starting it closed the first.
+        attempt = shop.payments(order["id"])[1]
         StripePaymentProvider().confirm_payment_intent(
             attempt.payment_intent_id, return_url="https://shop.test/return")
         # A webhook signed just inside the tolerance is accepted, one signed
@@ -181,7 +183,7 @@ def test_payment_windows_hold_to_the_minute_across_awkward_instants(
         refund = shop.refund(admin, order["id"], amount="4.00")
         assert refund.status_code == 200, refund.text
         assert payment_rows(shop, order["id"]) == [
-            ("succeeded", 1000, 400, "USD", False), ("requires_action", 1000, 0, "USD", False)]
+            ("requires_action", 1000, 0, "USD", False), ("succeeded", 1000, 400, "USD", False)]
 
         # An unpaid order expires UNPAID_ORDER_EXPIRE_MINUTES after it was
         # placed: not a second before, and at the next run after.

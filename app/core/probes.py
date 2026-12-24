@@ -17,12 +17,15 @@ The body format is deliberately not application/health+json
 became a standard, so a plain small JSON object is used. The probes are
 public, so bodies carry no version, environment or error text.
 
-All three answer GET and HEAD, and are never cached (RFC 9111 5.2.2.5,
-no-store): a cached 200 would hide an outage from the monitor.
+All three answer GET and HEAD, and are never cached by a client or a proxy
+(RFC 9111 5.2.2.5, no-store): a cached 200 would hide an outage from the
+monitor. The process itself reuses the result of a check for a second
+(dependencies_up).
 """
 
 import asyncio
 import logging
+import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -41,6 +44,9 @@ logger = logging.getLogger(__name__)
 # must itself answer well inside the orchestrator's own probe timeout.
 READINESS_TIMEOUT_SECONDS = 2.0
 RETRY_AFTER_SECONDS = 5
+# The probes are public and not rate limited. Without this each request was a
+# query and a pooled connection, at no cost to the caller.
+CHECK_REUSED_FOR_SECONDS = 1.0
 
 # Exempt from rate limiting and the in-flight limit: a probe answered 429/503
 # under load gets the container restarted or pulled from rotation.
@@ -104,13 +110,37 @@ async def database_is_up(limit_seconds: float | None = None) -> bool:
     # time (tests point it at their own database). The synchronous engine
     # used here before blocked the event loop, and with it every other
     # request on this worker, for the whole round trip.
-    try:
-        async with asyncio.timeout(limit_seconds), database.AsyncSessionLocal() as session:
+    async def ask() -> None:
+        async with database.AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
+
+    # Not asyncio.timeout: it waits until the cancelled query has ended, and
+    # psycopg takes up to 10 seconds for that when the server does not answer
+    # (it asks the server to cancel, then waits for the reply).
+    query = asyncio.create_task(ask())
+    try:
+        done, _ = await asyncio.wait({query}, timeout=limit_seconds)
+        if not done:
+            raise TimeoutError
+        query.result()
     except (SQLAlchemyError, OSError, TimeoutError) as e:
         logger.error("Database health check failed: %r", e)
         return False
+    finally:
+        if not query.done():
+            _abandoned_queries.add(query)  # the event loop keeps only a weak reference
+            query.add_done_callback(_forget_query)
+            query.cancel()
     return True
+
+
+_abandoned_queries: set[asyncio.Task[None]] = set()
+
+
+def _forget_query(query: asyncio.Task[None]) -> None:
+    _abandoned_queries.discard(query)
+    if not query.cancelled():
+        query.exception()  # read, or asyncio logs it as never retrieved
 
 
 async def redis_is_up(limit_seconds: float | None = None) -> bool:
@@ -122,6 +152,23 @@ async def redis_is_up(limit_seconds: float | None = None) -> bool:
         logger.error("Redis health check failed: %r", e)
         return False
     return True
+
+
+_last_check: tuple[float, bool, bool] | None = None
+
+
+async def dependencies_up() -> tuple[bool, bool]:
+    """Whether the database and Redis answer, asked at most about once in
+    CHECK_REUSED_FOR_SECONDS per process."""
+    global _last_check
+    now = time.monotonic()
+    if _last_check is None or now - _last_check[0] >= CHECK_REUSED_FOR_SECONDS:
+        # Together, so that one that hangs does not add its timeout to the other's.
+        database_up, redis_up = await asyncio.gather(
+            database_is_up(READINESS_TIMEOUT_SECONDS), redis_is_up(READINESS_TIMEOUT_SECONDS)
+        )
+        _last_check = (now, database_up, redis_up)
+    return _last_check[1:]
 
 
 def probe_response(request: Request, content: dict[str, Any], status_code: int = 200, headers: dict[str, Any] | None = None) -> Response:
@@ -150,9 +197,7 @@ async def readiness(request: Request):
     """200 when the database and Redis both answer within a short timeout
     (2 seconds each), 503 with Retry-After: 5 otherwise. Public, never rate
     limited or cached."""
-    database_up, redis_up = await asyncio.gather(
-        database_is_up(READINESS_TIMEOUT_SECONDS), redis_is_up(READINESS_TIMEOUT_SECONDS)
-    )
+    database_up, redis_up = await dependencies_up()
     ready = database_up and redis_up
     body = {
         "status": "ok" if ready else "fail",

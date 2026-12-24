@@ -84,6 +84,20 @@ class Payment(Base):
     # (app/services/reconciliation.py); NULL: never. Each run takes the
     # least recently compared first.
     reconciled_at: Mapped[datetime | None]
+    # When an attempt whose outcome was unknown was last sent to the provider
+    # again; NULL: never.
+    retried_at: Mapped[datetime | None]
+
+    @hybrid_property
+    def last_sent_at(self) -> datetime:
+        """When the attempt was last given to the provider: what decides how
+        long it keeps another attempt for the order from starting."""
+        return self.retried_at or self.created_at
+
+    @last_sent_at.inplace.expression
+    @classmethod
+    def _last_sent_at_expression(cls) -> ColumnElement[datetime]:
+        return func.coalesce(cls.retried_at, cls.created_at)
 
     @hybrid_property
     def review_open(self) -> bool:
@@ -129,10 +143,10 @@ class Payment(Base):
         CheckConstraint("amount_refunded <= amount", name="ck_payment_refunded_within_amount"),
         # Not ck_payment_status: that is the name of orders.payment_status's.
         CheckConstraint(f"status IN {PAYMENT_STATUSES}", name="ck_payment_attempt_status"),
+        # Also the index of the lookups by order_id.
         UniqueConstraint(
             "order_id", "idempotency_key", name="uix_payment_order_idempotency_key"
         ),
-        Index("idx_payment_order_id", "order_id"),
     )
 
 
@@ -180,8 +194,9 @@ class WebhookEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     event_id: Mapped[str] = mapped_column(unique=True, index=True)
     event_type: Mapped[str]
-    # The event as JSON text (id, type, created, data). NULL only for rows
-    # recorded before events were stored; those are all processed.
+    # The event as JSON text (id, type, created, data). NULL only for
+    # processed ones: applied long ago (drop_old_payloads), or recorded before
+    # events were stored.
     payload: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(default=WEBHOOK_EVENT_RECEIVED)
     # Attempts that did not apply the event (an error, or an event that

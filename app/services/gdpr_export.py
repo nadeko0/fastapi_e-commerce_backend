@@ -61,8 +61,12 @@ def update_export_status(
     """Update the status of an export request on the User row with row locking."""
     user = db.execute(
         select(User).where(User.id == user_id).with_for_update()
+        # The caller's session read the user before the build.
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if user is None:
+    # Inactive: the account was erased while the archive was being built. Its
+    # erasure has already looked for files to delete.
+    if user is None or not user.is_active:
         delete_export_files(request_id)
         return "gone"
 

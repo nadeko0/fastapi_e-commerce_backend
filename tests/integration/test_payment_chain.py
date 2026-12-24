@@ -162,7 +162,7 @@ def test_guest_to_refund_journey(client, shop, outbox, provider_calls, currency,
     # 2. Signs up, verifies the address, logs in: the guest cart is merged.
     tokens = []
     monkeypatch.setattr("app.api.v1.users.auth.send_welcome_email",
-                        lambda email, name, token: tokens.append(token) or True)
+                        lambda email, token: tokens.append(token) or True)
     email = f"journey-{uuid.uuid4().hex[:8]}@example.com"
     registered = visitor.post(f"{USERS}/register", json={
         "email": email, "password": "Str0ngPass1", "full_name": "Journey Buyer",
@@ -253,7 +253,7 @@ def test_guest_to_refund_journey(client, shop, outbox, provider_calls, currency,
     assert payment_rows(shop, order_id) == [
         ("failed", 3225, 0, currency, False), ("succeeded", 3225, 3225, currency, False)]
     assert [c[1:] for c in provider_calls if c[0] == "create_refund"] == [
-        (1000, None), (1000, None), (3000, None), (None, None)]
+        (1000, None), (3000, None), (None, None)]  # the retry asked nothing
     seen = _customer_sees(guest, buyer, order_id)
     assert (seen["status"], seen["payment_status"], seen["total"]) == ("delivered", "refunded", total)
     assert shop.refund(admin, order_id, amount="0.01").status_code == 409

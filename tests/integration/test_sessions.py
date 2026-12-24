@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from freezegun import freeze_time
 from hypothesis import given
 from hypothesis import strategies as st
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.users import password as password_module
 from app.core import security
@@ -373,6 +375,118 @@ def test_logout_with_a_refresh_token_that_is_not_one_still_logs_out(client, refr
     assert client.get(f"{USERS}/me", headers=_bearer(tokens["access_token"])).status_code == 401
 
 
+def _me(client, access_token):
+    return client.get(f"{USERS}/me", headers=_bearer(access_token)).status_code
+
+
+def _logout(client, tokens, **kwargs):
+    return client.post(f"{USERS}/logout", headers=_bearer(tokens["access_token"]), **kwargs)
+
+
+@pytest.mark.parametrize("everywhere", [False, True])
+def test_a_logout_answered_503_can_be_repeated(client, monkeypatch, everywhere):
+    # The access token was revoked first: when the next step failed, the retry
+    # the 503 asks for was a 401 and the refresh token stayed good for days.
+    tokens = _tokens(client)
+    body = {} if everywhere else {"json": {"refresh_token": tokens["refresh_token"]}}
+
+    async def redis_does_not_answer(*args):
+        return False
+
+    with monkeypatch.context() as outage:
+        outage.setattr(
+            security.async_redis_service, "revoke_refresh_family", redis_does_not_answer
+        )
+        outage.setattr(
+            security.async_redis_service, "revoke_user_refresh_families", redis_does_not_answer
+        )
+        assert _logout(client, tokens, **body).status_code == 503
+
+    assert _logout(client, tokens, **body).status_code == 200
+    assert _refresh(client, tokens["refresh_token"]).status_code == 401
+    assert _me(client, tokens["access_token"]) == 401
+
+
+def test_logout_ends_the_earlier_access_tokens_of_the_session_and_no_other(client):
+    first = _tokens(client)
+    second = _refresh(client, first["refresh_token"]).json()
+    other_device = _login(client).json()
+
+    assert _logout(client, second, json={"refresh_token": second["refresh_token"]}).status_code == 200
+
+    # `first` was replaced by the refresh, not expired: a copy of it still worked.
+    assert _me(client, first["access_token"]) == 401
+    assert _me(client, other_device["access_token"]) == 200
+
+
+def test_an_ended_session_leaves_the_list_of_the_users_sessions(client, db_session, fake_redis):
+    # The list only grew: its TTL starts again at every login.
+    _register(client)
+    listed = f"refresh_user:{_user(db_session).id}"
+    logged_out, replayed, current = (_login(client).json() for _ in range(3))
+    assert fake_redis.scard(listed) == 3
+
+    assert _logout(client, logged_out, json={"refresh_token": logged_out["refresh_token"]}).status_code == 200
+    assert _refresh(client, replayed["refresh_token"]).status_code == 200
+    assert _refresh(client, replayed["refresh_token"]).status_code == 401
+
+    assert fake_redis.smembers(listed) == {_claims(current["refresh_token"])["family"]}
+
+
+def test_a_refresh_token_used_twice_ends_the_access_tokens_too(client):
+    first = _tokens(client)
+    second = _refresh(client, first["refresh_token"]).json()
+    assert _me(client, second["access_token"]) == 200
+
+    assert _refresh(client, first["refresh_token"]).status_code == 401
+
+    assert _me(client, second["access_token"]) == 401
+
+
+def test_logout_with_an_unusable_refresh_token_still_ends_the_session(client):
+    # It answered "Logged out successfully" and left the refresh token working.
+    tokens = _tokens(client)
+
+    assert _logout(client, tokens, json={"refresh_token": "garbage"}).status_code == 200
+
+    assert _refresh(client, tokens["refresh_token"]).status_code == 401
+
+
+def test_logout_with_an_empty_refresh_token_is_422(client):
+    tokens = _tokens(client)
+
+    assert _logout(client, tokens, json={"refresh_token": ""}).status_code == 422
+    assert _me(client, tokens["access_token"]) == 200
+
+
+def test_an_access_token_from_before_sessions_were_named_still_works_and_logs_out(
+    client, db_session
+):
+    _register(client)
+    tokens = {"access_token": create_access_token(_user(db_session).id)}
+    assert _me(client, tokens["access_token"]) == 200
+
+    assert _logout(client, tokens, json={"refresh_token": "garbage"}).status_code == 200
+    assert _me(client, tokens["access_token"]) == 401
+
+
+def test_a_database_error_during_refresh_leaves_the_refresh_token_good(client, monkeypatch):
+    # The token was redeemed before the user was read: the client's retry
+    # looked like a stolen token and ended the session.
+    tokens = _tokens(client)
+
+    async def connection_lost(*args, **kwargs):
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    with monkeypatch.context() as outage:
+        outage.setattr(AsyncSession, "scalar", connection_lost)
+        outage.setattr(AsyncSession, "execute", connection_lost)
+        quiet = TestClient(client.app, raise_server_exceptions=False)
+        assert _refresh(quiet, tokens["refresh_token"]).status_code >= 500
+
+    assert _refresh(client, tokens["refresh_token"]).status_code == 200
+
+
 def test_revoking_a_signed_token_without_a_family_is_a_no_op():
     token = jwt.encode(
         {"sub": "1", "type": "refresh", "exp": int(time.time()) + 60},
@@ -471,8 +585,8 @@ def test_a_reset_that_cannot_end_the_old_sessions_says_so_in_the_log(client, db_
     assert reset.status_code == 200, "the password has already changed"
     errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
     assert errors == [
-        f"Password reset of user {user.id}: second watermark not recorded",
-        f"Password reset of user {user.id}: refresh families not revoked",
+        f"New password of user {user.id}: second watermark not recorded",
+        f"New password of user {user.id}: refresh families not revoked",
     ]
 
 
@@ -524,3 +638,30 @@ def test_a_reset_request_for_an_unknown_email_looks_like_any_other(client, monke
     assert known.status_code == unknown.status_code == 200
     assert known.json() == unknown.json()
     assert len(sent) == 1
+
+
+# --- length of the tokens sent ---------------------------------------------
+
+
+def test_a_token_longer_than_any_issued_is_422(client):
+    access = _tokens(client)["access_token"]
+    too_long = "x" * 8193
+
+    for path, field in (
+        ("refresh", "refresh_token"), ("logout", "refresh_token"),
+        ("verify-email", "token"), ("password/reset-token/validate", "token"),
+    ):
+        response = client.post(f"{USERS}/{path}", json={field: too_long}, headers=_bearer(access))
+        assert response.status_code == 422, path
+
+
+def test_the_longest_token_issued_is_accepted(client):
+    # 64 characters before the @ and 253 after are the limits of an address;
+    # a character outside ASCII takes the most room in the token.
+    domain = ".".join(["d" * 61] * 4)
+    email = f"{'я' * 32}@{domain}.com"
+    token = generate_email_verification_token(email)
+
+    response = client.post(f"{USERS}/verify-email", json={"token": token})
+
+    assert response.status_code == 404  # read, and there is no such account

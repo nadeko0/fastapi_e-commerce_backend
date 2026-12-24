@@ -2,18 +2,17 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Query
 from sqlalchemy import func, select
-from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.v1.users._router import router
 from app.core.dependencies import CurrentUser, DbSession
 from app.core.sorting import order_clauses
 from app.models.order import Order
-from app.models.order_items import OrderItem
 from app.schemas.common import (
     PaginationParams,
     sortable_pagination,
 )
 from app.schemas.order import OrderListResponse, OrderResponse
+from app.services.orders import ORDER_RESPONSE_LOADS
 
 ORDER_SORT_COLUMNS = {"id": Order.id, "created_at": Order.created_at, "total_amount": Order.total_amount}
 if TYPE_CHECKING:
@@ -40,17 +39,9 @@ async def get_user_orders(
     )
     assert total is not None, "SELECT count(*) always returns an integer"
 
-    # Eager-load shipping_address (many-to-one) and items->product/variant
-    # (one-to-many): OrderResponse serializes them for every order in the
-    # page (variant_sku reads item.variant), and an AsyncSession cannot
-    # lazy-load them while the response is built.
     orders = (await db.execute(
         select(Order)
-        .options(
-            joinedload(Order.shipping_address),
-            selectinload(Order.items).joinedload(OrderItem.product),
-            selectinload(Order.items).joinedload(OrderItem.variant),
-        )
+        .options(*ORDER_RESPONSE_LOADS)
         .where(Order.user_id == current_user.id)
         .order_by(*order_clauses(
             pagination.sort_by, pagination.sort_order, ORDER_SORT_COLUMNS, Order.id,

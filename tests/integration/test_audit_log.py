@@ -138,3 +138,67 @@ def test_a_data_export_request_is_logged(client, audit_log, export_builds, valid
     [event] = _events(audit_log, "gdpr.export_requested")
     assert event.user_id == user.id
     assert event.request_id == response.json()["request_id"]
+
+
+def test_a_registration_and_a_login_are_logged(client, audit_log, valid_registration_payload):
+    user = _register(client, valid_registration_payload)
+    _register(client, valid_registration_payload)  # the email is taken: no account is made
+    assert [event.user_id for event in _events(audit_log, "user.registered")] == [user.id]
+
+    assert _login(client, user.email, valid_registration_payload["password"]).status_code == 200
+
+    [event] = _events(audit_log, "login.succeeded")
+    assert event.user_id == user.id
+    _no_secrets(audit_log, user.email, valid_registration_payload["password"])
+
+
+def test_a_reset_request_is_logged_with_and_without_an_account(
+    client, audit_log, valid_registration_payload
+):
+    user = _register(client, valid_registration_payload)
+
+    for email in (user.email, "nobody@example.com"):
+        assert client.post(f"{USERS}/password/reset", json={"email": email}).status_code == 200
+
+    events = _events(audit_log, "password.reset_requested")
+    assert [(event.user_id, event.mail_allowed) for event in events] == [(user.id, True), (None, True)]
+    _no_secrets(audit_log, user.email, "nobody@example.com")
+
+
+def test_a_refused_reset_token_is_logged(client, audit_log, valid_registration_payload):
+    user = _register(client, valid_registration_payload)
+    spent = generate_password_reset_token(user.email, "another hash")
+
+    for token in ("made-up", spent):
+        for route, body in (("reset/confirm", {"new_password": "NewStr0ngPass"}), ("reset-token/validate", {})):
+            response = client.post(f"{USERS}/password/{route}", json={"token": token, **body})
+            assert response.status_code == 400
+
+    events = _events(audit_log, "password.reset_refused")
+    assert [event.user_id for event in events] == [None, None, user.id, user.id]
+    assert {event.levelno for event in events} == {logging.WARNING}
+    _no_secrets(audit_log, "made-up", spent)
+
+
+@pytest.mark.parametrize("headers", [{}, {"Stripe-Signature": "t=1,v1=f0f0f0"}], ids=["unsigned", "mis-signed"])
+def test_a_webhook_with_a_bad_signature_is_a_warning(client, audit_log, headers):
+    response = client.post("/api/v1/orders/webhooks/stripe", content=b'{"id": "evt_forged"}', headers=headers)
+
+    assert response.status_code == 400
+    [event] = _events(audit_log, "webhook.signature_refused")
+    assert event.levelno == logging.WARNING
+    _no_secrets(audit_log, "evt_forged", "f0f0f0")
+
+
+def test_a_wrong_password_on_erasure_is_a_login_failed_event(client, audit_log, valid_registration_payload):
+    user = _register(client, valid_registration_payload)
+    token = _login(client, user.email, valid_registration_payload["password"]).json()["access_token"]
+
+    response = client.post(
+        "/api/v1/legal/data-request", json={"request_type": "deletion", "password": "Wr0ngPassword"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+    [event] = _events(audit_log, "login.failed")
+    assert (event.user_id, event.reason) == (user.id, "wrong_password")

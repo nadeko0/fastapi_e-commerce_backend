@@ -3,7 +3,7 @@
 On 2026-10-25 at 01:00 UTC local time in Europe went back one hour (local
 03:00 CEST became 02:00 CET, so 02:00-03:00 happened twice); on 2026-03-29
 it went forward (02:00-03:00 did not happen). The crontab jobs sit at 02:30,
-02:45, 03:00 and 03:15, inside that hour. They are safe only because Celery
+02:45, 03:00, 03:05 and 03:15, inside that hour. They are safe only because Celery
 keeps its schedule in UTC, where nothing changes. These tests fix that
 choice and replay beat, minute by minute, with Celery's own schedule API
 (crontab.is_due) and a frozen clock.
@@ -23,6 +23,7 @@ CRON_JOBS = {
     "cleanup-inactive-accounts": (2, 30),
     "cleanup-expired-retention": (2, 45),
     "cleanup-expired-idempotency-keys": (3, 0),
+    "cleanup-old-stripe-events": (3, 5),
     "check-payment-reconciliation": (3, 15),
 }
 

@@ -12,23 +12,27 @@ of unpaid orders all go through cancel_order_and_restock.
 import logging
 from datetime import timedelta
 
-from sqlalchemy import case, exists, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, or_, select, update
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.clock import utc_now
 from app.core.config import settings
 from app.models.order import Order
+from app.models.order_items import OrderItem
 from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.schemas.common import INT32_MAX
 from app.schemas.order import OrderStatus, PaymentStatus
+from app.services.payment.attempts import (
+    _PENDING_INTENT_ID_PREFIX,
+    _PENDING_ONE_CALL_ID_PREFIX,
+)
 from app.services.payment.exceptions import (
     CardError,
     InvalidRequestError,
     PaymentProviderError,
 )
 from app.services.payment.types import CheckoutSessionStatus, PaymentIntentStatus
-from app.services.reconciliation import PENDING_INTENT_ID_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -54,20 +58,39 @@ PAID_ONLY_STATUSES = frozenset({
 # customer may cancel themselves and what expires.
 UNPAID_PAYMENT_STATUSES = frozenset({PaymentStatus.PENDING, PaymentStatus.FAILED})
 
+# Everything OrderResponse reads off an order: its address, its lines, and
+# each line's product and variant (variant_sku). On an AsyncSession a lazy
+# load raises MissingGreenlet, so every query whose result is serialized
+# carries these options.
+ORDER_RESPONSE_LOADS = (
+    joinedload(Order.shipping_address),
+    selectinload(Order.items).joinedload(OrderItem.product),
+    selectinload(Order.items).joinedload(OrderItem.variant),
+)
+
+
+# Ends the email the GDPR erasure (app/tasks.py) writes over the real one, and
+# is how every later pass knows an erased account: stored, so not to be changed.
+ANONYMISED_EMAIL_DOMAIN = "@deleted.invalid"
+
 
 def is_anonymised_email(email: str | None) -> bool:
     """True if email is an anonymised placeholder created by GDPR erasure."""
     if not email:
         return False
-    return email.endswith("@deleted.invalid")
+    return email.endswith(ANONYMISED_EMAIL_DOMAIN)
 
 
-def product_has_active_variants(product_id: int):
-    """A scalar select: true when the product has an active variant. Such a
-    product is sold by its variants only (a line without variant_id is
-    refused, in the cart and at checkout); the parent's own price and stock
-    are for a product without variants."""
-    return select(exists().where(ProductVariant.product_id == product_id, ProductVariant.is_active))
+def with_active_variants(product_ids):
+    """Select: which of the products have an active variant. Such a product is
+    sold by its variants only (a line without variant_id is refused, in the
+    cart and at checkout); the parent's own price and stock are for a product
+    without variants."""
+    return (
+        select(ProductVariant.product_id)
+        .where(ProductVariant.product_id.in_(product_ids), ProductVariant.is_active)
+        .distinct()
+    )
 
 
 def products_with_cached_stock(lines) -> list[int]:
@@ -95,22 +118,42 @@ def is_unpaid_and_new(order: Order) -> bool:
     return order.status == OrderStatus.NEW and order.payment_status in UNPAID_PAYMENT_STATUSES
 
 
-# A payment attempt whose outcome is not known yet: it may still charge.
+# Payment.status values of an attempt whose outcome is not known yet, which may
+# still charge: the request is still talking to the provider (or died doing
+# so), the customer is in 3D Secure, or a Checkout Session has not been
+# completed or expired. "unknown" is an attempt (/pay or /checkout-session)
+# whose request to the provider timed out: the provider may or may not have
+# carried it out, so it is neither failed nor still running, and only a retry
+# with its own Idempotency-Key settles it.
 LIVE_ATTEMPT_STATUSES = ("processing", "requires_action", "unknown")
 
 
-def has_live_payment_attempt(db: Session, order: Order) -> bool:
-    """True while one of the order's payment attempts can still be paid
-    (an open Checkout Session, 3D Secure, a request whose outcome is
-    unknown) and is younger than CHECKOUT_SESSION_EXPIRE_MINUTES, the
-    lifetime given to the Checkout Session at Stripe. Cancelling such an
-    order would let the customer pay for an order already restocked."""
-    started_after = utc_now() - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES)
+def has_unclosable_payment_attempt(
+    db: Session, order: Order, *, spare_new_sessions: bool = False
+) -> bool:
+    """True while an attempt of the order must be left alone: one sent to the
+    provider less than PAYMENT_ATTEMPT_STALE_AFTER_MINUTES ago (it is being
+    carried out, or the customer is in 3D Secure), or one whose answer never
+    came, so there is no id to close it by, for CHECKOUT_SESSION_EXPIRE_MINUTES.
+    Any other can be closed at the provider (close_attempts_at_provider)
+    before the order is cancelled. An open Checkout Session can be expired at
+    any time: a customer's own cancel does; with `spare_new_sessions` a recent
+    one counts as well, for the expiry sweep, whose customer may be paying."""
+    now = utc_now()
+    recent = Payment.last_sent_at > now - timedelta(
+        minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
+    without_an_answer = and_(
+        Payment.checkout_session_id.is_(None),
+        Payment.payment_intent_id.like(f"{_PENDING_INTENT_ID_PREFIX}%"),
+        Payment.created_at > now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES),
+    )
+    if not spare_new_sessions:
+        recent = and_(recent, Payment.checkout_session_id.is_(None))
     return db.scalars(
         select(Payment.id).where(
             Payment.order_id == order.id,
             Payment.status.in_(LIVE_ATTEMPT_STATUSES),
-            Payment.created_at > started_after,
+            or_(recent, without_an_answer),
         ).limit(1)
     ).first() is not None
 
@@ -118,11 +161,16 @@ def has_live_payment_attempt(db: Session, order: Order) -> bool:
 def open_payment_attempts(
     db: Session, order_id: int, except_payment_id: int | None = None
 ) -> list[tuple[str | None, str]]:
-    """(checkout_session_id, payment_intent_id) of the order's attempts whose
-    outcome is not known yet, for close_attempts_at_provider."""
+    """(checkout_session_id, payment_intent_id) of the order's attempts that
+    can still be paid, for close_attempts_at_provider: those whose outcome is
+    not known yet, and declined ones not known to be closed (they keep their
+    client_secret until then), whose PaymentIntent takes another card."""
     query = select(Payment.checkout_session_id, Payment.payment_intent_id).where(
         Payment.order_id == order_id,
-        Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+        or_(
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            and_(Payment.status == "failed", Payment.client_secret.is_not(None)),
+        ),
     )
     if except_payment_id is not None:
         query = query.where(Payment.id != except_payment_id)
@@ -143,8 +191,15 @@ def close_attempts_at_provider(provider, attempts) -> bool:
         try:
             if session_id:
                 provider.expire_checkout_session(session_id)
-            elif not intent_id.startswith(PENDING_INTENT_ID_PREFIX):
+            elif not intent_id.startswith(_PENDING_INTENT_ID_PREFIX):
                 provider.cancel_payment_intent(intent_id)
+            elif intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX):
+                # Nothing to ask about without an id, yet Stripe may have
+                # charged. Not False: the order would hold its stock for ever.
+                logger.warning(
+                    "Attempt %s never got an answer from the provider and may have been "
+                    "charged; its webhook or the reconciliation reports it", attempt,
+                )
         except (CardError, InvalidRequestError) as e:
             if e.code == "resource_missing":
                 # Unknown to the provider (another account's or mode's keys):
@@ -173,6 +228,33 @@ def close_attempts_at_provider(provider, attempts) -> bool:
             logger.warning("Attempt %s could not be closed: %s", attempt, e)
             closed = False
     return closed
+
+
+def close_leftover_attempts(db: Session, provider) -> None:
+    """Close the attempts still open on orders that are paid or cancelled. The
+    request that settled the order does so after its answer, in the memory of
+    its process: this makes up for one that was lost with it, or that Stripe
+    did not answer. The webhook about the closing ends the attempt; without
+    one it is asked again for a day."""
+    now = utc_now()
+    order_ids = list(db.scalars(
+        select(Payment.order_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            Payment.last_sent_at < now - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES),
+            Payment.last_sent_at > now - timedelta(days=1),
+            or_(
+                Order.status == OrderStatus.CANCELLED,
+                Order.payment_status.in_((PaymentStatus.PAID, PaymentStatus.REFUNDED)),
+            ),
+        )
+        .distinct()
+        .limit(20)
+    ))
+    attempts = [attempt for order_id in order_ids for attempt in open_payment_attempts(db, order_id)]
+    db.commit()  # no transaction is held open while Stripe answers
+    close_attempts_at_provider(provider, attempts)
 
 
 def lock_stock_rows(db: Session, lines) -> None:
@@ -234,6 +316,10 @@ def cancel_order_and_restock(db: Session, order: Order) -> bool:
     counters). Without this, every cancelled order would leak its quantity
     out of stock_quantity forever.
 
+    An order already sent returns nothing: its goods are with the carrier or
+    the customer, and would be sold again while they are not in the shop. An
+    admin puts them back into stock when the parcel is back.
+
     Returns False, changing nothing, when the order cannot be cancelled
     from its current status - in particular when it already is cancelled,
     which is what keeps stock from being returned twice. That check is only
@@ -244,8 +330,11 @@ def cancel_order_and_restock(db: Session, order: Order) -> bool:
     if not is_valid_status_transition(order.status, OrderStatus.CANCELLED):
         return False
 
+    was_sent = order.status == OrderStatus.SENT
     order.status = OrderStatus.CANCELLED
     order.updated_at = utc_now()
+    if was_sent:
+        return True
     # Relative UPDATEs (stock = stock + n), not read-modify-write on the ORM
     # objects: concurrent checkouts decrement the same rows. The rows are
     # locked in the order create_order locks them first.
@@ -266,3 +355,49 @@ def cancel_order_and_restock(db: Session, order: Order) -> bool:
                 .execution_options(synchronize_session=False)
             )
     return True
+
+
+def clear_expired_idempotency_keys(db: Session, batch_size: int = 100) -> int:
+    """
+    Expires the Idempotency-Keys of orders older than IDEMPOTENCY_KEY_TTL_HOURS
+    (draft-ietf-httpapi-idempotency-key-header-09, section 2.3). The key and
+    its fingerprint are set to NULL; the unique index on (user, key) then
+    accepts the same value again, as a new key. Nothing is deleted and
+    updated_at is left as it was (expiring a key is not a change of the order).
+
+    Done by clearing, not by comparing created_at at lookup time, because the
+    unique index would still refuse a second row under the old value.
+
+    Only ORDER keys expire: POST /orders sends nothing to a provider. The key
+    of a payment attempt (/pay, /checkout-session) is never cleared: Stripe
+    keeps keys for at least 24 hours (and may keep them longer, or prune them
+    after 24 hours), so a new local attempt under a cleared key could collide
+    with the unique payment_intent_id; unresolved attempts stop retrying at
+    Stripe after 23 hours in the routes instead. The sweep is daily, so an
+    order key lives up to the TTL plus a day; it is never shorter.
+    Idempotent; commits per batch of `batch_size` rows.
+
+    Returns the number of keys cleared.
+    """
+    cutoff = utc_now() - timedelta(hours=settings.IDEMPOTENCY_KEY_TTL_HOURS)
+    cleared = 0
+    while True:
+        ids = db.execute(
+            select(Order.id).where(
+                Order.idempotency_key.isnot(None),
+                Order.created_at < cutoff,
+            ).order_by(Order.id).limit(batch_size)
+        ).scalars().all()
+        if not ids:
+            break
+        db.execute(
+            update(Order).where(Order.id.in_(ids)).values(
+                idempotency_key=None,
+                idempotency_fingerprint=None,
+                updated_at=Order.updated_at,
+            )
+        )
+        db.commit()
+        cleared += len(ids)
+    logger.info("Idempotency sweep cleared %d expired key(s)", cleared)
+    return cleared

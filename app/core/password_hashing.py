@@ -67,6 +67,11 @@ def get_password_hash(password: str) -> str:
         normalize_password(password).encode("utf-8"), bcrypt.gensalt(rounds=settings.BCRYPT_ROUNDS)
     ).decode("utf-8")
 
+def hash_is_weaker_than_configured(hashed_password: str) -> bool:
+    """Whether the hash was made with fewer rounds than BCRYPT_ROUNDS now asks
+    for ("$2b$10$..." has 10)."""
+    return int(hashed_password.split("$")[2]) < settings.BCRYPT_ROUNDS
+
 # Precomputed once at import time so a login attempt for a nonexistent email
 # still has a syntactically valid bcrypt hash to check against - passing ""
 # or None to bcrypt.checkpw raises ValueError("Invalid salt") rather than

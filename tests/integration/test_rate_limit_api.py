@@ -24,6 +24,7 @@ from app.core.rate_limit import _EXEMPT, _ROUTE_LIMITS, parse_rate
 from app.core.security import generate_password_reset_token
 from app.main import app
 from app.models.user import User
+from app.services.email.logging_provider import LoggingEmailProvider
 
 API = settings.API_V1_STR
 UNLIMITED = "1000000/minute"
@@ -115,6 +116,7 @@ def test_a_429_writes_one_audit_line_with_the_operation_and_limit(
     caller = TestClient(app, client=("203.0.113.7", 50000))
     limits(RATE_LIMIT_DEFAULT="1/minute")
     caplog.set_level(logging.INFO, logger="app.audit")
+    caplog.clear()  # the registration and the login above are events too
 
     assert caller.get(f"{API}/users/me", headers=alice).status_code == 200
     assert caller.get(f"{API}/users/me", headers=alice).status_code == 429
@@ -275,10 +277,10 @@ def test_consent_user_agent_is_stored_truncated(client, valid_registration_paylo
 
     history = client.get(f"{API}/legal/consent-status", headers=headers).json()["consent_history"]
     agents = [entry["user_agent"] for entry in history]
-    # Three registration entries, then the three changes above.
-    assert len(agents) == 6
-    assert agents[:5] == ["A" * 512] * 5
-    assert agents[5] == short_agent
+    # Two registration entries, then the three changes above.
+    assert len(agents) == 5
+    assert agents[:4] == ["A" * 512] * 4
+    assert agents[4] == short_agent
 
 
 def test_auth_routes_are_limited_per_address_whoever_is_named(client, limits):
@@ -384,8 +386,11 @@ def test_requests_are_let_through_when_redis_is_down(
     for _ in range(3):
         assert client.get(f"{API}/categories").status_code == 200
         # An auth route other than login: its per-address limit fails open too.
-        reset = client.post(f"{API}/users/password/reset", json={"email": payload["email"]})
-        assert reset.status_code == 200
+        check = client.post(
+            f"{API}/users/password/reset-token/validate",
+            json={"token": _reset_token_for(payload["email"])},
+        )
+        assert check.status_code == 200
 
 
 def test_login_is_refused_while_its_failure_count_cannot_be_kept(
@@ -488,6 +493,25 @@ def test_spelling_variants_of_an_email_share_the_count(client, limits, valid_reg
 
     for spelling in (payload["email"].upper(), f"  {payload['email']} ", payload["email"].title()):
         assert login(client, spelling, "wrong").status_code == 401
+    assert login(client, payload["email"], payload["password"]).status_code == 429
+
+
+@pytest.mark.parametrize("spelling", [
+    pytest.param("jane.doe@\uff45xample.com", id="full-width letter"),
+    pytest.param("jane.doe@example\u3002com", id="ideographic full stop"),
+    pytest.param("Jane <jane.doe@example.com>", id="display name"),
+])
+def test_every_spelling_that_opens_the_account_is_charged_to_its_one_count(
+    client, limits, valid_registration_payload, spelling
+):
+    # The account was looked up by the canonical domain and the failures were
+    # counted by the text typed: each spelling had fresh guesses at one account.
+    payload = register(client, valid_registration_payload)
+    assert login(client, spelling, payload["password"]).status_code == 200
+
+    limits(RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS="2/15 minutes")
+    assert login(client, spelling, "wrong").status_code == 401
+    assert login(client, spelling, "wrong").status_code == 401
     assert login(client, payload["email"], payload["password"]).status_code == 429
 
 
@@ -600,6 +624,137 @@ def test_a_completed_password_reset_clears_the_backstop_but_not_other_addresses(
 
     assert login(client, payload["email"], "An0therStrongPass").status_code == 200
     assert login(attackers[0], payload["email"], "An0therStrongPass").status_code == 429
+
+
+def _use_up_the_backstop(email, addresses=2):
+    """Failed logins from several addresses, within each one's own lock."""
+    for n in range(addresses):
+        attacker = TestClient(app, client=(f"203.0.113.{n + 1}", 50000))
+        assert login(attacker, email, "wrong").status_code == 401
+
+
+def test_the_backstop_does_not_lock_out_an_address_the_owner_uses(
+    client, limits, valid_registration_payload
+):
+    # Failures from many addresses used to close the login for everybody, the
+    # owner with the right password included, for as long as they were kept up.
+    payload = register(client, valid_registration_payload)
+    limits(
+        RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS="2/15 minutes",
+        RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL="2/hour",
+    )
+    home = TestClient(app, client=("198.51.100.9", 50000))
+    elsewhere = TestClient(app, client=("198.51.100.200", 50000))
+    assert login(home, payload["email"], payload["password"]).status_code == 200
+
+    _use_up_the_backstop(payload["email"])
+
+    assert login(elsewhere, payload["email"], payload["password"]).status_code == 429
+    assert login(home, payload["email"], payload["password"]).status_code == 200
+    # The hard lock still holds there: knowing the address is no way in.
+    assert [login(home, payload["email"], "wrong").status_code for _ in range(3)] == [401, 401, 429]
+
+
+def test_a_password_reset_makes_its_address_one_the_owner_uses(
+    client, limits, valid_registration_payload
+):
+    payload = register(client, valid_registration_payload)
+    limits(RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL="2/hour")
+    _use_up_the_backstop(payload["email"])
+    assert login(client, payload["email"], payload["password"]).status_code == 429
+
+    reset = client.post(
+        f"{API}/users/password/reset/confirm",
+        json={"token": _reset_token_for(payload["email"]), "new_password": "An0therStrongPass"},
+    )
+    assert reset.status_code == 200
+    _use_up_the_backstop(payload["email"])
+
+    assert login(client, payload["email"], "An0therStrongPass").status_code == 200
+
+
+# --- mail, per recipient ------------------------------------------------------------
+
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    """(recipient, subject) of every message handed to the mail provider."""
+    sent = []
+    monkeypatch.setattr(
+        LoggingEmailProvider, "send",
+        lambda self, to_email, subject, *args, **kwargs: sent.append((to_email, subject)) or True,
+    )
+    return sent
+
+
+def _ask_for_reset(client, email):
+    return client.post(f"{API}/users/password/reset", json={"email": email})
+
+
+def test_one_mailbox_gets_a_bounded_number_of_mails(
+    client, limits, mailbox, valid_registration_payload
+):
+    with freeze_time("2026-01-01 00:00:00") as clock:
+        payload = register(client, valid_registration_payload)
+        assert len(mailbox) == 1
+        # From several addresses and in several spellings: the mailbox is one.
+        for n in range(6):
+            caller = TestClient(app, client=(f"203.0.113.{n}", 50000))
+            answer = _ask_for_reset(caller, "Jane.Doe@ｅxample.com" if n % 2 else payload["email"])
+            assert answer.status_code == 200
+            assert answer.json()["message"].startswith("If the email exists")
+        assert len(mailbox) == 1 + 3
+
+        # Another kind of mail has its own count, or a stranger's registrations
+        # would use up the owner's password resets.
+        for _ in range(5):
+            register(client, payload)
+        assert len(mailbox) == 3 + 3
+
+        clock.tick(15 * 60)
+        _ask_for_reset(client, payload["email"])
+        assert len(mailbox) == 7
+
+
+def test_the_owner_is_told_when_verification_mails_run_out(
+    client, limits, mailbox, valid_registration_payload
+):
+    headers = auth_header(client, valid_registration_payload)
+    mailbox.clear()
+
+    answers = [
+        client.post(f"{API}/users/verify-email/resend", headers=headers) for _ in range(4)
+    ]
+
+    assert [answer.status_code for answer in answers] == [200, 200, 200, 429]
+    assert int(answers[-1].headers["Retry-After"]) > 0
+    assert len(mailbox) == 3
+
+
+def test_no_mail_is_sent_while_its_count_cannot_be_kept(
+    client, limits, mailbox, monkeypatch, valid_registration_payload
+):
+    # Failing open here handed out unlimited mail for as long as Redis was
+    # down, and filling its memory from outside is a way to bring that about.
+    payload = register(client, valid_registration_payload)
+    mailbox.clear()
+
+    def unreachable():
+        raise RedisConnectionError("Redis is down")
+
+    monkeypatch.setattr(rate_limit, "get_async_redis", unreachable)
+
+    reset = _ask_for_reset(client, payload["email"])
+    new = client.post(
+        f"{API}/users/register", json={**valid_registration_payload, "email": "new@example.com"}
+    )
+
+    for refused in (reset, new):
+        assert refused.status_code == 503
+        assert refused.headers["Retry-After"] == "30"
+    assert mailbox == []
+    with TestingSessionLocal() as db:
+        assert db.query(User).filter(User.email == "new@example.com").count() == 0
 
 
 # --- RateLimit-Policy and RateLimit (IETF httpapi ratelimit-headers-11) -----------

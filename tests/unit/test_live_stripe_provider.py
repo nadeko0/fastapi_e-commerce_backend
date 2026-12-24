@@ -324,6 +324,7 @@ def test_create_checkout_session_builds_one_line_for_the_amount(provider, sdk):
     assert create.calls[0][1]["options"] == {"idempotency_key": "checkout-order-7:k"}
     assert create.calls[0][1]["params"] == {
         "mode": "payment",
+        "allowed_payment_method_types": ["card"],
         "line_items": [{"price_data": {"currency": "usd", "unit_amount": 1999,
                                        "product_data": {"name": "Order #7"}},
                         "quantity": 1}],

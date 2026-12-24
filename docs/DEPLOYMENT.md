@@ -232,6 +232,8 @@ Checked with `stripe trigger payment_intent.succeeded`: the api log shows `Strip
 
 The catalog was filled once by a local helper script that is not in this repository (helper scripts are kept out of git, and the image contains only `app/` and `migrations/`). It was copied into the api container's `/tmp`, run there with `PYTHONPATH=/app` and removed. It created 27 categories, products and variants and also an admin and a user with random passwords printed once; those two accounts were deleted afterwards. The demo account was made through the public registration endpoint, and its email was marked verified with one `UPDATE users SET is_email_verified = true WHERE email = '...'` in the db container, because the mail goes to a stub and no confirmation link can arrive.
 
+Since 8.0.0 an account whose email is not confirmed within 30 days of registration, and that has no order, is deleted by the nightly job. On the demo that is every account not marked verified by hand; the query that lists them is in [OPERATIONS.md](OPERATIONS.md#time-dst-and-gdpr-retention).
+
 ## Watching it
 
 ```bash

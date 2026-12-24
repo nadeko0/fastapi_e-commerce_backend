@@ -14,12 +14,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.orders._payment_helpers import (
+    _charged_but_not_applied,
     _ensure_same_request_in_flow,
     _payment_by_key,
     _payment_row_to_response,
     _replay_payment,
 )
 from app.api.v1.orders._payments import (
+    _close_other_attempts,
     _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
@@ -45,8 +47,11 @@ from app.schemas.order import (
     PaymentResponse,
     PaymentStatus,
 )
+from app.services.orders import close_attempts_at_provider
 from app.services.payment.attempts import (
+    _PENDING_CHECKOUT_ID_PREFIX,
     _PENDING_INTENT_ID_PREFIX,
+    _PENDING_NAMED_ID_PREFIX,
     _PENDING_ONE_CALL_ID_PREFIX,
     _decimal_to_cents,
     _is_checkout_attempt,
@@ -61,6 +66,7 @@ from app.services.payment.exceptions import (
 from app.services.payment.order_state import (
     _apply_payment_failure,
     _apply_payment_success,
+    _record_attempt_status,
 )
 from app.services.payment.types import PaymentIntentStatus
 
@@ -137,6 +143,10 @@ async def process_payment(
     unresolved pre-7.1.0 attempts that already hold an unconfirmed
     PaymentIntent id still complete via `:confirm`).
 
+    A user with MAX_FAILED_PAYMENTS_PER_DAY (10 by default) failed attempts
+    within 24 hours, on any order, gets 429 for a new one. A decline does not
+    say why the card was declined.
+
     Payment window: a new attempt (a new key, on this route or on
     /checkout-session) is accepted only within UNPAID_ORDER_EXPIRE_MINUTES
     (30 by default) of the order's `created_at`; after that it is a 409 and
@@ -211,7 +221,7 @@ async def process_payment(
     if existing_payment:
         is_stale_processing = (
             existing_payment.status == "processing"
-            and existing_payment.created_at
+            and existing_payment.last_sent_at
             <= utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
         )
         if is_stale_processing:
@@ -240,15 +250,20 @@ async def process_payment(
     if retried_attempt is not None:
         # Claimed under the order's lock: a second retry of the same key
         # now finds the attempt "processing" and is answered with that,
-        # instead of sending the provider the same request at the same time.
+        # instead of sending the provider the same request at the same time,
+        # and another key finds an attempt in flight again.
         payment_row = retried_attempt
         payment_row.status = "processing"
+        if payment_row.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX):
+            # One whose id is known is only looked up, and another key's
+            # attempt closes it by that id first (_close_other_attempts).
+            payment_row.retried_at = utc_now()
         await db.commit()
     else:
         payment_row = Payment(
             order_id=order.id,
             provider="stripe",
-            payment_intent_id=f"{_PENDING_ONE_CALL_ID_PREFIX}{uuid.uuid4().hex[:24]}",
+            payment_intent_id=f"{_PENDING_NAMED_ID_PREFIX}{uuid.uuid4().hex[:24]}",
             idempotency_key=idempotency_key,
             idempotency_fingerprint=fingerprint,
             amount=amount_cents,
@@ -272,12 +287,15 @@ async def process_payment(
                 return _replay_payment(existing_payment, order)
             raise
 
+    await _close_other_attempts(
+        db, provider, order, payment_row, retried=retried_attempt is not None
+    )
     intent = await _charge(
         db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
     )
 
     return await _answer(
-        db, order, payment_row, payment, intent, background_tasks, current_user.email
+        db, provider, order, payment_row, payment, intent, background_tasks, current_user.email
     )
 
 
@@ -286,6 +304,7 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
     _guard_order_payable(order)
     if retried_attempt is None:
         _guard_payment_window_open(order)
+        await _guard_failed_payments(db, order.user_id)
     else:
         _guard_attempt_retry_window(retried_attempt)
     await db.run_sync(
@@ -301,6 +320,38 @@ async def _check_request(db, order, payment, retried_attempt) -> None:
     _guard_currency_matches_order(payment.currency, order)
 
 
+async def _guard_failed_payments(db, user_id: int) -> None:
+    """429 for a user whose last MAX_FAILED_PAYMENTS_PER_DAY failed /pay
+    attempts, on any of their orders, all fall within 24 hours: card testing
+    (https://docs.stripe.com/disputes/prevention/card-testing)."""
+    day = timedelta(days=1)
+    oldest_counted = await db.scalar(
+        select(Payment.created_at)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            Order.user_id == user_id,
+            Payment.status == "failed",
+            Payment.payment_intent_id.not_like(f"{_PENDING_CHECKOUT_ID_PREFIX}%"),
+            Payment.checkout_session_id.is_(None),
+            Payment.created_at > utc_now() - day,
+        )
+        .order_by(Payment.created_at.desc())
+        .offset(settings.MAX_FAILED_PAYMENTS_PER_DAY - 1)
+        .limit(1)
+    )
+    if oldest_counted is not None:
+        logger.warning("User %s reached the daily limit of failed payments", user_id)
+        raise Problem(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            type=ProblemType.RATE_LIMITED,
+            detail=(
+                "Too many failed payments; try again later, or pay on the "
+                "hosted checkout page (/checkout-session)"
+            ),
+            retry_after=int((oldest_counted + day - utc_now()).total_seconds()) + 1,
+        )
+
+
 async def _dispatch_provider_charge(
     db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key, return_url
 ):
@@ -311,6 +362,9 @@ async def _dispatch_provider_charge(
         # https://docs.stripe.com/api/payment_intents/create,
         # https://docs.stripe.com/api/confirmation_tokens): create and
         # confirm in one request using the attempt's provider idempotency key.
+        metadata = {"order_id": str(order.id)}
+        if payment_row.payment_intent_id.startswith(_PENDING_NAMED_ID_PREFIX):
+            metadata["payment_id"] = str(payment_row.id)
         intent = await run_in_threadpool(
             provider.create_payment_intent,
             amount=amount_cents,
@@ -320,7 +374,7 @@ async def _dispatch_provider_charge(
             confirmation_token=payment.confirmation_token,
             confirm=True,
             return_url=return_url,
-            metadata={"order_id": str(order.id)},
+            metadata=metadata,
         )
         payment_row.payment_intent_id = intent.id
         payment_row.client_secret = intent.client_secret
@@ -367,6 +421,26 @@ async def _dispatch_provider_charge(
     return intent
 
 
+async def _close_declined_intent(db, provider, payment_row) -> None:
+    """
+    A declined PaymentIntent goes back to requires_payment_method and takes
+    another card from whoever holds its client_secret, also after the order
+    was cancelled (https://docs.stripe.com/payments/paymentintents/lifecycle).
+    A retry here is a new attempt, so the old one is cancelled. The
+    client_secret is kept until that worked: it marks an attempt that still
+    has to be closed (open_payment_attempts).
+    """
+    if (
+        payment_row.status == "failed"
+        and payment_row.client_secret
+        and await run_in_threadpool(
+            close_attempts_at_provider, provider, [(None, payment_row.payment_intent_id)]
+        )
+    ):
+        payment_row.client_secret = None
+        await db.commit()
+
+
 async def _charge(
     db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
 ):
@@ -399,8 +473,7 @@ async def _charge(
         # it blocks other attempts meanwhile (_guard_no_attempt_in_flight).
         # Regression test for: a transport failure silently leaving the
         # order half-updated.
-        payment_row.status = "unknown"
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         _log_attempt_left_unknown(e, "pay", payment_row, provider_idempotency_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -409,13 +482,10 @@ async def _charge(
         ) from e
     except IdempotencyError:
         await db.rollback()
-        # Refused before it was carried out: still not settled. The
-        # rollback expired the attempt's row; it is reloaded before it
-        # is written. Fresh attempts as well as retried attempts must
-        # be marked unknown so they do not get stuck as processing.
-        await db.refresh(payment_row)
-        payment_row.status = "unknown"
-        await db.commit()
+        # Refused before it was carried out: still not settled. Fresh
+        # attempts as well as retried attempts must be marked unknown so
+        # they do not get stuck as processing.
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         raise Problem(
             status.HTTP_409_CONFLICT,
             type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
@@ -426,9 +496,8 @@ async def _charge(
         # non-positive amount, or a currency code that isn't a real ISO
         # 4217 code) - the request was never "sent to the processor", so
         # this attempt is a hard failure, not a retryable transport issue.
-        payment_row.status = "failed"
         order.updated_at = utc_now()
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "failed")
         # The provider's wording ("No such PaymentMethod: 'pm_...'") is for
         # developers: logged, and answered in ours.
         logger.warning(
@@ -454,17 +523,24 @@ async def _charge(
         # helper: the order may have been paid by another attempt (a Checkout
         # Session completing) since the guard above read it.
         await db.run_sync(_apply_payment_failure, order, payment_row)
+        await _close_declined_intent(db, provider, payment_row)
+        # The reason ("insufficient funds", "incorrect CVC") would tell a card
+        # tester which stolen card is live: logged, not answered.
+        logger.warning(
+            "Payment %s of order %s was declined (code %s, decline code %s)",
+            payment_row.id, order.id, e.code, e.decline_code,
+        )
         raise Problem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.PAYMENT_DECLINED,
-            detail=e.message,
+            detail="Your card was declined.",
         ) from e
 
     return intent
 
 
 async def _answer(
-    db, order, payment_row, payment, intent, background_tasks, user_email
+    db, provider, order, payment_row, payment, intent, background_tasks, user_email
 ) -> PaymentResponse:
     """Handle the PaymentIntent outcome and build the payment response."""
     if intent.status == PaymentIntentStatus.REQUIRES_ACTION:
@@ -474,8 +550,7 @@ async def _answer(
         # client_secret to complete authentication, after which either a
         # follow-up confirm or the payment_intent.succeeded webhook
         # finalizes it.
-        payment_row.status = "requires_action"
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "requires_action")
         return PaymentResponse(
             order_id=order.id,
             payment_method="stripe",
@@ -506,6 +581,7 @@ async def _answer(
         # Confirmed without an error and still unpaid (requires_payment_method,
         # canceled, ...): a failed attempt, like a decline.
         await db.run_sync(_apply_payment_failure, order, payment_row)
+        await _close_declined_intent(db, provider, payment_row)
         raise Problem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.PAYMENT_DECLINED,
@@ -516,13 +592,7 @@ async def _answer(
         _apply_payment_success, order, payment_row, background_tasks, user_email
     )
     if not applied:
-        raise Problem(
-            status.HTTP_409_CONFLICT,
-            detail=(
-                "The payment was taken but the order could not be completed "
-                "(cancelled or already paid); it has been flagged for a refund"
-            ),
-        )
+        raise _charged_but_not_applied()
 
     return PaymentResponse(
         order_id=order.id,
@@ -534,5 +604,4 @@ async def _answer(
         status=PaymentStatus.PAID,
         created_at=payment_row.created_at,
         transaction_id=intent.id,
-        client_secret=intent.client_secret,
     )

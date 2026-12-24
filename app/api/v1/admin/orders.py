@@ -6,7 +6,6 @@ from fastapi import Depends, HTTPException, Query
 from fastapi import status as http_status
 from pydantic import AwareDatetime, BeforeValidator, Field
 from sqlalchemy import desc, func, or_, select
-from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.v1.admin._router import router
 from app.core.clock import as_utc, utc_now
@@ -25,6 +24,8 @@ from app.schemas.order import (
     OrderStatus,
     PaymentStatus,
 )
+from app.services.orders import ORDER_RESPONSE_LOADS
+from app.services.payment.attempts import _cents_to_decimal
 
 
 def _cents(value) -> Decimal:
@@ -130,21 +131,8 @@ async def list_orders(
     inclusive, and must carry a UTC offset (a date without one is a 422).
     `page` starts at 1; `size` is 1 to 100 (20 by default)."""
 
-    # Eager-load shipping_address (many-to-one) with joinedload and items
-    # -> product (one-to-many) with selectinload: OrderResponse serializes
-    # both for every order in the page, so without this each row would
-    # trigger its own lazy-load queries (N+1) for shipping_address and for
-    # each item's product.
-    # OrderResponse also reads each item's variant (variant_sku), which is
-    # loaded here too: no lazy load is possible under asyncio. The total is
-    # counted from the same filters, without the eager loading.
-    query = select(Order).options(
-        joinedload(Order.shipping_address),
-        selectinload(Order.items).options(
-            joinedload(OrderItem.product),
-            joinedload(OrderItem.variant),
-        ),
-    )
+    # The total is counted from the same filters, without the eager loading.
+    query = select(Order).options(*ORDER_RESPONSE_LOADS)
     filters = []
 
 
@@ -242,7 +230,9 @@ async def get_statistics(
     """Retrieve order/revenue statistics and popular products for a time period.
 
     Only orders that are paid and not cancelled, created within the period,
-    are counted. The result is cached for 5 minutes, so it can lag behind
+    are counted. `total_revenue` is what was kept: refunds and lost disputes
+    are taken off. `average_order_value` and the revenue of a product are at
+    the prices ordered, refunds included. The result is cached for 5 minutes, so it can lag behind
     new payments. `popular_products` lists up to 10 products by quantity
     sold."""
 
@@ -272,16 +262,29 @@ async def get_statistics(
     )
 
 
+    order_count, gross, average = (await db.execute(
+        select(func.count(), func.sum(Order.total_amount), func.avg(Order.total_amount))
+        .where(*paid_in_period)
+    )).one()
+    # Of the charge that paid the order; a flagged one was never revenue.
+    paying = (*paid_in_period, Payment.status == "succeeded", ~Payment.requires_manual_review)
+    returned = await db.scalar(
+        select(func.sum(Payment.amount_refunded))
+        .join(Order, Order.id == Payment.order_id).where(*paying)
+    )
+    lost = await db.scalar(
+        select(func.sum(PaymentDispute.amount))
+        .join(Payment, Payment.id == PaymentDispute.payment_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(*paying, PaymentDispute.status == "lost", PaymentDispute.currency == Payment.currency)
+    )
+
     stats: dict[str, Any] = {
         "period": period,
         "currency": settings.STORE_CURRENCY,
-        "order_count": await db.scalar(select(func.count()).select_from(Order).where(*paid_in_period)),
-        "total_revenue": _cents(
-            await db.scalar(select(func.sum(Order.total_amount)).where(*paid_in_period))
-        ),
-        "average_order_value": _cents(
-            await db.scalar(select(func.avg(Order.total_amount)).where(*paid_in_period))
-        ),
+        "order_count": order_count,
+        "total_revenue": _cents(gross) - _cents_to_decimal((returned or 0) + (lost or 0)),
+        "average_order_value": _cents(average),
     }
 
 

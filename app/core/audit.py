@@ -6,9 +6,11 @@ address; the request_id the JSON formatter adds ties the line to the
 access log line of the same request. Failures and suspected attacks are
 WARNING, normal security-relevant changes INFO.
 
-Events: login.failed, refresh.replay, admin.denied, admin.action,
-password.reset, logout, gdpr.export_requested, gdpr.deletion_requested,
-rate_limit.exceeded, payment.fraud_warning.
+Events: user.registered, login.succeeded, login.failed, refresh.replay,
+admin.denied, admin.action, password.reset_requested, password.reset_refused,
+password.reset, password.changed, logout, gdpr.export_requested,
+gdpr.deletion_requested, rate_limit.exceeded, payment.fraud_warning,
+webhook.signature_refused.
 """
 
 import logging

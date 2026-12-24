@@ -45,10 +45,10 @@ TEMPLATE_CONTEXTS = {
         "generated_at": "2026-01-01 00:00:00 UTC",
     },
     "welcome.html": {
-        "project_name": "Shop",
-        "full_name": XSS_PAYLOAD,
+        "project_name": XSS_PAYLOAD,
         "verification_link": "https://shop.example.com/verify-email?token=tok",
         "expire_hours": 24,
+        "unverified_days": 30,
     },
     "account_exists.html": {
         "project_name": XSS_PAYLOAD,
@@ -62,6 +62,10 @@ TEMPLATE_CONTEXTS = {
         "reset_link": "https://shop.example.com/reset-password?token=tok",
         "expire_minutes": 30,
         "project_name": XSS_PAYLOAD,
+    },
+    "password_changed.html": {
+        "project_name": XSS_PAYLOAD,
+        "changed_at": "2026-01-01 00:00:00 UTC",
     },
     "gdpr_deletion_confirmation.html": {
         "request_id": XSS_PAYLOAD,

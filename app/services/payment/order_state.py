@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
@@ -19,6 +20,7 @@ from app.services.orders import (
 )
 from app.services.payment import get_payment_provider
 from app.services.payment.attempts import _decimal_to_cents
+from app.services.payment.refund_ledger import _settle_refunds
 
 # The name the code logged under before it moved: log filters and alerts keep matching.
 logger = logging.getLogger("app.api.v1.orders")
@@ -63,6 +65,7 @@ def _apply_payment_success(
     """
     _lock_order_and_reload(db, order, payment_row)
     if payment_row.status == "succeeded":
+        payment_row.client_secret = None  # /pay stores Stripe's answer after the event paid it
         db.commit()
         return True
     if order.status == OrderStatus.CANCELLED:
@@ -75,13 +78,24 @@ def _apply_payment_success(
         return False
 
     payment_row.status = "succeeded"
+    payment_row.client_secret = None  # only a browser finishing the payment needs it
     order.payment_status = PaymentStatus.PAID
-    if _is_valid_status_transition(OrderStatus(order.status), OrderStatus.CONFIRMED):
+    # A refund or a lost dispute may have been recorded before this success:
+    # Stripe does not deliver events in order.
+    _settle_refunds(db, order, payment_row)
+    returned = order.payment_status == PaymentStatus.REFUNDED
+    if not returned and _is_valid_status_transition(OrderStatus(order.status), OrderStatus.CONFIRMED):
         order.status = OrderStatus.CONFIRMED
     order.updated_at = utc_now()
     db.commit()
 
-    if not is_anonymised_email(notify_email):
+    if returned:
+        logger.warning(
+            "Payment %s of order %s was returned in full before its success was "
+            "applied: the order is not confirmed, cancel it to release its stock",
+            payment_row.id, order.id,
+        )
+    elif not is_anonymised_email(notify_email):
         background_tasks.add_task(
             send_payment_received_email,
             notify_email,
@@ -108,13 +122,30 @@ def _lock_order_and_reload(db: Session, order: Order, payment_row: Payment) -> N
     (app/core/database.py), so /pay's copies predate the provider call.
     The lock lasts until the caller's commit. On SQLite (the test suite)
     FOR UPDATE is not emitted at all; there the re-read is what remains.
-    Flushed first, so a change the caller already made (the webhook's
-    backfilled payment_intent_id) is kept rather than discarded by the
-    re-read.
+    Flushed before the re-read, so a change the caller already made (the
+    PaymentIntent id) is kept rather than discarded by it, and after the
+    lock: /pay and the event about its attempt can write the same payments
+    row at once, and taking that row before the order deadlocks with the
+    other one, which takes the order first.
     """
+    db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     db.flush()
     db.refresh(order, with_for_update=True)
     db.refresh(payment_row)
+
+
+def _record_attempt_status(db: Session, order: Order, payment_row: Payment, status: str) -> None:
+    """
+    Record what the provider call of /pay or /checkout-session ended with
+    when that settles nothing for the order (no answer, 3D Secure, a request
+    refused as invalid). A webhook may have settled the attempt while the
+    call was waited on, and that outcome stands: writing "unknown" over it
+    left a paid order without the charge that paid it, so without a refund.
+    """
+    _lock_order_and_reload(db, order, payment_row)
+    if payment_row.status == "processing":
+        payment_row.status = status
+    db.commit()
 
 
 # Order.payment_status values a failed attempt may move the order to FAILED
@@ -178,6 +209,7 @@ def _flag_payment_for_manual_review(db: Session, payment_row: Payment, reason: s
     payment_status are left exactly as they are.
     """
     payment_row.status = "succeeded"
+    payment_row.client_secret = None
     payment_row.requires_manual_review = True
     db.commit()
     logger.warning(

@@ -16,6 +16,7 @@ from app.api.v1 import legal
 LEGAL_DB_ROUTES = {
     "update_user_consent",
     "request_personal_data",
+    "get_consent_status",  # loads the deferred consent_history
 }
 
 
@@ -48,7 +49,7 @@ def test_legal_db_routes_share_the_auth_async_session():
 def test_routes_that_never_touch_the_database_declare_no_db_parameter():
     # (get_async_db still resolves for them through the auth dependency.)
     by_name = {r.endpoint.__name__: r for r in _legal_routes()}
-    for name in ("get_consent_status", "check_data_retention", "download_personal_data"):
+    for name in ("check_data_retention", "download_personal_data"):
         assert "db" not in inspect.signature(by_name[name].endpoint).parameters, name
 
 

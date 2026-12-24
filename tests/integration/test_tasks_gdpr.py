@@ -561,6 +561,8 @@ def _make_order_for_user(
         currency="USD",
         status=status,
         payment_status=PaymentStatus.PAID,
+        ship_to_name="Erased Buyer",
+        ship_to_phone="+15550001111",
         ship_to_street=street,
         ship_to_city="Town",
         ship_to_state="NY",
@@ -613,7 +615,7 @@ def test_purge_emails_retained_record_categories_in_completion_notice(db_session
     to_email, _, html_content = outbox[0]
     assert to_email == "notice@example.com"
     assert "Accounting and invoice records required by statutory retention obligations" in html_content
-    assert "Shipping address snapshots of active orders or open disputes" in html_content
+    assert "Name, phone and shipping address on active orders or orders with an open dispute" in html_content
 
 
 def test_open_dispute_on_one_order_does_not_block_scrubbing_other_orders(db_session):
@@ -683,6 +685,28 @@ def test_scrub_leaves_non_erased_customers_delivered_orders_untouched(db_session
     assert reloaded_active.ship_to_street == "77 Active Ave"
     assert reloaded_active.ship_to_delivery_phone == "+15559990000"
     assert db_session.get(Order, erased_order.id).ship_to_street == "REDACTED"
+
+
+def test_the_recipient_of_an_erased_account_stays_only_on_an_order_still_to_be_delivered(db_session):
+    delivered, paid = (
+        _make_order_for_user(
+            db_session,
+            _make_deletion_requested_user(
+                db_session,
+                f"{status.value}@example.com",
+                days_since_request=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1,
+            ),
+            status=status,
+        )
+        for status in (OrderStatus.DELIVERED, OrderStatus.CONFIRMED)
+    )
+
+    assert purge_expired_deletion_requests(db_session) == 2
+
+    db_session.expire_all()
+    delivered, paid = db_session.get(Order, delivered.id), db_session.get(Order, paid.id)
+    assert (delivered.ship_to_name, delivered.ship_to_phone) == (None, None)
+    assert (paid.ship_to_name, paid.ship_to_phone) == ("Erased Buyer", "+15550001111")
 
 
 def test_scrub_clears_delivery_phone_and_instructions(db_session):

@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 import redis
+from freezegun import freeze_time
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -55,6 +56,7 @@ def test_only_a_degraded_health_check_is_logged(client, monkeypatch, caplog):
         return False
 
     monkeypatch.setattr(probes_module, "redis_is_up", _down)
+    monkeypatch.setattr(probes_module, "_last_check", None)  # as a second later
     client.get("/health")
     assert [r.levelname for r in health_lines()] == ["WARNING"]
 
@@ -257,6 +259,26 @@ def test_database_check_answers_down_when_the_database_hangs(monkeypatch):
     assert asyncio.run(
         asyncio.wait_for(probes_module.database_is_up(0.05), timeout=1.0)
     ) is False
+
+
+def test_repeated_probes_ask_the_dependencies_once_a_second(client, monkeypatch):
+    asked = []
+    ask_database = probes_module.database_is_up
+
+    async def counting(*args):
+        asked.append(args)
+        return await ask_database(*args)
+
+    monkeypatch.setattr(probes_module, "database_is_up", counting)
+
+    with freeze_time("2026-03-01 12:00:00") as clock:
+        assert {client.get(path).status_code for path in ("/health", "/readyz") * 10} == {200}
+        assert len(asked) == 1
+
+        _break_database(monkeypatch)
+        clock.tick(probes_module.CHECK_REUSED_FOR_SECONDS)
+        assert client.get("/readyz").status_code == 503
+        assert len(asked) == 2
 
 
 def test_probes_are_not_rate_limited(client, monkeypatch, fake_redis):

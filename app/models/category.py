@@ -34,9 +34,7 @@ class Category(Base):
 
     products: Mapped[list["Product"]] = relationship(back_populates="category", cascade="all, delete-orphan")
     __table_args__ = (
-        Index('idx_category_path', 'path'),
         Index('idx_category_parent', 'parent_id'),
-        Index('idx_category_level', 'level'),
     )
 
     def __repr__(self):

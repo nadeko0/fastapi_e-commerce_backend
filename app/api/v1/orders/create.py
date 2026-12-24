@@ -1,6 +1,8 @@
 import logging
+from collections import Counter
+from datetime import timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import (
     BackgroundTasks,
@@ -23,6 +25,7 @@ from app.api.v1.orders._create import (
     _order_by_idempotency_key,
 )
 from app.api.v1.orders._router import router
+from app.core.clock import utc_now
 from app.core.config import settings
 from app.core.currencies import MINIMUM_CHARGE
 from app.core.dependencies import Cache, CurrentUser, DbSession
@@ -38,7 +41,7 @@ from app.models.order import Order
 from app.models.order_items import OrderItem
 from app.models.product import Product, ProductVariant
 from app.models.user import User
-from app.schemas.common import CartItem, cart_unit_price
+from app.schemas.common import Cart, CartItem, cart_unit_price
 from app.schemas.order import (
     ORDER_TOTAL_MAX,
     OrderCreate,
@@ -50,8 +53,8 @@ from app.services.email import send_order_received_email
 from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     lock_stock_rows,
-    product_has_active_variants,
     products_with_cached_stock,
+    with_active_variants,
 )
 
 # The name the module had before the orders package split: log filters and
@@ -74,9 +77,11 @@ logger = logging.getLogger("app.api.v1.orders")
         403: {"description": "Email verification required before placing orders"},
         404: {"description": "Shipping address not found (it must be an active address of the current user)"},
         409: {"description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product "
-                             "with variants was added without a variant, or the user already holds "
-                             "MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel "
-                             "one first"},
+                             "with variants was added without a variant, the cart has already been "
+                             "ordered (another request got there first), or the user already holds "
+                             "MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders, or would hold more "
+                             "than MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units of a product in them: "
+                             "pay for or cancel one first"},
         422: {"description": "The key was already used with a different shipping_address_id, "
                              "or the order total is above 21,474,836.47 or below the payment "
                              "provider's minimum charge for the store currency (MINIMUM_CHARGE: "
@@ -119,7 +124,9 @@ async def create_order(
     21,474,836.47 and must reach the payment provider's minimum charge for
     the store currency (0.50 for USD, 0.50 EUR, 0.30 GBP and others). A user
     can hold at most MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid
-    orders. An unpaid order is cancelled, and its stock returned,
+    orders, with at most MAX_UNPAID_UNITS_PER_PRODUCT (20 by default) units
+    of one product in them, and gets 429 once MAX_LAPSED_ORDERS_PER_DAY (10
+    by default) orders placed within 24 hours were cancelled unpaid. An unpaid order is cancelled, and its stock returned,
     UNPAID_ORDER_EXPIRE_MINUTES (30 by default) after it was placed. This
     route is limited per user by RATE_LIMIT_CHECKOUT (10/minute by default).
     """
@@ -141,16 +148,7 @@ async def create_order(
         ensure_same_request(existing.idempotency_fingerprint, fingerprint)
         return _created_order(request, response, existing)
 
-    # One order placement per user at a time, until this transaction ends:
-    # requests with different keys used to read the same cart and the same
-    # count of unpaid orders, and each placed an order (eight orders from one
-    # cart, past the cap). A short window stays between the first request's
-    # commit and its emptying of the cart in Redis. FOR NO KEY UPDATE: the
-    # foreign-key checks of rows referencing the user (FOR KEY SHARE) are
-    # not held up.
-    await db.execute(
-        select(User.id).where(User.id == current_user.id).with_for_update(key_share=True)
-    )
+    await db.commit()  # no transaction stays open while Redis is asked
     try:
         cart = await redis.get_cart(current_user.id)
     except RedisError as e:
@@ -172,7 +170,42 @@ async def create_order(
             detail="Cart is empty"
         )
 
+    # One order placement per user at a time, until this transaction ends:
+    # requests with different keys used to read the same cart and the same
+    # count of unpaid orders, and each placed an order (eight orders from one
+    # cart, past the cap). FOR NO KEY UPDATE: the foreign-key checks of rows
+    # referencing the user (FOR KEY SHARE) are not held up.
+    if not await db.scalar(
+        select(User.is_active).where(User.id == current_user.id).with_for_update(key_share=True)
+    ):
+        # Erased or switched off since the request was authenticated.
+        raise Problem(
+            status.HTTP_403_FORBIDDEN, type=ProblemType.ACCOUNT_INACTIVE, detail="Inactive user",
+        )
+
+    # The request that held the lock before may have ordered this very cart:
+    # it empties it in Redis only after its commit.
+    ordered = await db.scalar(
+        select(Order.idempotency_key).where(
+            Order.user_id == current_user.id,
+            Order.cart_updated_at == cart.updated_at,
+            Order.status != OrderStatus.CANCELLED,
+        ).limit(1)
+    )
+    if ordered == idempotency_key:
+        existing = await _order_by_idempotency_key(db, current_user.id, idempotency_key)
+        assert existing is not None, "the key was just read from the user's order"
+        ensure_same_request(existing.idempotency_fingerprint, fingerprint)
+        return _created_order(request, response, existing)
+    if ordered is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This cart has already been ordered; change it to place another order",
+        )
+
     await _check_pending_order_limit(db, current_user.id)
+    await _check_lapsed_order_limit(db, current_user.id)
+    await _check_units_held(db, current_user.id, cart)
 
     address = await _shipping_address(db, current_user.id, shipping_address_id)
 
@@ -181,6 +214,8 @@ async def create_order(
         status=OrderStatus.NEW,
         payment_status=PaymentStatus.PENDING,
         shipping_address_id=shipping_address_id,
+        ship_to_name=current_user.full_name,
+        ship_to_phone=current_user.phone,
         ship_to_street=address.street,
         ship_to_city=address.city,
         ship_to_state=address.state,
@@ -191,6 +226,7 @@ async def create_order(
         ship_to_delivery_instructions=address.delivery_instructions,
         idempotency_key=idempotency_key,
         idempotency_fingerprint=fingerprint,
+        cart_updated_at=cart.updated_at,
         total_amount=Decimal('0.00'),
         currency=settings.STORE_CURRENCY,
     )
@@ -233,9 +269,10 @@ async def create_order(
         lock_stock_rows, [(item.product_id, item.variant_id) for item in cart.items.values()]
     )
 
+    sold = await _load_sold(db, list(cart.items.values()))
     total_amount = Decimal('0.00')
     for item in cart.items.values():
-        total_amount += await _add_order_line(db, order, item)
+        total_amount += await _add_order_line(db, order, item, sold)
 
     await _check_order_total(db, order, total_amount)
     order.total_amount = total_amount
@@ -257,8 +294,9 @@ async def create_order(
     # The order is already committed, so a Redis failure cannot fail the
     # request - but the ordered lines are then still in the cart. A retry of
     # this request carries the same Idempotency-Key and gets this order
-    # back; a deliberate new checkout would order them again. Logged with
-    # the order id so that case can be found.
+    # back; a new checkout is refused until the cart is changed, and then
+    # orders what is still in it. Logged with the order id so that case can
+    # be found.
     if not await redis.remove_ordered_items_atomic(current_user.id, cart):
         logger.error(
             "Order %s committed but its items could not be removed from user %s's cart",
@@ -311,6 +349,62 @@ async def _check_pending_order_limit(db: AsyncSession, user_id: int) -> None:
         )
 
 
+async def _check_lapsed_order_limit(db: AsyncSession, user_id: int) -> None:
+    """429 for a user with MAX_LAPSED_ORDERS_PER_DAY orders placed within 24
+    hours that were cancelled unpaid, by the expiry or by the user."""
+    day = timedelta(days=1)
+    oldest_counted = await db.scalar(
+        select(Order.created_at)
+        .where(
+            Order.user_id == user_id,
+            Order.status == OrderStatus.CANCELLED,
+            Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
+            Order.created_at > utc_now() - day,
+        )
+        .order_by(Order.created_at.desc())
+        .offset(settings.MAX_LAPSED_ORDERS_PER_DAY - 1)
+        .limit(1)
+    )
+    if oldest_counted is not None:
+        raise Problem(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            type=ProblemType.RATE_LIMITED,
+            detail="Too many orders were placed and not paid; try again later",
+            retry_after=int((oldest_counted + day - utc_now()).total_seconds()) + 1,
+        )
+
+
+async def _check_units_held(db: AsyncSession, user_id: int, cart: Cart) -> None:
+    """409 when this cart would leave the user holding more than
+    MAX_UNPAID_UNITS_PER_PRODUCT units of a product in unpaid orders."""
+    units: Counter[int] = Counter()
+    for item in cart.items.values():
+        units[item.product_id] += item.quantity
+    held = await db.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(
+            Order.user_id == user_id,
+            Order.status == OrderStatus.NEW,
+            Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
+            OrderItem.product_id.in_(list(units)),
+        )
+        .group_by(OrderItem.product_id)
+    )
+    for product_id, quantity in held:
+        units[product_id] += quantity
+    limit = settings.MAX_UNPAID_UNITS_PER_PRODUCT
+    for product_id, quantity in units.items():
+        if quantity > limit:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"At most {limit} units of product {product_id} can be in unpaid "
+                    "orders at once: order fewer, or pay for the earlier orders first"
+                ),
+            )
+
+
 async def _shipping_address(db: AsyncSession, user_id: int, shipping_address_id: int) -> Address:
     """Look up an active shipping address for the user."""
     # Queried through this route's session, not read off
@@ -334,11 +428,30 @@ async def _shipping_address(db: AsyncSession, user_id: int, shipping_address_id:
     return address
 
 
-async def _add_order_line(db: AsyncSession, order: Order, item: CartItem) -> Decimal:
+class _Sold(NamedTuple):
+    products: dict[int, Product]
+    variants: dict[int, ProductVariant]
+    # The products that are sold by their variants only.
+    by_variant_only: set[int]
+
+
+async def _load_sold(db: AsyncSession, items: list[CartItem]) -> _Sold:
+    """Everything the lines of an order read, in one query each and not one
+    per line: the stock rows are locked meanwhile."""
+    product_ids = {item.product_id for item in items}
+    variant_ids = {item.variant_id for item in items if item.variant_id is not None}
+    products = await db.scalars(select(Product).where(Product.id.in_(product_ids)))
+    variants = await db.scalars(select(ProductVariant).where(ProductVariant.id.in_(variant_ids)))
+    return _Sold(
+        products={product.id: product for product in products},
+        variants={variant.id: variant for variant in variants},
+        by_variant_only=set(await db.scalars(with_active_variants(product_ids))),
+    )
+
+
+async def _add_order_line(db: AsyncSession, order: Order, item: CartItem, sold: _Sold) -> Decimal:
     """Process a single cart item, decrement stock, and add order item."""
-    product = (await db.execute(
-        select(Product).where(Product.id == item.product_id).limit(1)
-    )).scalars().first()
+    product = sold.products.get(item.product_id)
     # is_active is re-checked here, for product and variant alike, and
     # not only when the line is added: either can be withdrawn from
     # sale while it sits in a cart, and used to be ordered regardless.
@@ -351,19 +464,14 @@ async def _add_order_line(db: AsyncSession, order: Order, item: CartItem) -> Dec
 
     variant = None
     if item.variant_id is not None:
-        variant = (await db.execute(
-            select(ProductVariant).where(
-                ProductVariant.id == item.variant_id,
-                ProductVariant.product_id == item.product_id,
-            ).limit(1)
-        )).scalars().first()
-        if not variant or not variant.is_active:
+        variant = sold.variants.get(item.variant_id)
+        if not variant or variant.product_id != item.product_id or not variant.is_active:
             await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Product {item.product_id} not available in requested quantity"
             )
-    elif await db.scalar(product_has_active_variants(item.product_id)):
+    elif item.product_id in sold.by_variant_only:
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -438,4 +546,12 @@ async def _check_order_total(db: AsyncSession, order: Order, total_amount: Decim
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.VALIDATION_ERROR,
             detail=f"Order total is below the minimum charge of {minimum} {order.currency}",
+        )
+    # A currency without an entry in MINIMUM_CHARGE.
+    if total_amount <= 0:
+        await db.rollback()
+        raise Problem(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            type=ProblemType.VALIDATION_ERROR,
+            detail="Order total must be above zero",
         )

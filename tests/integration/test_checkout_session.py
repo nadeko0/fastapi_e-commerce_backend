@@ -475,6 +475,7 @@ class TestCreateCheckoutSessionEndpoint:
                 setup = _create_verified_buyer_with_order(client, db_session)
                 buyer_id = setup["user"].id
                 order_22h = setup["order"]
+                clock.tick()  # another cart, not the one just ordered
                 address_resp = client.get("/api/v1/users/addresses", headers=setup["headers"])
                 address_id = address_resp.json()["items"][0]["id"]
                 assert client.post(

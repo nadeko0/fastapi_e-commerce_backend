@@ -7,8 +7,8 @@ Software that processes money cannot rely on good intentions or manual smoke tes
 ```mermaid
 flowchart TD
     E2E["E2E Tests (Stripe Test Mode, Stripe CLI, 54 live Stripe cases)"] --> Fuzz["Contract & Fuzz (Schemathesis, Hypothesis State Machines)"]
-    Fuzz --> Integration["Integration Tests (PostgreSQL 18, SQLite WAL, Real Redis, 3,167 cases)"]
-    Integration --> Unit["Unit Tests (Deterministic Mocks, Invariants, 2,989 cases)"]
+    Fuzz --> Integration["Integration Tests (PostgreSQL 18, SQLite WAL, Real Redis, 3,394 cases)"]
+    Integration --> Unit["Unit Tests (Deterministic Mocks, Invariants, 3,068 cases)"]
 ```
 
 1. **Unit Tests:** Fast, isolated tests covering models, services, schema serialization, and money calculations. All external I/O (Stripe, Redis, SMTP) is mocked deterministically.
@@ -118,7 +118,7 @@ uv run pytest tests/ -q -m timing_sensitive --cov=app --cov-append --cov-report=
 
 # Enforce 100% payment layer gate:
 uv run coverage report --fail-under=100 \
-  --include="app/api/v1/orders/*.py,app/services/orders.py,app/services/payment/*.py,app/schemas/order.py,app/models/order.py,app/models/order_items.py,app/models/payment.py,app/models/payment_ledger.py,app/tasks.py,app/services/email/messages.py,app/services/email/templates.py,app/services/stripe_events.py,app/services/stripe_event_redaction.py,app/services/reconciliation.py,app/models/payment_discrepancy.py,app/schemas/webhook_event.py" \
+  --include="app/api/v1/orders/*.py,app/api/v1/admin/payments.py,app/services/orders.py,app/services/payment/*.py,app/schemas/order.py,app/models/order.py,app/models/order_items.py,app/models/payment.py,app/models/payment_ledger.py,app/tasks.py,app/services/email/messages.py,app/services/email/templates.py,app/services/stripe_events.py,app/services/stripe_event_redaction.py,app/services/reconciliation.py,app/models/payment_discrepancy.py,app/schemas/webhook_event.py" \
   --omit="app/services/payment/stripe_provider.py"
 ```
 

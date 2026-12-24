@@ -938,6 +938,7 @@ def test_webhook_success_for_cancelled_order_is_flagged_not_applied(client, db_s
 
     payments = _get_payments(db_session, order["id"])
     assert payments[0].requires_manual_review is True
+    assert payments[0].client_secret is None
 
 
 # -- Late failure events never un-pay an order --------------------------------
@@ -1908,7 +1909,8 @@ def test_pay_with_payment_method_token_makes_single_create_call_with_confirm_tru
     assert call["payment_method"] == TOKEN_SUCCESS_DEFAULT
     assert call["confirmation_token"] is None
     assert call["return_url"] == f"{settings.FRONTEND_URL}/checkout/return?order_id={order['id']}"
-    assert call["metadata"] == {"order_id": str(order["id"])}
+    (payment,) = _get_payments(db_session, order["id"])
+    assert call["metadata"] == {"order_id": str(order["id"]), "payment_id": str(payment.id)}
     assert StripePaymentProvider._confirm_calls == []
 
 

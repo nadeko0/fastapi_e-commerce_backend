@@ -21,6 +21,7 @@ from app.api.v1.orders._payment_helpers import (
     _replay_checkout_session,
 )
 from app.api.v1.orders._payments import (
+    _close_other_attempts,
     _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
@@ -56,6 +57,7 @@ from app.services.payment.exceptions import (
     InvalidRequestError,
     PaymentProviderTimeoutError,
 )
+from app.services.payment.order_state import _record_attempt_status
 
 # The name the module had before the orders package split: log filters and
 # alerts keep matching.
@@ -119,8 +121,11 @@ async def create_checkout_session(
     then it is a 409 (payment-attempt-unresolved).
 
     The session expires CHECKOUT_SESSION_EXPIRE_MINUTES (60 by default)
-    after the attempt was created, and until then the customer cannot cancel
-    the order (409). While an attempt is open, a new attempt with another key
+    after the attempt was created. It is closed earlier when the customer
+    cancels the order, or when the order expires unpaid
+    (UNPAID_ORDER_EXPIRE_MINUTES after it was placed), except in the first
+    PAYMENT_ATTEMPT_STALE_AFTER_MINUTES of the session. Cards only, as on
+    /pay. While an attempt is open, a new attempt with another key
     is a 409 for up to PAYMENT_ATTEMPT_STALE_AFTER_MINUTES (5 by default).
     The amount is always the order's total. This route is limited per user by
     RATE_LIMIT_CHECKOUT (10/minute by default).
@@ -167,7 +172,7 @@ async def create_checkout_session(
         if (_is_checkout_attempt(existing_payment)
                 and existing_payment.status == "processing"
                 and not existing_payment.checkout_session_id
-                and existing_payment.created_at <= utc_now() - timedelta(
+                and existing_payment.last_sent_at <= utc_now() - timedelta(
                     minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)):
             existing_payment.status = "unknown"
         if existing_payment.status != "unknown" or not _is_checkout_attempt(existing_payment):
@@ -191,6 +196,7 @@ async def create_checkout_session(
         # same key finds the attempt "processing" and is answered with that.
         payment_row = retried_attempt
         payment_row.status = "processing"
+        payment_row.retried_at = utc_now()
         await db.commit()
     else:
         payment_row = Payment(
@@ -221,8 +227,11 @@ async def create_checkout_session(
             # index can fail this INSERT.
             raise  # pragma: no cover
 
+    await _close_other_attempts(
+        db, provider, order, payment_row, retried=retried_attempt is not None
+    )
     session = await _open_session(
-        db, provider, order, payment_row, retried_attempt, amount_cents,
+        db, provider, order, payment_row, amount_cents,
         provider_idempotency_key, success_url, cancel_url,
     )
 
@@ -248,7 +257,7 @@ async def _check_request(db, order, payload, retried_attempt) -> None:
 
 
 async def _open_session(
-    db, provider, order, payment_row, retried_attempt, amount_cents,
+    db, provider, order, payment_row, amount_cents,
     provider_idempotency_key, success_url, cancel_url,
 ):
     """Create a checkout session with the provider."""
@@ -275,8 +284,7 @@ async def _open_session(
         # order's payment_status/status stay untouched. The row keeps its
         # key, so a retry with the same Idempotency-Key is sent again and
         # settles it, and it blocks other attempts meanwhile.
-        payment_row.status = "unknown"
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         _log_attempt_left_unknown(e, "checkout_session", payment_row, provider_idempotency_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -285,21 +293,16 @@ async def _open_session(
         ) from e
     except IdempotencyError:
         await db.rollback()
-        if retried_attempt is not None:
-            # Refused before it was carried out: still not settled. The
-            # rollback expired the attempt's row; reloaded before written.
-            await db.refresh(payment_row)
-            payment_row.status = "unknown"
-            await db.commit()
+        # Refused before it was carried out: still not settled, as in /pay.
+        await db.run_sync(_record_attempt_status, order, payment_row, "unknown")
         raise Problem(
             status.HTTP_409_CONFLICT,
             type=ProblemType.IDEMPOTENCY_KEY_IN_USE,
             detail="Idempotency key already used with different checkout session parameters",
         ) from None
     except InvalidRequestError as e:
-        payment_row.status = "failed"
         order.updated_at = utc_now()
-        await db.commit()
+        await db.run_sync(_record_attempt_status, order, payment_row, "failed")
         logger.warning(
             "Checkout session for payment %s of order %s refused by the provider as invalid "
             "(code %s): %s",

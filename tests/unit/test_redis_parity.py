@@ -13,6 +13,8 @@ import logging
 
 import fakeredis
 import pytest
+import redis.asyncio
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 
 import app.services.redis_async as redis_async
@@ -351,6 +353,21 @@ def test_mark_once_is_true_only_the_first_time(svc, raw):
     assert svc.mark_once("once:k", 60) is False
 
 
+def test_a_registration_cut_short_leaves_no_key_that_never_expires(svc, raw, monkeypatch):
+    client = redis.asyncio.Redis if svc.is_async else redis.Redis
+    real = client.execute_command
+
+    def lost_at_expire(self, *args, **kwargs):
+        if args[0] == "EXPIRE":
+            raise RedisConnectionError("connection lost")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(client, "execute_command", lost_at_expire)
+    svc.register_refresh_token("j1", 7, "fam", 300)
+
+    assert [key for key in raw.keys("refresh_*") if raw.ttl(key) == -1] == []
+
+
 def test_refresh_token_lifecycle_and_keys(svc, raw):
     assert svc.register_refresh_token("j1", 7, "fam", 300)
     assert svc.register_refresh_token("j2", 7, "fam", 300)
@@ -365,9 +382,9 @@ def test_refresh_token_lifecycle_and_keys(svc, raw):
     assert svc.consume_refresh_token("j1") is None  # replay
     assert svc.consume_refresh_token("never-issued") is None
 
-    assert svc.revoke_refresh_family("fam") is True
+    assert svc.revoke_refresh_family("fam", 7) is True
     assert 0 < raw.ttl("refresh_revoked:fam") <= settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    assert raw.exists("refresh_active:j2", "refresh_family:fam") == 0
+    assert raw.exists("refresh_active:j2", "refresh_family:fam", "refresh_user:7") == 0
 
 
 def test_revoke_user_refresh_families_ends_every_chain(svc, raw):
@@ -415,7 +432,7 @@ def test_category_tree_round_trip_and_invalid_payloads_are_dropped(svc, raw):
     assert svc.get_cached_category_tree() is None
     assert svc.cache_category_tree(tree)
     assert raw.exists("category:tree") == 1
-    assert 0 < raw.ttl("category:tree") <= settings.REDIS_PRODUCT_CACHE_TTL_HOURS * 3600
+    assert 0 < raw.ttl("category:tree") <= 300
     assert svc.get_cached_category_tree() == tree
 
     for bad in ("not json", "[1, 2]"):
@@ -464,7 +481,7 @@ def broken(monkeypatch):
         (lambda s: s.add_to_blacklist("t", 60), False),
         (lambda s: s.mark_once("k", 60), True),  # fail open
         (lambda s: s.register_refresh_token("j", 7, "f", 60), False),
-        (lambda s: s.revoke_refresh_family("f"), False),
+        (lambda s: s.revoke_refresh_family("f", 7), False),
         (lambda s: s.revoke_user_refresh_families(7), False),
         (lambda s: s.cache_product(1, {}), False),
         (

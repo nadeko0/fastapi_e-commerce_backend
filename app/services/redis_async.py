@@ -33,7 +33,6 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -51,10 +50,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Key formats written by AsyncRedisService.add_to_blacklist and .setex
-# (invalidate_tokens_issued_before_now). The readers below must stay in step with them.
+# Key formats written by AsyncRedisService.add_to_blacklist, .revoke_refresh_family
+# and .setex (invalidate_tokens_issued_before_now). The readers below must stay in
+# step with them.
 BLACKLIST_KEY_PREFIX = "blacklist:"
+FAMILY_REVOKED_KEY_PREFIX = "refresh_revoked:"
 PASSWORD_CHANGED_KEY_PREFIX = "pwd_changed:"
+
+# Carts stop growing at this share of Redis's maxmemory. Anyone can fill carts,
+# and they share the instance (noeviction) with the failed-login count, the
+# refresh tokens and the Celery queue: when nothing at all could be written,
+# every login was a 503. The rest is kept for those.
+CART_MEMORY_SHARE = 0.8
 
 class TokenStateUnavailable(Exception):
     """Whether a token has been revoked could not be found out: Redis did not
@@ -131,9 +138,10 @@ async def close_async_redis() -> None:
         await client.aclose()
 
 
-async def is_token_blacklisted(token_id: str) -> bool:
+async def is_token_blacklisted(token_id: str, session: str | None = None) -> bool:
     """Whether the token (`token_id`, from app.core.security._blacklist_id)
-    has been logged out: True or False.
+    has been logged out, itself or with its `session` (the refresh token
+    family it was issued with): True or False. One round trip for both.
 
     If Redis cannot be asked it is neither, and TokenStateUnavailable is
     raised. This used to answer True ("safer to assume blacklisted"), which
@@ -141,8 +149,11 @@ async def is_token_blacklisted(token_id: str) -> bool:
     revoked token, so the caller answered 401 and a client with a good token
     dropped it during a Redis blip. The caller still refuses the request;
     it now says why (503, see get_current_user)."""
+    keys = [f"{BLACKLIST_KEY_PREFIX}{token_id}"]
+    if session is not None:
+        keys.append(f"{FAMILY_REVOKED_KEY_PREFIX}{session}")
     try:
-        return bool(await get_async_redis().exists(f"{BLACKLIST_KEY_PREFIX}{token_id}"))
+        return bool(await get_async_redis().exists(*keys))
     except RedisError as e:
         logger.error("Redis operation failed: is_token_blacklisted: %s", e)
         raise TokenStateUnavailable from e
@@ -261,6 +272,21 @@ class AsyncRedisService:
             self._handle_redis_error(f"_atomic_mutate_cart: {str(e)}")
             return None
 
+    async def _carts_used_their_memory(self) -> bool:
+        try:
+            memory = await self._redis.info("memory")
+        except RedisError:
+            # Not known. If Redis is down, the write that follows says so.
+            return False
+        limit = memory.get("maxmemory", 0)  # 0: no limit is set
+        if not limit or memory["used_memory"] < limit * CART_MEMORY_SHARE:
+            return False
+        logger.error(
+            "Redis memory is over %d%% of maxmemory (%d of %d bytes): nothing is added to carts",
+            CART_MEMORY_SHARE * 100, memory["used_memory"], limit,
+        )
+        return True
+
     async def add_to_cart_atomic(
         self,
         user_id: CartOwnerRef,
@@ -273,6 +299,8 @@ class AsyncRedisService:
         variant_id: int | None = None,
         must_exist: bool = False,
     ) -> Cart | None:
+        if await self._carts_used_their_memory():
+            return None
         mutator = codec.add_mutator(
             product_id, quantity, price, name, image, stock_quantity, variant_id
         )
@@ -391,14 +419,16 @@ class AsyncRedisService:
     ) -> bool:
         try:
             value = json.dumps({"user_id": user_id, "family": family_id})
-            await self._redis.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
             family_key = f"refresh_family:{family_id}"
-            await self._redis.sadd(family_key, jti)
-            await self._redis.expire(family_key, ttl_seconds)
-            # See RedisService.register_refresh_token for this TTL.
             user_key = f"refresh_user:{user_id}"
-            await self._redis.sadd(user_key, family_id)
-            await self._redis.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+            async with self._redis.pipeline(transaction=True) as pipe:
+                pipe.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
+                pipe.sadd(family_key, jti)
+                pipe.expire(family_key, ttl_seconds)
+                # See RedisService.register_refresh_token for this TTL.
+                pipe.sadd(user_key, family_id)
+                pipe.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+                await pipe.execute()
             return True
         except RedisError as e:
             self._handle_redis_error(f"register_refresh_token: {str(e)}")
@@ -423,20 +453,21 @@ class AsyncRedisService:
             # revocation may have read the family's members before the new
             # jti was added to it (revoke_refresh_family). Refused, so the
             # caller revokes the family again, new jti included.
-            if await self._redis.exists(f"refresh_revoked:{payload.get('family')}"):
+            if await self._redis.exists(f"{FAMILY_REVOKED_KEY_PREFIX}{payload.get('family')}"):
                 return None
             return payload
         except RedisError as e:
             self._handle_redis_error(f"consume_refresh_token: {str(e)}")
             raise TokenStateUnavailable from e
 
-    async def revoke_refresh_family(self, family_id: str) -> bool:
+    async def revoke_refresh_family(self, family_id: str, user_id: int | None) -> bool:
         try:
             # Marked first: a rotation that adds a jti to the family after
             # the SMEMBERS below cannot then redeem its old token
-            # (consume_refresh_token), so no token outlives the revocation.
+            # (consume_refresh_token), so no token outlives the revocation. The
+            # mark also ends the access tokens of the family (is_token_blacklisted).
             await self._redis.set(
-                f"refresh_revoked:{family_id}", "1",
+                f"{FAMILY_REVOKED_KEY_PREFIX}{family_id}", "1",
                 ex=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
             )
             family_key = f"refresh_family:{family_id}"
@@ -444,6 +475,7 @@ class AsyncRedisService:
             if members:
                 await self._redis.delete(*[f"refresh_active:{jti}" for jti in members])
             await self._redis.delete(family_key)
+            await self._redis.srem(f"refresh_user:{user_id}", family_id)
             return True
         except RedisError as e:
             self._handle_redis_error(f"revoke_refresh_family: {str(e)}")
@@ -453,7 +485,7 @@ class AsyncRedisService:
         try:
             user_key = f"refresh_user:{user_id}"
             for family_id in cast(set[str], await self._redis.smembers(user_key)):
-                if not await self.revoke_refresh_family(family_id):
+                if not await self.revoke_refresh_family(family_id, user_id):
                     return False
             await self._redis.delete(user_key)
             return True
@@ -477,7 +509,7 @@ class AsyncRedisService:
             result = await self._redis.set(
                 codec.CATEGORY_TREE_KEY,
                 codec.serialize(tree_data),
-                ex=timedelta(hours=settings.REDIS_PRODUCT_CACHE_TTL_HOURS),
+                ex=codec.CATEGORY_TREE_CACHE_TTL,
             )
             if not result:
                 await self._redis.delete(codec.CATEGORY_TREE_KEY)
