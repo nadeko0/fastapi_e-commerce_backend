@@ -56,6 +56,12 @@ logger = logging.getLogger(__name__)
 BLACKLIST_KEY_PREFIX = "blacklist:"
 PASSWORD_CHANGED_KEY_PREFIX = "pwd_changed:"
 
+# Carts stop growing at this share of Redis's maxmemory. Anyone can fill carts,
+# and they share the instance (noeviction) with the failed-login count, the
+# refresh tokens and the Celery queue: when nothing at all could be written,
+# every login was a 503. The rest is kept for those.
+CART_MEMORY_SHARE = 0.8
+
 class TokenStateUnavailable(Exception):
     """Whether a token has been revoked could not be found out: Redis did not
     answer. Not "revoked" and not "not revoked" - the caller decides what to do
@@ -261,6 +267,21 @@ class AsyncRedisService:
             self._handle_redis_error(f"_atomic_mutate_cart: {str(e)}")
             return None
 
+    async def _carts_used_their_memory(self) -> bool:
+        try:
+            memory = await self._redis.info("memory")
+        except RedisError:
+            # Not known. If Redis is down, the write that follows says so.
+            return False
+        limit = memory.get("maxmemory", 0)  # 0: no limit is set
+        if not limit or memory["used_memory"] < limit * CART_MEMORY_SHARE:
+            return False
+        logger.error(
+            "Redis memory is over %d%% of maxmemory (%d of %d bytes): nothing is added to carts",
+            CART_MEMORY_SHARE * 100, memory["used_memory"], limit,
+        )
+        return True
+
     async def add_to_cart_atomic(
         self,
         user_id: CartOwnerRef,
@@ -273,6 +294,8 @@ class AsyncRedisService:
         variant_id: int | None = None,
         must_exist: bool = False,
     ) -> Cart | None:
+        if await self._carts_used_their_memory():
+            return None
         mutator = codec.add_mutator(
             product_id, quantity, price, name, image, stock_quantity, variant_id
         )
