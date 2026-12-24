@@ -712,6 +712,7 @@ def enqueue_stuck_events(db: Session) -> int:
         .order_by(WebhookEvent.updated_at, WebhookEvent.id)
         .limit(settings.STRIPE_EVENT_SWEEP_BATCH)
     ).all()
+    db.commit()  # no transaction is held open while the broker answers
     published = []
     for row_id, event_id in stuck:
         if not enqueue_event(event_id):

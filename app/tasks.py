@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -8,6 +9,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.schedules import crontab
 from celery.signals import (
     setup_logging as configure_celery_logging,
@@ -23,7 +25,6 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.core import celery_context
@@ -56,6 +57,7 @@ from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
     close_attempts_at_provider,
+    close_leftover_attempts,
     has_unclosable_payment_attempt,
     is_anonymised_email,
     is_unpaid_and_new,
@@ -69,6 +71,10 @@ from app.services.stock_alerts import low_stock
 from app.services.unverified_accounts import delete_unverified_accounts
 
 logger = logging.getLogger(__name__)
+
+# How long one run of cancel_expired_unpaid_orders goes on closing attempts: with
+# Stripe unreachable each call waits for its timeouts and holds up the worker.
+EXPIRY_PROVIDER_SECONDS = 60
 
 
 def build_redis_broker_url(
@@ -489,6 +495,9 @@ def expire_unpaid_orders(db: Session) -> int:
     completes after its order expired is flagged for manual review by the
     payment code, not applied. The customer is told by email.
 
+    An error on one order is logged and the others go on. Orders without a
+    payment attempt come first: they do not wait for Stripe.
+
     Extracted from the cancel_expired_unpaid_orders task so it can be tested
     against a session without Celery, like purge_expired_deletion_requests.
     """
@@ -500,10 +509,12 @@ def expire_unpaid_orders(db: Session) -> int:
                 Order.payment_status.in_([s.value for s in UNPAID_PAYMENT_STATUSES]),
                 Order.created_at < cutoff,
             )
+            .order_by(exists().where(Payment.order_id == Order.id), Order.created_at)
         )
     )
     db.commit()
 
+    stop_asking_at = time.monotonic() + EXPIRY_PROVIDER_SECONDS
     cancelled = 0
     for order_id in candidates:
         try:
@@ -520,10 +531,14 @@ def expire_unpaid_orders(db: Session) -> int:
             attempts = open_payment_attempts(db, order_id)
             if attempts:
                 # An open attempt can still be paid at the provider. It does not
-                # extend the hold on the stock: closed first, so nothing is charged for an order
-                # already restocked. No lock is held across those calls, and
-                # an order whose attempt cannot be closed waits for a later run.
+                # extend the hold on the stock: closed first, so nothing is
+                # charged for an order already restocked. No lock is held across
+                # those calls, and an order whose attempt cannot be closed waits
+                # for a later run.
                 db.rollback()
+                if time.monotonic() > stop_asking_at:
+                    logger.warning("Closing payment attempts took too long, the rest waits for the next run")
+                    break
                 if not close_attempts_at_provider(get_payment_provider(), attempts):
                     continue
                 order = db.scalars(
@@ -560,12 +575,11 @@ def expire_unpaid_orders(db: Session) -> int:
                 cache.invalidate_product_cache(product_id)
             if not is_anonymised_email(recipient):
                 send_order_cancellation_email(recipient, notice)
-        except OperationalError as exc:
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception:
             db.rollback()
-            logger.warning(
-                "OperationalError while expiring order %s: %s", order_id, exc
-            )
-            continue
+            logger.exception("Order %s could not be expired", order_id)
     return cancelled
 
 @celery.task(
@@ -573,7 +587,9 @@ def expire_unpaid_orders(db: Session) -> int:
 )
 def cancel_expired_unpaid_orders() -> int:
     with task_session() as db:
-        return expire_unpaid_orders(db)
+        cancelled = expire_unpaid_orders(db)
+        close_leftover_attempts(db, get_payment_provider())
+        return cancelled
 
 @celery.task(
     name="check_payment_reconciliation",
@@ -678,6 +694,10 @@ celery.conf.beat_schedule = {
         'schedule': timedelta(hours=1),
     },
 }
+# While the worker is down beat goes on publishing; one run does the work of all.
+for _entry in celery.conf.beat_schedule.values():
+    if isinstance(_entry['schedule'], timedelta):
+        _entry['options'] = {'expires': _entry['schedule'].total_seconds() - 10}
 
 
 def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
