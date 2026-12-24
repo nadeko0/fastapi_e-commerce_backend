@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app.api.v1.orders._create import _ORDER_RESPONSE_LOADS, _drop_product_details
+from app.api.v1.orders._create import _drop_product_details
 from app.api.v1.orders._router import router
 from app.core.clock import utc_now
 from app.core.dependencies import AdminUser, Cache, CurrentUser, DbSession
@@ -30,6 +30,7 @@ from app.services.email import (
     send_order_status_update_email,
 )
 from app.services.orders import (
+    ORDER_RESPONSE_LOADS,
     PAID_ONLY_STATUSES,
     cancel_order_and_restock,
     close_attempts_at_provider,
@@ -64,7 +65,7 @@ async def get_order(
     # serializes both, so without this each access is a separate lazy-load
     # query (and on an AsyncSession a lazy load is an error, not a query).
     order = (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS).where(
+        select(Order).options(*ORDER_RESPONSE_LOADS).where(
             Order.id == order_id,
             Order.user_id == current_user.id,
         ).limit(1)
@@ -116,7 +117,7 @@ async def update_order_status(
     # order.user.email is read for the notification below: joined here, as a
     # lazy load is not possible on an AsyncSession.
     order = (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS, joinedload(Order.user))
+        select(Order).options(*ORDER_RESPONSE_LOADS, joinedload(Order.user))
         .where(Order.id == order_id).with_for_update(of=Order).limit(1)
     )).scalars().first()
     if not order:
@@ -194,7 +195,7 @@ async def _lock_own_unpaid_order(db: AsyncSession, order_id: int, user_id: int) 
     reason, if this user may cancel it. Another user's order is a 404, not a
     403, as in get_order."""
     order = (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS).where(
+        select(Order).options(*ORDER_RESPONSE_LOADS).where(
             Order.id == order_id,
             Order.user_id == user_id,
         ).with_for_update(of=Order).limit(1).execution_options(populate_existing=True)

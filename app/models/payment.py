@@ -143,10 +143,10 @@ class Payment(Base):
         CheckConstraint("amount_refunded <= amount", name="ck_payment_refunded_within_amount"),
         # Not ck_payment_status: that is the name of orders.payment_status's.
         CheckConstraint(f"status IN {PAYMENT_STATUSES}", name="ck_payment_attempt_status"),
+        # Also the index of the lookups by order_id.
         UniqueConstraint(
             "order_id", "idempotency_key", name="uix_payment_order_idempotency_key"
         ),
-        Index("idx_payment_order_id", "order_id"),
     )
 
 

@@ -2,7 +2,7 @@ import logging
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import (
     BackgroundTasks,
@@ -53,8 +53,8 @@ from app.services.email import send_order_received_email
 from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     lock_stock_rows,
-    product_has_active_variants,
     products_with_cached_stock,
+    with_active_variants,
 )
 
 # The name the module had before the orders package split: log filters and
@@ -267,9 +267,10 @@ async def create_order(
         lock_stock_rows, [(item.product_id, item.variant_id) for item in cart.items.values()]
     )
 
+    sold = await _load_sold(db, list(cart.items.values()))
     total_amount = Decimal('0.00')
     for item in cart.items.values():
-        total_amount += await _add_order_line(db, order, item)
+        total_amount += await _add_order_line(db, order, item, sold)
 
     await _check_order_total(db, order, total_amount)
     order.total_amount = total_amount
@@ -425,11 +426,30 @@ async def _shipping_address(db: AsyncSession, user_id: int, shipping_address_id:
     return address
 
 
-async def _add_order_line(db: AsyncSession, order: Order, item: CartItem) -> Decimal:
+class _Sold(NamedTuple):
+    products: dict[int, Product]
+    variants: dict[int, ProductVariant]
+    # The products that are sold by their variants only.
+    by_variant_only: set[int]
+
+
+async def _load_sold(db: AsyncSession, items: list[CartItem]) -> _Sold:
+    """Everything the lines of an order read, in one query each and not one
+    per line: the stock rows are locked meanwhile."""
+    product_ids = {item.product_id for item in items}
+    variant_ids = {item.variant_id for item in items if item.variant_id is not None}
+    products = await db.scalars(select(Product).where(Product.id.in_(product_ids)))
+    variants = await db.scalars(select(ProductVariant).where(ProductVariant.id.in_(variant_ids)))
+    return _Sold(
+        products={product.id: product for product in products},
+        variants={variant.id: variant for variant in variants},
+        by_variant_only=set(await db.scalars(with_active_variants(product_ids))),
+    )
+
+
+async def _add_order_line(db: AsyncSession, order: Order, item: CartItem, sold: _Sold) -> Decimal:
     """Process a single cart item, decrement stock, and add order item."""
-    product = (await db.execute(
-        select(Product).where(Product.id == item.product_id).limit(1)
-    )).scalars().first()
+    product = sold.products.get(item.product_id)
     # is_active is re-checked here, for product and variant alike, and
     # not only when the line is added: either can be withdrawn from
     # sale while it sits in a cart, and used to be ordered regardless.
@@ -442,19 +462,14 @@ async def _add_order_line(db: AsyncSession, order: Order, item: CartItem) -> Dec
 
     variant = None
     if item.variant_id is not None:
-        variant = (await db.execute(
-            select(ProductVariant).where(
-                ProductVariant.id == item.variant_id,
-                ProductVariant.product_id == item.product_id,
-            ).limit(1)
-        )).scalars().first()
-        if not variant or not variant.is_active:
+        variant = sold.variants.get(item.variant_id)
+        if not variant or variant.product_id != item.product_id or not variant.is_active:
             await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Product {item.product_id} not available in requested quantity"
             )
-    elif await db.scalar(product_has_active_variants(item.product_id)):
+    elif item.product_id in sold.by_variant_only:
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

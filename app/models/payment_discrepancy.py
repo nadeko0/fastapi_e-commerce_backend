@@ -61,7 +61,7 @@ class PaymentDiscrepancy(Base):
     payment: Mapped["Payment"] = relationship(back_populates="discrepancies")
 
     __table_args__ = (
+        # Also the index of the lookups by payment_id.
         UniqueConstraint("payment_id", "kind", "subject", name="uix_payment_discrepancy"),
-        Index("idx_payment_discrepancy_payment_id", "payment_id"),
         Index("idx_payment_discrepancy_resolved_at", "resolved_at"),
     )

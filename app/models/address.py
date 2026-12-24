@@ -45,8 +45,6 @@ class Address(Base):
             name="ck_address_type"
         ),
         Index('idx_address_user', 'user_id'),
-        Index('idx_address_default', 'user_id', 'is_default'),
-        Index('idx_address_active', 'is_active'),
         Index(
             'uix_active_user_address',
             'user_id', 'street', 'city', 'state', 'postal_code', 'country', 'is_active',
