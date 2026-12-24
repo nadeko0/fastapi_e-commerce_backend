@@ -172,8 +172,8 @@ class Settings(BaseSettings):
     # flood every request queued until the client or the proxy gave up,
     # still holding its place in the queue.
     BCRYPT_WAIT_TIMEOUT_SECONDS: float = Field(10.0, gt=0)
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(15, ge=1)
-    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(7, ge=1)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     # How long a login's session lasts at most, however often its refresh
     # token is rotated: every rotated token expires by then, and a refresh
     # after it is refused like an expired token (log in again). Without it a

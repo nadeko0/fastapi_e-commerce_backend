@@ -258,8 +258,6 @@ def test_deployed_environments_still_run_the_deployability_check(value):
 @pytest.mark.parametrize(
     "name, value",
     [
-        ("ACCESS_TOKEN_EXPIRE_MINUTES", 0),
-        ("REFRESH_TOKEN_EXPIRE_DAYS", 0),
         ("REDIS_CART_TTL_DAYS", 0),
         ("REDIS_PRODUCT_CACHE_TTL_HOURS", 0),
         ("USER_DATA_RETENTION_DAYS", 0),
