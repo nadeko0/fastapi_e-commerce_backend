@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
@@ -22,6 +23,8 @@ from app.core.currencies import (
     WHOLE_UNITS_ONLY_CURRENCIES,
     ZERO_DECIMAL_CURRENCIES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _split_comma_separated(v: str | list[str]) -> list[str]:
@@ -119,18 +122,6 @@ class Settings(BaseSettings):
     PORT: int = 8000
     WORKERS: int = 4
 
-    @field_validator("WORKERS", mode="before")
-    @classmethod
-    def validate_workers(cls, v: int, info: ValidationInfo) -> int:
-        if info.data.get("ENVIRONMENT") == "development":
-            return 1
-        return v
-
-    @field_validator("DEBUG", mode="before")
-    @classmethod
-    def set_debug_settings(cls, v: bool, info: ValidationInfo) -> bool:
-        return info.data.get("ENVIRONMENT") == "development"
-
     # NoDecode: pydantic-settings' default env-var handling for any "complex"
     # (list/dict/etc) field type is to run the raw env string through
     # json.loads() *before* pydantic validation ever sees it, regardless of
@@ -217,13 +208,22 @@ class Settings(BaseSettings):
     DB_POOL_PRE_PING: bool = True
     DB_POOL_RECYCLE: int = 3600
 
-    @field_validator("DB_POOL_SIZE", "DB_MAX_OVERFLOW", mode="before")
-    @classmethod
-    def adjust_pool_size(cls, v: str | int, info: ValidationInfo) -> int:
-        v_int = int(v) if isinstance(v, str) else v
-        if info.data.get("ENVIRONMENT") == "development":
-            return max(5, v_int // 2)
-        return v_int
+    @model_validator(mode="after")
+    def apply_environment_defaults(self) -> "Settings":
+        # A developer's machine gets smaller defaults and auto-reload. Only
+        # defaults: a value that was set is kept, so the configuration does
+        # what it says.
+        if self.ENVIRONMENT == "development":
+            for name, value in (("DEBUG", True), ("WORKERS", 1), ("DB_POOL_SIZE", 5)):
+                if name not in self.model_fields_set:
+                    setattr(self, name, value)
+        # The one value that is not taken as given: DEBUG is auto-reload
+        # (main.py). A warning, not a refusal, so that a deployment carrying
+        # the line keeps starting.
+        elif self.DEBUG and self.ENVIRONMENT != "test":
+            logger.warning("DEBUG=True is ignored with ENVIRONMENT=%s", self.ENVIRONMENT)
+            self.DEBUG = False
+        return self
 
     @model_validator(mode="before")
     @classmethod
