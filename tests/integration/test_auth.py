@@ -1291,7 +1291,7 @@ def test_password_reset_that_cannot_revoke_old_tokens_changes_nothing(
 
     assert response.status_code == 503
     assert response.headers["Retry-After"]
-    assert response.json()["detail"] == "Password reset is temporarily unavailable, please retry"
+    assert response.json()["detail"] == "Changing the password is temporarily unavailable, please retry"
     assert _can_log_in(client, email, valid_registration_payload["password"])
     assert client.get(
         f"{API_PREFIX}/me", headers={"Authorization": f"Bearer {old_access}"}

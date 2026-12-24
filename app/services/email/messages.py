@@ -237,6 +237,22 @@ def send_password_reset_email(to_email: str, reset_token: str) -> bool:
     )
 
 
+def send_password_changed_email(to_email: str) -> bool:
+    """The owner's only sign of a change they did not make: whoever reads
+    their mail for a minute can use a reset link and delete it."""
+    html_content = render(
+        "password_changed.html",
+        project_name=settings.PROJECT_NAME,
+        changed_at=f"{utc_now():%Y-%m-%d %H:%M:%S} UTC",
+    )
+
+    return email.get_email_provider().send(
+        to_email,
+        "Your password was changed",
+        html_content,
+    )
+
+
 def send_gdpr_deletion_confirmation(to_email: str, request_id: str) -> bool:
     html_content = render(
         "gdpr_deletion_confirmation.html",

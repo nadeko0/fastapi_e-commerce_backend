@@ -2643,6 +2643,28 @@
         "title": "OrderStatusUpdate",
         "type": "object"
       },
+      "PasswordChange": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "new_password": {
+            "description": "At least 8 characters, any characters including spaces and Unicode; at most 72 bytes in UTF-8 (one non-ASCII character takes 2 to 4); not a commonly used password",
+            "minLength": 8,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password",
+          "current_password"
+        ],
+        "title": "PasswordChange",
+        "type": "object"
+      },
       "PasswordReset": {
         "additionalProperties": false,
         "properties": {
@@ -19453,6 +19475,259 @@
         ]
       }
     },
+    "/api/v1/users/me/password": {
+      "post": {
+        "description": "Change the password of the current user, who proves to be its owner with\nthe current one (401 if it is wrong).\n\nSigns the account out on every device, this one included: log in again\nwith the new password. The account's address is told by email. A wrong\ncurrent password counts as a failed login. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request cannot be served as sent",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing, invalid, expired or revoked access token",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The challenge, \"Bearer\" (RFC 6750, section 3).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The account is inactive (problem type account-inactive)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request body is too large (MAX_REQUEST_BODY_BYTES, 1 MiB by default)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is not sent as JSON",
+            "headers": {
+              "Accept": {
+                "description": "The media type the request body can be sent as (RFC 9110, section 15.5.16).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ],
+                  "title": "Response 422 Change Password"
+                }
+              }
+            },
+            "description": "Invalid new password (8 characters to 72 bytes, not a commonly used password or one derived from the account's email)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too many requests, or too many failed password checks for this account",
+            "headers": {
+              "RateLimit": {
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait before repeating the request.",
+                "schema": {
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Server error",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Old tokens could not be revoked or failed attempts not counted (Retry-After), nothing changed; retry; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before repeating the request.",
+                "schema": {
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Change Password",
+        "tags": [
+          "users"
+        ]
+      }
+    },
     "/api/v1/users/orders": {
       "get": {
         "description": "List the current user's orders, most recent first, paginated (`page`\nfrom 1, `size` 1 to 100, 20 by default). `sort_by` is one of id,\ncreated_at, total_amount, with `sort_order` asc (the default when `sort_by`\nis given) or desc. An unpaid order shows status `new` until it is paid,\ncancelled, or expired UNPAID_ORDER_EXPIRE_MINUTES (30 by default) after\nit was placed.",
@@ -20140,7 +20415,7 @@
     },
     "/api/v1/users/password/reset/confirm": {
       "post": {
-        "description": "Reset a user's password using a valid reset token, both sent in the body.\n\nThe token is single use and valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES\n(60 by default). A reset signs the account out on every device and clears\nits failed-login counters. Limited per client address by RATE_LIMIT_AUTH\n(20/minute by default).",
+        "description": "Reset a user's password using a valid reset token, both sent in the body.\n\nThe token is single use and valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES\n(60 by default). A reset signs the account out on every device, clears\nits failed-login counters and tells the account's address by email. Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default).",
         "operationId": "reset_password",
         "requestBody": {
           "content": {
