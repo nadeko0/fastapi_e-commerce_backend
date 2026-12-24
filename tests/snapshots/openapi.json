@@ -2517,6 +2517,30 @@
           "payment_status": {
             "$ref": "#/components/schemas/PaymentStatus"
           },
+          "ship_to_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom the order is for: the customer's full name when it was placed. Null once the account is erased and the order no longer has to be delivered.",
+            "title": "Ship To Name"
+          },
+          "ship_to_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer's phone when the order was placed; null like ship_to_name. A phone given for the address itself is shipping_address.delivery_phone.",
+            "title": "Ship To Phone"
+          },
           "shipping_address": {
             "$ref": "#/components/schemas/AddressResponse"
           },
@@ -2559,6 +2583,8 @@
           "updated_at",
           "items",
           "shipping_address",
+          "ship_to_name",
+          "ship_to_phone",
           "dispute_status"
         ],
         "title": "OrderResponse",

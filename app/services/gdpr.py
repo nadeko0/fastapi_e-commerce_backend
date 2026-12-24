@@ -84,7 +84,7 @@ _ADDRESS_FIELDS = (
 )
 _ORDER_FIELDS = (
     "id", "status", "payment_status", "total_amount", "currency", "shipping_address_id",
-    "created_at",
+    "created_at", "ship_to_name", "ship_to_phone",
 )
 _ITEM_FIELDS = ("product_id", "variant_id", "quantity", "price_at_time")
 _PAYMENT_FIELDS = ("id", "order_id", "amount", "currency", "status", "created_at")

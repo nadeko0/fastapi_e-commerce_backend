@@ -11,6 +11,7 @@ production database holds, upgrade through it, look at the rows, go back.
   f180919aaf3b  one default address per user (older duplicates unset), the
                 payment status CHECK (refusing rows that break it), and
                 payments.reconciled_at
+  4b8e2f60c917  the recipient of an order, backfilled from the accounts
 
 Skipped unless TEST_DATABASE_URL names a server; CI's integration job runs it.
 """
@@ -38,6 +39,8 @@ EMAIL_INDEX = "3f6c2a9d1b7e"
 BEFORE_ORDER_SNAPSHOTS = "c5e2a8f4b196"
 ORDER_SNAPSHOTS = "d7a3b9e15c28"
 DEFAULT_ADDRESS = "f180919aaf3b"
+BEFORE_ORDER_RECIPIENT = "9f27c1d84b60"
+ORDER_RECIPIENT = "4b8e2f60c917"
 
 # A zone far from UTC with a half-hour offset, set on the database so that a
 # conversion that leaned on the session zone instead of 'UTC' would shift.
@@ -373,6 +376,53 @@ def test_the_default_address_migration_refuses_a_payment_status_the_check_would_
         # The upgrade stopped before resolving the defaults.
         assert _active_defaults(connection) == [first, second]
         assert not _exists(connection, "pg_indexes WHERE indexname = 'uix_user_default_address'")
+
+
+def _insert_order(connection, user_id, street):
+    address_id = _insert_address(connection, user_id, street, "2026-01-01 00:00:00", is_default=False)
+    return connection.execute(text(
+        "INSERT INTO orders (user_id, shipping_address_id, ship_to_street, total_amount, currency, status, "
+        "payment_status, created_at, updated_at) "
+        "VALUES (:user_id, :address_id, :street, 25.00, 'USD', 'new', 'pending', now(), now()) RETURNING id"
+    ), {"user_id": user_id, "address_id": address_id, "street": street}).scalar_one()
+
+
+@pytest.mark.parametrize("offline", [False, True], ids=["online", "script"])
+def test_the_recipient_migration_fills_the_orders_of_live_accounts(migration_db, offline):
+    url, engine = migration_db
+    _alembic(url, "upgrade", BEFORE_ORDER_RECIPIENT)
+    with engine.begin() as connection:
+        live = _insert_user(connection, "live@example.com", full_name="Jane Doe", phone="+15551112222")
+        # Erased, and its order still to be delivered: nothing to fill it with.
+        erased = _insert_user(connection, "deleted-user-9@deleted.invalid", full_name="Left Over")
+        filled = _insert_order(connection, live, "1 Live Street")
+        left = _insert_order(connection, erased, "2 Erased Street")
+        # The ids of a table with gaps are still walked to the end.
+        connection.execute(text("SELECT setval('orders_id_seq', 20000)"))
+        last = _insert_order(connection, live, "3 Late Street")
+
+    if offline:
+        script = _alembic(url, "upgrade", f"{BEFORE_ORDER_RECIPIENT}:{ORDER_RECIPIENT}", "--sql").stdout
+        # One statement at a time, as psql sends them: the script commits as it goes.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            for statement in filter(str.strip, script.split(";\n\n")):
+                connection.connection.cursor().execute(statement)
+    else:
+        _alembic(url, "upgrade", ORDER_RECIPIENT)
+
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, ship_to_name, ship_to_phone FROM orders")).all()
+        assert {row.id: (row.ship_to_name, row.ship_to_phone) for row in rows} == {
+            filled: ("Jane Doe", "+15551112222"),
+            left: (None, None),
+            last: ("Jane Doe", "+15551112222"),
+        }
+
+    _alembic(url, "downgrade", BEFORE_ORDER_RECIPIENT)
+
+    with engine.connect() as connection:
+        assert not _exists(connection, "information_schema.columns WHERE table_name = 'orders' "
+                                       "AND column_name IN ('ship_to_name', 'ship_to_phone')")
 
 
 def test_a_refused_revision_keeps_the_ones_finished_before_it(migration_db):

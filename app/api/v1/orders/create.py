@@ -214,6 +214,8 @@ async def create_order(
         status=OrderStatus.NEW,
         payment_status=PaymentStatus.PENDING,
         shipping_address_id=shipping_address_id,
+        ship_to_name=current_user.full_name,
+        ship_to_phone=current_user.phone,
         ship_to_street=address.street,
         ship_to_city=address.city,
         ship_to_state=address.state,
