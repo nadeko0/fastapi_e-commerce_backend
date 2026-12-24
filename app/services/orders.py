@@ -12,7 +12,7 @@ of unpaid orders all go through cancel_order_and_restock.
 import logging
 from datetime import timedelta
 
-from sqlalchemy import case, exists, select, update
+from sqlalchemy import and_, case, exists, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
@@ -116,14 +116,44 @@ def has_live_payment_attempt(db: Session, order: Order) -> bool:
     ).first() is not None
 
 
+def has_unclosable_payment_attempt(db: Session, order: Order) -> bool:
+    """True while an attempt of the order cannot be closed on request: one
+    sent to the provider moments ago (it is being carried out, or the customer
+    is in 3D Secure), or one whose answer never came, so there is no id to
+    close it by, while has_live_payment_attempt counts it as live. An open
+    Checkout Session can be expired at any time."""
+    now = utc_now()
+    return db.scalars(
+        select(Payment.id).where(
+            Payment.order_id == order.id,
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            Payment.checkout_session_id.is_(None),
+            or_(
+                Payment.last_sent_at
+                > now - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES),
+                and_(
+                    Payment.payment_intent_id.like(f"{PENDING_INTENT_ID_PREFIX}%"),
+                    Payment.created_at
+                    > now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES),
+                ),
+            ),
+        ).limit(1)
+    ).first() is not None
+
+
 def open_payment_attempts(
     db: Session, order_id: int, except_payment_id: int | None = None
 ) -> list[tuple[str | None, str]]:
-    """(checkout_session_id, payment_intent_id) of the order's attempts whose
-    outcome is not known yet, for close_attempts_at_provider."""
+    """(checkout_session_id, payment_intent_id) of the order's attempts that
+    can still be paid, for close_attempts_at_provider: those whose outcome is
+    not known yet, and declined ones not known to be closed (they keep their
+    client_secret until then), whose PaymentIntent takes another card."""
     query = select(Payment.checkout_session_id, Payment.payment_intent_id).where(
         Payment.order_id == order_id,
-        Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+        or_(
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            and_(Payment.status == "failed", Payment.client_secret.is_not(None)),
+        ),
     )
     if except_payment_id is not None:
         query = query.where(Payment.id != except_payment_id)
