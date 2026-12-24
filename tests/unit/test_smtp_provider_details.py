@@ -3,6 +3,8 @@ in with, the headers of the message, and how the text/plain alternative is
 made from the HTML (app/services/email/smtp_provider.py)."""
 
 import re
+from email import message_from_bytes, policy
+from email.utils import getaddresses
 
 import pytest
 from pydantic import SecretStr
@@ -63,6 +65,31 @@ def test_the_message_is_from_the_configured_sender_to_the_recipient(wire):
     assert message["From"] == "Acme Shop <shop@mail.example.com>"
     assert message["To"] == "user@example.com"
     assert message["Subject"] == "the subject"
+
+
+@pytest.mark.parametrize("name", ["Shop, Inc.", "Müller", "Магазин"])
+def test_any_sender_name_leaves_the_sender_address_readable(wire, monkeypatch, name):
+    # "Shop, Inc. <a@b>" is two addresses to smtplib, and a header that is
+    # encoded as a whole hides the address in the encoded word.
+    monkeypatch.setattr(settings, "EMAILS_FROM_NAME", name)
+
+    SmtpEmailProvider().send("user@example.com", "s", "<p>body</p>")
+
+    received = message_from_bytes(wire[-1][1].as_bytes(), policy=policy.default)
+    [sender] = received["From"].addresses
+    assert (sender.display_name, sender.addr_spec) == (name, "shop@mail.example.com")
+    # What smtplib takes the envelope sender from.
+    assert getaddresses([wire[-1][1]["From"]])[0][1] == "shop@mail.example.com"
+
+
+@pytest.mark.parametrize("address, sent_to", [
+    ("user@münchen.de", "user@xn--mnchen-3ya.de"),
+    ("josé@example.com", "josé@example.com"),  # no ASCII form: the server needs SMTPUTF8
+])
+def test_a_unicode_domain_is_sent_in_its_ascii_form(wire, address, sent_to):
+    SmtpEmailProvider().send(address, "s", "<p>body</p>")
+
+    assert wire[-1][1]["To"] == sent_to
 
 
 def test_the_message_id_is_in_the_senders_domain_and_only_there(wire):
