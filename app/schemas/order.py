@@ -299,6 +299,7 @@ class PaymentCreate(RequestBody):
     payment_method_token: str | None = Field(
         None,
         min_length=1,
+        max_length=255,
         description=(
             "Legacy Stripe PaymentMethod id (pm_...) collected by Stripe.js or Elements; "
             "send either this or confirmation_token, not both."
@@ -307,6 +308,7 @@ class PaymentCreate(RequestBody):
     confirmation_token: str | None = Field(
         None,
         min_length=1,
+        max_length=255,
         description=(
             "Stripe ConfirmationToken id (ctoken_...) collected by Stripe.js "
             "(stripe.createConfirmationToken) for single-call create and confirm; "

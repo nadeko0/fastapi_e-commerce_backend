@@ -155,7 +155,10 @@ async def register_user(
         # The email (in any case: see uq_users_email_lower) has an account.
         await db.rollback()
         existing = await _user_by_email(db, user_in.email)
-        existing_email = existing.email if existing else None
+        if existing is None:
+            # Some other constraint: a 202 here would lose the registration.
+            raise
+        existing_email = existing.email
         new_email = None
     # Nothing below touches `db`. Closing here returns the connection now
     # instead of leaving it to FastAPI's post-return dependency teardown -
