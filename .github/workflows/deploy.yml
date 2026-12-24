@@ -101,20 +101,26 @@ jobs:
       - name: Date for the OCI labels
         id: meta
         run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-      - name: Build and push the app image
+      - name: Build the app image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: "false"
           DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
-          push: true
+          load: true
           provenance: false
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
             CREATED=${{ steps.meta.outputs.created }}
+      # CI scanned its own build of this commit, possibly days ago. This is the
+      # image that will run: scan it, and push only if it passes.
+      - name: Trivy scan of the image
+        run: bash .github/scripts/trivy_scan.sh "$IMAGE:$GITHUB_REF_NAME"
+      - name: Push the image
+        run: docker push "$IMAGE:$GITHUB_REF_NAME"
 
   deploy:
     needs: build

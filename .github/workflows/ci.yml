@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -56,9 +56,7 @@ jobs:
       - name: Deploy command tests
         run: bash deploy/test_ecommerce_deploy.sh
       - name: Known vulnerabilities in uv.lock
-        run: |
-          uv export -q --all-groups --all-extras --no-emit-project --no-header --format requirements-txt -o "$RUNNER_TEMP/req.txt"
-          uvx pip-audit==2.10.1 --require-hashes --disable-pip --progress-spinner off -r "$RUNNER_TEMP/req.txt"
+        run: bash .github/scripts/pip_audit.sh
 
   test:
     # SQLite and fakeredis. Timing tests are flaky beside parallel workers, so
@@ -70,7 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -113,7 +111,7 @@ jobs:
         with:
           fetch-depth: 0 # migration_compat.sh needs the tags
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -160,24 +158,8 @@ jobs:
           docker build --pull -t ecommerce-postgres:ci docker/postgres
           docker build --pull -t ecommerce-redis:ci docker/redis
       # OS packages and binaries of the shipped images; only fixable HIGH/CRITICAL fail.
-      # The volume shares one vulnerability database download among the three
-      # scans. --table-mode detailed: a table only for findings, not one row
-      # per clean package.
       - name: Trivy scan of the three images
-        env:
-          TRIVY: aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb # 0.76.2
-        run: |
-          status=0
-          for image in fastapi-ecommerce-backend:ci ecommerce-postgres:ci ecommerce-redis:ci; do
-            echo "::group::$image"
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$GITHUB_WORKSPACE:/repo:ro" \
-              -v trivy-cache:/trivy-cache \
-              "$TRIVY" image --cache-dir /trivy-cache --skip-version-check --no-progress --table-mode detailed \
-              --ignorefile /repo/.trivyignore.yaml \
-              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$image" || { status=1; echo "::error::Trivy scan of $image failed (see its group above)"; }
-            echo "::endgroup::"
-          done
-          exit $status
+        run: bash .github/scripts/trivy_scan.sh fastapi-ecommerce-backend:ci ecommerce-postgres:ci ecommerce-redis:ci
       # Smoke test of the real docker-compose.yml stack (PostgreSQL role separation,
       # Redis password, Alembic migration, /livez and /readyz) in production mode,
       # so the startup checks a deployment goes through run too. .env.example's
