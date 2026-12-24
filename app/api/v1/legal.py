@@ -245,10 +245,17 @@ async def request_personal_data(
         )
         audit("gdpr.deletion_requested", user_id=current_user.id, request_id=request_id)
 
+    # The latest it should be done. An erasure waits the grace period, then
+    # the daily cleanup task (app/tasks.py) takes it.
+    wait = (
+        timedelta(days=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1)
+        if request_data.request_type == "deletion"
+        else timedelta(hours=24)
+    )
     return DataRequestResponse(
         request_id=request_id,
         status="processing",
-        estimated_completion_time=utc_now() + timedelta(hours=24)
+        estimated_completion_time=utc_now() + wait,
     )
 
 @router.get(

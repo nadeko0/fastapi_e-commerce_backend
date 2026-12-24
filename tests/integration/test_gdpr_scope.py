@@ -167,6 +167,20 @@ def test_an_administrator_is_erased_when_another_active_administrator_remains(cl
 # --- the confirmation mails carry the request's id --------------------------
 
 
+@pytest.mark.parametrize("request_type, days", [("deletion", 8), ("export", 1)])
+def test_the_response_estimates_when_the_request_will_be_done(
+    client, db_session, gdpr_mails, monkeypatch, request_type, days
+):
+    monkeypatch.setattr(settings, "DATA_DELETION_GRACE_PERIOD_DAYS", 7)
+    token, _ = _checkout_ready_buyer(client, db_session, email=f"eta.{request_type}@example.com")
+
+    before = utc_now()
+    response = _data_request(client, token, request_type)
+
+    estimate = datetime.fromisoformat(response.json()["estimated_completion_time"])
+    assert timedelta(days=days) <= estimate - before < timedelta(days=days, minutes=1)
+
+
 def test_the_deletion_mails_name_the_request_id_the_client_got(client, db_session, gdpr_mails):
     token, _ = _checkout_ready_buyer(client, db_session, email="mailed.erasure@example.com")
 

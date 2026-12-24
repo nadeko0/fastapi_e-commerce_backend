@@ -2,6 +2,7 @@ import re
 import unicodedata
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
 from pydantic import (
     BaseModel,
@@ -92,6 +93,12 @@ def _normalise_phone(v: str | None) -> str | None:
         raise ValueError('Invalid phone number length')
     return f"+{phone}"
 
+def _without_formatting(v: Any) -> Any:
+    """Input only, before E164_PHONE_PATTERN: "+1 (415) 555-0123" is the same
+    number. The "+" is still the caller's to give."""
+    return re.sub(r"[\s().-]", "", v) if isinstance(v, str) else v
+
+
 class UserBase(BaseModel):
     """A user as stored and as served. The rules for a name and a number are
     input rules (UserCreate, UserUpdate): a stored row that breaks one (written
@@ -113,10 +120,10 @@ class UserCreate(RequestBody, UserBase):
     full_name: str | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
-    @field_validator('phone')
+    @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: str | None) -> str | None:
-        return _normalise_phone(v)
+    def validate_phone(cls, v: Any) -> Any:
+        return _without_formatting(v)
 
     # No character-set or composition rule (NIST SP 800-63B-4 3.1.1.2); the
     # length floor is unchanged. Rules live in app.core.passwords.
@@ -175,17 +182,10 @@ class UserUpdate(RequestBody):
     full_name: str | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
-    @field_validator('phone')
+    @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: str | None) -> str | None:
-        if not v:
-            return v
-        # Remove any non-digit characters
-        phone = re.sub(r'\D', '', v)
-        # Basic international phone validation (5-15 digits)
-        if not 5 <= len(phone) <= 15:
-            raise ValueError('Invalid phone number length')
-        return f"+{phone}"
+    def validate_phone(cls, v: Any) -> Any:
+        return _without_formatting(v)
     marketing_consent: StrictBool | None = None
 
     # At least one member (update_current_user answers 400 to {}), and
