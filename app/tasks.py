@@ -696,7 +696,7 @@ celery.conf.beat_schedule = {
 def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
     """
     Expires the Idempotency-Keys of orders older than IDEMPOTENCY_KEY_TTL_HOURS
-    (draft-ietf-httpapi-idempotency-key-header-08, section 2.3). The key and
+    (draft-ietf-httpapi-idempotency-key-header-09, section 2.3). The key and
     its fingerprint are set to NULL; the unique index on (user, key) then
     accepts the same value again, as a new key. Nothing is deleted and
     updated_at is left as it was (expiring a key is not a change of the order).

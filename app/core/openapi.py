@@ -89,15 +89,18 @@ RETRY_AFTER_HEADER = {
         "schema": {"type": "integer", "minimum": 0},
     }
 }
-# IETF draft-ietf-httpapi-ratelimit-headers (app/core/rate_limit.py,
-# rate_limit_headers).
+# app/core/rate_limit.py, rate_limit_headers. The draft is named because its
+# later revisions give RateLimit other parameters.
+_RATE_LIMIT_DRAFT = "As in draft-ietf-httpapi-ratelimit-headers-11."
 RATE_LIMIT_HEADERS = {
     "RateLimit-Policy": {
-        "description": 'The limit: "<policy>";q=<requests>;w=<window seconds>.',
+        "description": f'The limit: "<policy>";q=<requests>;w=<window seconds>. {_RATE_LIMIT_DRAFT}',
         "schema": {"type": "string"},
     },
     "RateLimit": {
-        "description": 'What is left of it: "<policy>";r=<remaining>;t=<seconds until the window ends>.',
+        "description": (
+            'What is left of it: "<policy>";r=<remaining>;t=<seconds until the window ends>. ' + _RATE_LIMIT_DRAFT
+        ),
         "schema": {"type": "string"},
     },
 }
