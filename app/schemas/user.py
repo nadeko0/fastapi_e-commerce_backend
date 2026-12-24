@@ -214,12 +214,16 @@ class Token(ResponseBody):
         "token_type": "bearer",
     }]})
 
+# Far above any token this server issues: the longest carries an email address.
+TOKEN_MAX_LENGTH = 8192
+
+
 class RefreshTokenRequest(RequestBody):
-    refresh_token: str
+    refresh_token: str = Field(..., max_length=TOKEN_MAX_LENGTH)
 
 class LogoutRequest(RequestBody):
     # Not empty: "" signed the user out everywhere and was logged as one session.
-    refresh_token: str | None = Field(None, min_length=1)
+    refresh_token: str | None = Field(None, min_length=1, max_length=TOKEN_MAX_LENGTH)
 
 class PasswordReset(RequestBody):
     email: EmailStr
@@ -233,7 +237,7 @@ class TokenBody(RequestBody):
     """Body of the routes that take an emailed token (email verification,
     reset-token check): in the body rather than the URL, where it would end
     up in access logs, browser history and Referer."""
-    token: str = Field(..., min_length=1)
+    token: str = Field(..., min_length=1, max_length=TOKEN_MAX_LENGTH)
 
 
 class NewPassword(RequestBody):

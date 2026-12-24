@@ -1431,6 +1431,7 @@
           "reason": {
             "anyOf": [
               {
+                "maxLength": 1000,
                 "type": "string"
               },
               {
@@ -1826,6 +1827,7 @@
           "refresh_token": {
             "anyOf": [
               {
+                "maxLength": 8192,
                 "minLength": 1,
                 "type": "string"
               },
@@ -2670,6 +2672,7 @@
             "type": "string"
           },
           "token": {
+            "maxLength": 8192,
             "minLength": 1,
             "title": "Token",
             "type": "string"
@@ -3861,6 +3864,7 @@
         "additionalProperties": false,
         "properties": {
           "refresh_token": {
+            "maxLength": 8192,
             "title": "Refresh Token",
             "type": "string"
           }
@@ -4017,6 +4021,7 @@
         "description": "Body of the routes that take an emailed token (email verification,\nreset-token check): in the body rather than the URL, where it would end\nup in access logs, browser history and Referer.",
         "properties": {
           "token": {
+            "maxLength": 8192,
             "minLength": 1,
             "title": "Token",
             "type": "string"

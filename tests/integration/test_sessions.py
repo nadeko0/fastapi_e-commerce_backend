@@ -566,3 +566,30 @@ def test_a_reset_request_for_an_unknown_email_looks_like_any_other(client, monke
     assert known.status_code == unknown.status_code == 200
     assert known.json() == unknown.json()
     assert len(sent) == 1
+
+
+# --- length of the tokens sent ---------------------------------------------
+
+
+def test_a_token_longer_than_any_issued_is_422(client):
+    access = _tokens(client)["access_token"]
+    too_long = "x" * 8193
+
+    for path, field in (
+        ("refresh", "refresh_token"), ("logout", "refresh_token"),
+        ("verify-email", "token"), ("password/reset-token/validate", "token"),
+    ):
+        response = client.post(f"{USERS}/{path}", json={field: too_long}, headers=_bearer(access))
+        assert response.status_code == 422, path
+
+
+def test_the_longest_token_issued_is_accepted(client):
+    # 64 characters before the @ and 253 after are the limits of an address;
+    # a character outside ASCII takes the most room in the token.
+    domain = ".".join(["d" * 61] * 4)
+    email = f"{'я' * 32}@{domain}.com"
+    token = generate_email_verification_token(email)
+
+    response = client.post(f"{USERS}/verify-email", json={"token": token})
+
+    assert response.status_code == 404  # read, and there is no such account
