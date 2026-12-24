@@ -7,17 +7,23 @@ redacts an event stored later about an account whose erasure was requested
 (_redact_if_owner_erased).
 """
 import json
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utc_now
 from app.models.order import Order
-from app.models.payment import Payment, WebhookEvent
+from app.models.payment import WEBHOOK_EVENT_PROCESSED, Payment, WebhookEvent
 from app.models.user import User
 from app.services.payment.attempts import _PENDING_INTENT_ID_PREFIX
 
 _EVENT_PAGE_SIZE = 1000
+# Stripe repeats an event for 3 days by itself and for 30 days by hand
+# (https://docs.stripe.com/webhooks). The rest is for looking into a dispute,
+# which a customer can open for about 120 days.
+PAYLOAD_KEPT_FOR = timedelta(days=120)
 
 
 def _object_id(value: Any) -> str | None:
@@ -187,3 +193,28 @@ def _redact_if_about(row: WebhookEvent, wanted: set[str]) -> bool:
         return False
     row.payload = redact_event_payload(row.payload)
     return True
+
+
+def drop_old_payloads(db: Session, batch_size: int) -> int:
+    """Clear the payload of the events applied more than PAYLOAD_KEPT_FOR ago:
+    it is personal data nothing reads any more, and every erasure searches it.
+    The row stays, so a repeated delivery is still recognised by its event_id.
+    Events not applied keep theirs, for a replay. Commits per batch."""
+    cutoff = utc_now() - PAYLOAD_KEPT_FOR
+    cleared = 0
+    while True:
+        ids = db.scalars(
+            select(WebhookEvent.id).where(
+                WebhookEvent.status == WEBHOOK_EVENT_PROCESSED,
+                WebhookEvent.payload.is_not(None),
+                WebhookEvent.updated_at < cutoff,
+            ).order_by(WebhookEvent.id).limit(batch_size)
+        ).all()
+        if not ids:
+            return cleared
+        db.execute(
+            update(WebhookEvent).where(WebhookEvent.id.in_(ids))
+            .values(payload=None, updated_at=WebhookEvent.updated_at)
+        )
+        db.commit()
+        cleared += len(ids)

@@ -27,7 +27,7 @@ from app.core.security import create_access_token, create_refresh_token
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.user import User
-from app.services import reconciliation
+from app.services import orders, reconciliation
 from app.services.payment.exceptions import PaymentProviderError
 
 INSTANTS = {
@@ -120,9 +120,9 @@ def test_idempotency_keys_expire_by_their_exact_ttl(db_session, monkeypatch, now
         db_session.get(Order, order_id).idempotency_key = f"key-{uuid.uuid4().hex}"
         placed[name] = order_id
     db_session.commit()
-    _stamp(monkeypatch, tasks, now)
+    _stamp(monkeypatch, orders, now)
 
-    tasks.clear_expired_idempotency_keys(db_session)
+    orders.clear_expired_idempotency_keys(db_session)
 
     db_session.expire_all()
     assert {name: db_session.get(Order, order_id).idempotency_key is None

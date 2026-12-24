@@ -13,6 +13,8 @@ import logging
 
 import fakeredis
 import pytest
+import redis.asyncio
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 
 import app.services.redis_async as redis_async
@@ -349,6 +351,21 @@ def test_mark_once_is_true_only_the_first_time(svc, raw):
     assert svc.mark_once("once:k", 60) is True
     assert 0 < raw.ttl("once:k") <= 60
     assert svc.mark_once("once:k", 60) is False
+
+
+def test_a_registration_cut_short_leaves_no_key_that_never_expires(svc, raw, monkeypatch):
+    client = redis.asyncio.Redis if svc.is_async else redis.Redis
+    real = client.execute_command
+
+    def lost_at_expire(self, *args, **kwargs):
+        if args[0] == "EXPIRE":
+            raise RedisConnectionError("connection lost")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(client, "execute_command", lost_at_expire)
+    svc.register_refresh_token("j1", 7, "fam", 300)
+
+    assert [key for key in raw.keys("refresh_*") if raw.ttl(key) == -1] == []
 
 
 def test_refresh_token_lifecycle_and_keys(svc, raw):

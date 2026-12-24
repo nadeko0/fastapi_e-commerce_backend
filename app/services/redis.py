@@ -431,12 +431,8 @@ class RedisService:
 
     def register_refresh_token(self, jti: str, user_id: int, family_id: str, ttl_seconds: int) -> bool:
         try:
-            key = f"refresh_active:{jti}"
             value = json.dumps({"user_id": user_id, "family": family_id})
-            self._redis.set(key, value, ex=ttl_seconds)
             family_key = f"refresh_family:{family_id}"
-            self._redis.sadd(family_key, jti)
-            self._redis.expire(family_key, ttl_seconds)
             # Every family of the user, so that a logout without a refresh
             # token can end all of their sessions (revoke_user_refresh_families).
             # Not the token's TTL, which is shorter for a family near its
@@ -444,8 +440,15 @@ class RedisService:
             # set's other families: no token lives longer than
             # REFRESH_TOKEN_EXPIRE_DAYS from its issue, so none outlives this.
             user_key = f"refresh_user:{user_id}"
-            self._redis.sadd(user_key, family_id)
-            self._redis.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+            # One transaction: an error between SADD and EXPIRE left a set that
+            # never expired.
+            with self._redis.pipeline(transaction=True) as pipe:
+                pipe.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
+                pipe.sadd(family_key, jti)
+                pipe.expire(family_key, ttl_seconds)
+                pipe.sadd(user_key, family_id)
+                pipe.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+                pipe.execute()
             return True
         except RedisError as e:
             self._handle_redis_error(f"register_refresh_token: {str(e)}")
