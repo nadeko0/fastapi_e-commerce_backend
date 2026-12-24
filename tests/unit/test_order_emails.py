@@ -37,7 +37,7 @@ def _order(currency, status="new"):
 
 
 def _confirmation_order(currency):
-    line = SimpleNamespace(product_name="Widget <b>", quantity=5,
+    line = SimpleNamespace(product_name="Widget <b>", variant_sku=None, quantity=5,
                            price_at_time=Decimal("2.50"))
     return SimpleNamespace(id=42, status="new", total_amount=Decimal("12.50"),
                            currency=currency, created_at=datetime(2026, 10, 25, 1, 30, 0, tzinfo=UTC),

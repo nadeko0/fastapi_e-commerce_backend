@@ -83,7 +83,7 @@ async def create_category(
     set_location(request, response, "get_category", category_id=db_category.id)
 
     await db.commit()
-    await redis.delete("category:tree")
+    await redis.invalidate_category_cache()
     return result
 
 
@@ -103,7 +103,6 @@ async def create_product(
     response: Response,
     current_user: AdminUser,
     db: DbSession,
-    redis: Cache,
 ):
     """Create a new product under an existing category."""
 
@@ -148,7 +147,6 @@ async def create_product(
     set_location(request, response, "get_product", product_id=db_product.id)
 
     await db.commit()
-    await redis.invalidate_category_cache()
     return result
 
 
@@ -264,7 +262,6 @@ async def update_product(
 
     await db.commit()
     await redis.invalidate_product_cache(product_id)
-    await redis.invalidate_category_cache()
     return result
 
 
@@ -362,4 +359,3 @@ async def delete_product(
 
 
     await redis.invalidate_product_cache(product_id)
-    await redis.invalidate_category_cache()

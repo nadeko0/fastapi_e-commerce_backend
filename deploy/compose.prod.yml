@@ -182,7 +182,7 @@ services:
     # Unlike docker/postgres/Dockerfile it has no `apk upgrade` layer, so it
     # carries Alpine's packages as of the digest date; the digest is bumped by
     # hand (one-week age rule).
-    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     # max_connections: 2 api workers x 2 pools x 15 plus the Celery worker
     # stays under 100.
     command: ["postgres", "-c", "max_connections=100",
@@ -231,7 +231,7 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:8.8-alpine@sha256:1273af45b299d2b8b60d0e400d90aa6c2c5b1794f01d6a7ca60ff3ba6e65efb5
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     # maxmemory below the container limit; noeviction and AOF as in
     # docker-compose.yml (see the reasons there).
     command:

@@ -15,14 +15,14 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "app" / "templates" / "ema
 TEMPLATE_CONTEXTS = {
     "order_received.html": {
         "order_id": 1,
-        "items": [SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
+        "items": [SimpleNamespace(product_name=XSS_PAYLOAD, variant_sku=None, quantity=1, price_at_time="10.00")],
         "total_amount": "10.00",
         "currency": "USD",
         "order_date": "2026-01-01 00:00:00 UTC",
     },
     "payment_received.html": {
         "order_id": 1,
-        "items": [SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
+        "items": [SimpleNamespace(product_name=XSS_PAYLOAD, variant_sku=None, quantity=1, price_at_time="10.00")],
         "total_amount": "10.00",
         "currency": "USD",
         "order_date": "2026-01-01 00:00:00 UTC",
@@ -65,7 +65,8 @@ TEMPLATE_CONTEXTS = {
     },
     "gdpr_deletion_confirmation.html": {
         "request_id": XSS_PAYLOAD,
-        "scheduled_at": "2026-01-01 00:00:00 UTC",
+        "requested_at": "2026-01-01 00:00:00 UTC",
+        "completed_by": "2026-01-03 00:00:00 UTC",
         "dpo_email": "dpo@example.com",
         "project_name": "Shop",
         "dpo_name": "DPO",
@@ -135,7 +136,7 @@ def test_send_order_received_email_escapes_html_in_product_name(monkeypatch):
         total_amount="10.00",
         currency="USD",
         created_at=utc_now(),
-        items=[SimpleNamespace(product_name=XSS_PAYLOAD, quantity=1, price_at_time="10.00")],
+        items=[SimpleNamespace(product_name=XSS_PAYLOAD, variant_sku=None, quantity=1, price_at_time="10.00")],
     )
 
     assert email_module.send_order_received_email("buyer@example.com", order) is True
