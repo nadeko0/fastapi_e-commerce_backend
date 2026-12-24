@@ -491,6 +491,25 @@ def test_spelling_variants_of_an_email_share_the_count(client, limits, valid_reg
     assert login(client, payload["email"], payload["password"]).status_code == 429
 
 
+@pytest.mark.parametrize("spelling", [
+    pytest.param("jane.doe@\uff45xample.com", id="full-width letter"),
+    pytest.param("jane.doe@example\u3002com", id="ideographic full stop"),
+    pytest.param("Jane <jane.doe@example.com>", id="display name"),
+])
+def test_every_spelling_that_opens_the_account_is_charged_to_its_one_count(
+    client, limits, valid_registration_payload, spelling
+):
+    # The account was looked up by the canonical domain and the failures were
+    # counted by the text typed: each spelling had fresh guesses at one account.
+    payload = register(client, valid_registration_payload)
+    assert login(client, spelling, payload["password"]).status_code == 200
+
+    limits(RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS="2/15 minutes")
+    assert login(client, spelling, "wrong").status_code == 401
+    assert login(client, spelling, "wrong").status_code == 401
+    assert login(client, payload["email"], payload["password"]).status_code == 429
+
+
 def test_refusal_looks_the_same_for_an_email_without_an_account(
     client, limits, valid_registration_payload
 ):

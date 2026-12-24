@@ -12,6 +12,7 @@ from pydantic import (
     StrictBool,
     field_validator,
     model_validator,
+    validate_email,
 )
 
 from app.core.passwords import BLOCKED_MESSAGE, is_blocked_password, normalize_password
@@ -75,6 +76,21 @@ def normalize_email(email: str) -> str:
     letters whose lower case is a sequence. ASCII is unchanged."""
     composed = unicodedata.normalize("NFC", email.strip())
     return unicodedata.normalize("NFC", composed.lower())
+
+
+def canonical_email(email: str) -> str:
+    """The spelling registration stores for this address, whichever of its
+    spellings was typed: normalize_email, then the check behind EmailStr, which
+    also maps the domain (IDNA, UTS #46: a full-width letter or full stop is the
+    plain one). The account lookup and every counter kept per email use this one
+    function; where they differed, one account had as many failed-login counts
+    as its address has spellings. Text that is no address, or is longer than
+    EmailStr accepts, has no account and stays as normalize_email leaves it."""
+    normalized = normalize_email(email)
+    try:
+        return validate_email(normalized)[1]
+    except ValueError:
+        return normalized
 
 
 class ConsentHistory(ResponseBody):
