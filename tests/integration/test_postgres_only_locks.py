@@ -2,6 +2,8 @@
 
 Locks that the rest of the suite cannot observe on SQLite, among them:
 
+* a replay of a failed Stripe event locks its row, so two admins cannot both
+  publish it;
 * the expiry sweep skips, rather than waits for, an order another connection
   is working on (``FOR UPDATE SKIP LOCKED`` in app/tasks.py);
 * an export request locks the user row while it decides whether to start a
@@ -13,9 +15,11 @@ Every test names, next to it, the mutants it is written to kill.  Like
 tests/integration/test_postgres_only.py, these are skipped unless
 TEST_DATABASE_URL points at a server (see tests/conftest.py).
 """
+import contextlib
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 
@@ -25,16 +29,50 @@ from payment_support import Shop
 from sqlalchemy import event, text
 
 from app import tasks
+from app.api.v1.admin import webhook_events
 from app.core.clock import utc_now
 from app.core.config import settings
 from app.main import app
 from app.models.order import Order
-from app.models.payment import Payment
+from app.models.payment import Payment, WebhookEvent
 from app.models.user import User
 
 pytestmark = requires_postgres
 
 LEGAL = "/api/v1/legal"
+
+
+def test_two_replays_of_one_failed_event_publish_it_once(client, db_session, monkeypatch):
+    # Kills: the FOR UPDATE of replay_webhook_event removed.
+    db_session.add(WebhookEvent(event_id="evt_replay_race", event_type="payment_intent.succeeded",
+                                payload='{"id": "evt_replay_race"}', status="failed", attempts=5))
+    db_session.commit()
+    published = []
+    monkeypatch.setattr(webhook_events, "enqueue_event", lambda event_id: published.append(event_id) or True)
+    shop = Shop(client, db_session)
+    admins = [shop.admin(), shop.admin()]
+    both_read = threading.Barrier(2)
+
+    def hold(conn, cursor, statement, *rest):
+        # Without the lock both requests read the row before either changes
+        # it; with it the second cannot read, and the first stops waiting.
+        if statement.startswith("SELECT") and "FROM webhook_events" in statement:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_read.wait(timeout=2)
+
+    def replay(headers):
+        with TestClient(app) as own_client:
+            return own_client.post("/api/v1/admin/webhook-events/evt_replay_race/replay", headers=headers)
+
+    event.listen(async_engine.sync_engine, "after_cursor_execute", hold)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codes = sorted(response.status_code for response in pool.map(replay, admins))
+    finally:
+        event.remove(async_engine.sync_engine, "after_cursor_execute", hold)
+
+    assert codes == [200, 409]
+    assert published == ["evt_replay_race"]
 
 
 def _blocked_on_a_lock():

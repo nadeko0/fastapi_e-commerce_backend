@@ -8,10 +8,12 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
+from fastapi.testclient import TestClient
 from freezegun import freeze_time
 from hypothesis import given
 from hypothesis import strategies as st
 
+from app.api.v1.users import password as password_module
 from app.core import security
 from app.core.config import settings
 from app.core.security import (
@@ -23,6 +25,7 @@ from app.core.security import (
     revoke_refresh_token,
     user_id_from_subject,
 )
+from app.main import app
 from app.models.user import User
 from app.services.redis import RedisService
 
@@ -417,6 +420,60 @@ def test_an_expired_reset_link_is_refused(client, db_session):
         )
 
     assert (check.status_code, reset.status_code) == (400, 400)
+
+
+def test_a_login_racing_a_password_reset_gives_no_working_token(client, db_session, monkeypatch):
+    # A login with the old password after the first watermark and before the
+    # commit: only the second watermark, after the commit, ends its token.
+    _register(client)
+    user = _user(db_session)
+    token = generate_password_reset_token(user.email, user.hashed_password)
+    db_session.commit()
+    real = password_module.invalidate_tokens_issued_before_now
+    raced = []
+
+    def login_with_the_old_password():
+        with TestClient(app) as other_client:
+            return _login(other_client)
+
+    async def watermark_then_login(user_id):
+        recorded = await real(user_id)
+        if not raced:
+            raced.append(await asyncio.to_thread(login_with_the_old_password))
+        return recorded
+
+    monkeypatch.setattr(password_module, "invalidate_tokens_issued_before_now", watermark_then_login)
+    reset = client.post(f"{USERS}/password/reset/confirm", json={"token": token, "new_password": "An0ther-Passw0rd"})
+
+    assert reset.status_code == 200, reset.text
+    [login] = raced
+    assert login.status_code == 200, login.text
+    me = client.get(f"{USERS}/me", headers=_bearer(login.json()["access_token"]))
+    assert me.status_code == 401
+
+
+def test_a_reset_that_cannot_end_the_old_sessions_says_so_in_the_log(client, db_session, monkeypatch, caplog):
+    _register(client)
+    user = _user(db_session)
+    token = generate_password_reset_token(user.email, user.hashed_password)
+    recorded = iter([True, False])  # before the change, after it
+
+    async def watermark(user_id):
+        return next(recorded)
+
+    async def redis_does_not_answer(user_id):
+        return False
+
+    monkeypatch.setattr(password_module, "invalidate_tokens_issued_before_now", watermark)
+    monkeypatch.setattr(password_module.async_redis_service, "revoke_user_refresh_families", redis_does_not_answer)
+    reset = client.post(f"{USERS}/password/reset/confirm", json={"token": token, "new_password": "An0ther-Passw0rd"})
+
+    assert reset.status_code == 200, "the password has already changed"
+    errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    assert errors == [
+        f"Password reset of user {user.id}: second watermark not recorded",
+        f"Password reset of user {user.id}: refresh families not revoked",
+    ]
 
 
 def test_a_verification_token_is_not_a_reset_token(client):

@@ -152,7 +152,7 @@ async def list_payments(
         400: {"description": "The provider refused the refund (its reason is logged, not returned), or the "
                              "Idempotency-Key header is missing or malformed"},
         403: {"description": "Admin privileges required"},
-        404: {"description": "Payment or its order not found"},
+        404: {"description": "Payment not found"},
         409: {"description": "Only a succeeded payment flagged for manual review can be refunded; the payment is "
                              "disputed; it has already been fully refunded (also when another refund of it was "
                              "taken at the same time); the idempotency key was already used with different "
@@ -195,14 +195,7 @@ async def refund_flagged_payment(
             detail="Payment not found",
         )
 
-    order = (
-        await db.execute(select(Order).where(Order.id == payment.order_id).limit(1))
-    ).scalars().first()
-    if not order:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
-        )
+    order = (await db.scalars(select(Order).where(Order.id == payment.order_id))).one()
 
     provider_key = _provider_idempotency_key("refund", order, idempotency_key)
 

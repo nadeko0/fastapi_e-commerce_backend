@@ -5627,7 +5627,7 @@
                 }
               }
             },
-            "description": "Payment or its order not found",
+            "description": "Payment not found",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
