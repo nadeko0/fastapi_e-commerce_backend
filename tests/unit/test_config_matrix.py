@@ -309,7 +309,7 @@ def test_deployed_environments_still_run_the_deployability_check(value):
     "name, value",
     [
         ("REDIS_CART_TTL_DAYS", 0),
-        ("REDIS_PRODUCT_CACHE_TTL_HOURS", 0),
+        ("GUEST_CART_MAX_LINES", 0),
         ("USER_DATA_RETENTION_DAYS", 0),
         ("GDPR_EXPORT_EXPIRY_HOURS", 0),
         ("DATA_DELETION_GRACE_PERIOD_DAYS", -1),

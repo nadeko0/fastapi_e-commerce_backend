@@ -33,7 +33,6 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -510,7 +509,7 @@ class AsyncRedisService:
             result = await self._redis.set(
                 codec.CATEGORY_TREE_KEY,
                 codec.serialize(tree_data),
-                ex=timedelta(hours=settings.REDIS_PRODUCT_CACHE_TTL_HOURS),
+                ex=codec.CATEGORY_TREE_CACHE_TTL,
             )
             if not result:
                 await self._redis.delete(codec.CATEGORY_TREE_KEY)
