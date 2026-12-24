@@ -23,7 +23,9 @@ from payment_support import (
 from app import tasks
 from app.core.clock import utc_now
 from app.core.config import settings
+from app.main import app
 from app.models.order import Order
+from app.services.payment import get_payment_provider
 from app.services.payment.exceptions import PaymentProviderTimeoutError
 from app.services.payment.stripe_provider import StripePaymentProvider
 from app.services.payment.types import CheckoutSessionStatus, PaymentIntentStatus
@@ -160,6 +162,28 @@ def test_a_customer_can_give_up_an_open_checkout_session(shop):
     assert cancelled.json()["status"] == "cancelled"
     assert _the_session().status == CheckoutSessionStatus.EXPIRED
     assert shop.stock(product) == 1
+
+
+@pytest.mark.parametrize("by_admin", [False, True], ids=["customer", "admin"])
+def test_a_cancel_closes_the_attempts_at_the_injected_provider(shop, monkeypatch, by_admin):
+    closed = []
+
+    class Injected(StripePaymentProvider):
+        def expire_checkout_session(self, session_id):
+            closed.append(session_id)
+            return super().expire_checkout_session(session_id)
+
+    _, buyer, order_id = _placed(shop)
+    assert shop.checkout_session(buyer, order_id).status_code == 200
+    monkeypatch.setitem(app.dependency_overrides, get_payment_provider, Injected)
+
+    if by_admin:
+        cancelled = shop.set_status(shop.admin(), order_id, "cancelled")
+    else:
+        cancelled = shop.cancel(buyer, order_id)
+
+    assert cancelled.status_code == 200, cancelled.text
+    assert closed == [_the_session().id]
 
 
 @pytest.mark.parametrize("age", [timedelta(0), LIVE_WINDOW], ids=["fresh", "old"])

@@ -15,7 +15,7 @@ from sqlalchemy.orm import joinedload
 from app.api.v1.orders._create import _drop_product_details
 from app.api.v1.orders._router import router
 from app.core.clock import utc_now
-from app.core.dependencies import AdminUser, Cache, CurrentUser, DbSession
+from app.core.dependencies import AdminUser, Cache, CurrentUser, DbSession, Provider
 from app.core.openapi import RETRY_AFTER_HEADER
 from app.models.order import Order
 from app.schemas.common import Int32
@@ -41,7 +41,6 @@ from app.services.orders import (
     open_payment_attempts,
     products_with_cached_stock,
 )
-from app.services.payment import get_payment_provider
 from app.services.payment.refund_ledger import _has_open_dispute
 
 # The transition table lives in app/services/orders.py, shared with the
@@ -92,6 +91,7 @@ async def update_order_status(
     current_user: AdminUser,  # Admin only
     db: DbSession,
     redis: Cache,
+    provider: Provider,
     body: Annotated[OrderStatusUpdate, Body()],
 ):
     """Transition an order to a new status (admin only).
@@ -167,7 +167,7 @@ async def update_order_status(
     # PaymentIntent of a cancelled order could still be paid, for stock that
     # may already be sold again.
     if attempts:
-        background_tasks.add_task(close_attempts_at_provider, get_payment_provider(), attempts)
+        background_tasks.add_task(close_attempts_at_provider, provider, attempts)
 
 
     # The transition was validated above and no status moves to itself, so
@@ -229,6 +229,7 @@ async def cancel_own_order(
     current_user: CurrentUser,
     db: DbSession,
     redis: Cache,
+    provider: Provider,
 ):
     """Cancel one of the current user's own orders that has not been paid,
     returning its items to stock.
@@ -256,9 +257,7 @@ async def cancel_own_order(
         # first restocked orders whose payment was already on its way. No lock
         # is held while the provider is asked, so the order is read again.
         await db.commit()
-        if not await run_in_threadpool(
-            close_attempts_at_provider, get_payment_provider(), attempts
-        ):
+        if not await run_in_threadpool(close_attempts_at_provider, provider, attempts):
             raise _payment_in_progress()
         order = await _lock_own_unpaid_order(db, order_id, current_user.id)
         if set(await db.run_sync(open_payment_attempts, order.id)) - set(attempts):

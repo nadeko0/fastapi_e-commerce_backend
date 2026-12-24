@@ -42,7 +42,7 @@ from app.services.email import messages as email_messages
 from app.services.payment.exceptions import IdempotencyError
 from app.services.payment.stripe_provider import StripePaymentProvider
 from app.services.payment.types import CheckoutSessionStatus, PaymentIntentStatus
-from app.services.reconciliation import PENDING_INTENT_ID_PREFIX, reconcile_payments
+from app.services.reconciliation import reconcile_payments
 
 # The integration helpers (Shop, the webhook delivery) are imported by bare
 # name, as the tests in tests/integration do; pytest puts that directory on
@@ -482,7 +482,7 @@ def test_2A05_pending_rows_do_not_consume_reconciliation_cap(client, db_session,
     db_session.commit()
     for i in range(2):
         db_session.add(Payment(order_id=order["id"],
-                               payment_intent_id=f"{PENDING_INTENT_ID_PREFIX}cs-audit-{i}",
+                               payment_intent_id=f"pending-cs-audit-{i}",
                                amount=100, currency="USD", created_at=created))
         db_session.commit()
     result = reconcile_payments(db_session, StripePaymentProvider(), now=utc_now())
