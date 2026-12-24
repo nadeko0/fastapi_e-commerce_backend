@@ -4190,8 +4190,7 @@
                 "type": "null"
               }
             ],
-            "deprecated": true,
-            "description": "Accepted and ignored: an account is processed for the contract and by law, which takes no consent.",
+            "description": "Not needed any more, accepted and ignored: an account is processed for the contract and by law, which takes no consent.",
             "title": "Gdpr Consent"
           },
           "marketing_consent": {
@@ -19729,13 +19728,13 @@
             "description": "Too many requests, or too many failed password checks for this account",
             "headers": {
               "RateLimit": {
-                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>.",
+                "description": "What is left of it: \"<policy>\";r=<remaining>;t=<seconds until the window ends>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }
               },
               "RateLimit-Policy": {
-                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>.",
+                "description": "The limit: \"<policy>\";q=<requests>;w=<window seconds>. As in draft-ietf-httpapi-ratelimit-headers-11.",
                 "schema": {
                   "type": "string"
                 }

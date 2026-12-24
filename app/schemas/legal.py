@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 # Reused rather than redefined: app.schemas.user.ConsentHistory has the
 # identical shape (both were unified to match the one
@@ -16,20 +16,27 @@ from app.schemas.user import ConsentHistory
 
 class ConsentUpdate(RequestBody):
     marketing_consent: StrictBool = Field(description="Whether marketing emails are allowed.")
-    privacy_policy_accepted: Literal[True] | None = Field(None, description=(
+    privacy_policy_accepted: StrictBool | None = Field(None, description=(
         "true records that the current version of the privacy policy was acknowledged. It cannot be "
         "taken back (false is a 422): the account and its orders are processed for the contract and by "
         "law, not by consent. To end that, request the deletion of the account."
     ))
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [{
-                "marketing_consent": True,
-                "privacy_policy_accepted": True
-            }]
-        }
-    )
+    model_config = ConfigDict(json_schema_extra=input_schema(
+        rules={"privacy_policy_accepted": {"anyOf": [{"const": True, "type": "boolean"}, {"type": "null"}]}},
+        model={"examples": [{
+            "marketing_consent": True,
+            "privacy_policy_accepted": True,
+        }]},
+    ))
+
+    # Not Literal[True]: it takes the number 1 for true.
+    @field_validator("privacy_policy_accepted")
+    @classmethod
+    def refuse_false(cls, v: bool | None) -> bool | None:
+        if v is False:
+            raise ValueError("may be omitted but cannot be false")
+        return v
 
 class UserConsent(BaseModel):
     marketing_consent: bool

@@ -167,8 +167,8 @@ class UserCreate(RequestBody, UserBase):
             raise ValueError(BLOCKED_MESSAGE)
         return self
 
-    gdpr_consent: StrictBool | None = Field(None, deprecated=True, description=(
-        "Accepted and ignored: an account is processed for the contract and by law, which takes no consent."
+    gdpr_consent: StrictBool | None = Field(None, description=(
+        "Not needed any more, accepted and ignored: an account is processed for the contract and by law, which takes no consent."
     ))
     privacy_policy_accepted: StrictBool = Field(
         ..., description="Must be true: the privacy policy was read. Recorded with its version."
