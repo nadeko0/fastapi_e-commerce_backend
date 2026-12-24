@@ -15,6 +15,13 @@
 # is byte for byte the binary analysed above (sha256 52c8749d0142edd2...,
 # gosu 1.19, go1.24.6), and Trivy reports the same 26 IDs without this file.
 #
+# Added on 2026-12-24: CVE-2026-97044, 97048, 97049 and 97053 (published after
+# the last scan). govulncheck v1.9.0 in binary mode finds no vulnerable stdlib
+# symbol in the gosu of postgres:18.6-alpine (sha256 52c8749d0142edd2...) or of
+# postgres:18.7-alpine (sha256 b1892636c281590f..., also go1.24.6). On the 18.6
+# binary it does report GO-2026-6686 in github.com/moby/sys/user, which Trivy
+# does not flag at HIGH or CRITICAL; the 18.7 binary has no finding at all.
+#
 # Re-check when the postgres digest in docker/postgres/Dockerfile changes, and drop
 # every entry whose fixed Go version a newer gosu build carries (the scan then
 # no longer reports it): run `govulncheck -mode=binary` on the extracted
@@ -124,3 +131,19 @@ vulnerabilities:
     paths:
       - "usr/local/bin/gosu"
     statement: "GO-2026-6607: govulncheck (binary mode, 2026-10-25, v1.9.0) finds no call to the vulnerable symbol in gosu; gosu only drops privileges at container start (tianon/gosu SECURITY.md). Re-check when the postgres digest changes."
+  - id: CVE-2026-97044
+    paths:
+      - "usr/local/bin/gosu"
+    statement: "GO-2026-7051: govulncheck (binary mode, 2026-12-24, v1.9.0) finds no call to the vulnerable symbol in gosu; gosu only drops privileges at container start (tianon/gosu SECURITY.md). Re-check when the postgres digest changes."
+  - id: CVE-2026-97048
+    paths:
+      - "usr/local/bin/gosu"
+    statement: "GO-2026-7037: govulncheck (binary mode, 2026-12-24, v1.9.0) finds no call to the vulnerable symbol in gosu; gosu only drops privileges at container start (tianon/gosu SECURITY.md). Re-check when the postgres digest changes."
+  - id: CVE-2026-97049
+    paths:
+      - "usr/local/bin/gosu"
+    statement: "GO-2026-7039: govulncheck (binary mode, 2026-12-24, v1.9.0) finds no call to the vulnerable symbol in gosu; gosu only drops privileges at container start (tianon/gosu SECURITY.md). Re-check when the postgres digest changes."
+  - id: CVE-2026-97053
+    paths:
+      - "usr/local/bin/gosu"
+    statement: "GO-2026-7049: govulncheck (binary mode, 2026-12-24, v1.9.0) finds no call to the vulnerable symbol in gosu; gosu only drops privileges at container start (tianon/gosu SECURITY.md). Re-check when the postgres digest changes."
