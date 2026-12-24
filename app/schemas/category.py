@@ -2,19 +2,19 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.common import Int32, RequestBody, ResponseBody, input_schema
+from app.schemas.common import InputText, Int32, RequestBody, ResponseBody, input_schema
 
 
 class CategoryBase(BaseModel):
-    """No length limit on the name: it is an input rule (CategoryCreate,
-    CategoryUpdate), and a stored row that breaks it must still be readable."""
+    """No length limit on the name: it is an input rule (CategoryCreate), and
+    a stored row that breaks it must still be readable."""
     name: str
     description: str | None = None
     parent_id: Int32 | None = None
 
 class CategoryCreate(RequestBody, CategoryBase):
     """Schema for creating a new category"""
-    name: str = Field(..., min_length=2, max_length=100)
+    name: InputText = Field(..., min_length=2, max_length=100)
 
     # validate_parent_id: an id is positive; null (a root category) is not an id.
     model_config = ConfigDict(json_schema_extra=input_schema(rules={"parent_id": {"exclusiveMinimum": 0}}))

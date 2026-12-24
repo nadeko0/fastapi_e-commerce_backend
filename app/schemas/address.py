@@ -4,7 +4,14 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.models.enums import AddressType
-from app.schemas.common import E164_PHONE_PATTERN, Int32, RequestBody, ResponseBody, input_schema
+from app.schemas.common import (
+    E164_PHONE_PATTERN,
+    InputText,
+    Int32,
+    RequestBody,
+    ResponseBody,
+    input_schema,
+)
 
 
 # Mirrors app.schemas.user.UserBase's phone validation exactly - both
@@ -37,6 +44,16 @@ def _normalise_input_country(v: str) -> str:
     v = _normalise_country(v)
     if len(v) > 100:
         raise ValueError('String should have at most 100 characters')
+    return v
+
+
+def _validate_input_postal_code(v: str) -> str:
+    """Input schemas only: spaces are dropped, and "..." is not a code."""
+    v = ''.join(v.split())
+    if not 3 <= len(v) <= 20:
+        raise ValueError('Invalid postal code length')
+    if not any(char.isalnum() for char in v):
+        raise ValueError('Postal code must contain a letter or a digit')
     return v
 
 
@@ -106,11 +123,11 @@ class AddressBase(BaseModel):
         return _read_phone(v)
 
 class AddressCreate(RequestBody, AddressBase):
-    street: str = Field(..., min_length=5, max_length=255)
-    city: str = Field(..., min_length=2, max_length=100)
-    state: str = Field(..., min_length=2, max_length=100)
+    street: InputText = Field(..., min_length=5, max_length=255)
+    city: InputText = Field(..., min_length=2, max_length=100)
+    state: InputText = Field(..., min_length=2, max_length=100)
     postal_code: str = Field(..., min_length=3, max_length=20)
-    country: str = Field(..., min_length=2, max_length=100)
+    country: InputText = Field(..., min_length=2, max_length=100)
     is_default: StrictBool = Field(default=False)
     delivery_instructions: str | None = Field(None, max_length=500)
 
@@ -132,10 +149,7 @@ class AddressCreate(RequestBody, AddressBase):
     @field_validator('postal_code')
     @classmethod
     def validate_postal_code(cls, v):
-        v = ''.join(v.split())
-        if not 3 <= len(v) <= 20:
-            raise ValueError('Invalid postal code length')
-        return v
+        return _validate_input_postal_code(v)
 
     @field_validator('country')
     @classmethod
@@ -148,11 +162,11 @@ class AddressCreate(RequestBody, AddressBase):
         return _validate_input_phone(v)
 
 class AddressUpdate(RequestBody):
-    street: str | None = Field(None, min_length=5, max_length=255)
-    city: str | None = Field(None, min_length=2, max_length=100)
-    state: str | None = Field(None, min_length=2, max_length=100)
+    street: InputText | None = Field(None, min_length=5, max_length=255)
+    city: InputText | None = Field(None, min_length=2, max_length=100)
+    state: InputText | None = Field(None, min_length=2, max_length=100)
     postal_code: str | None = Field(None, min_length=3, max_length=20)
-    country: str | None = Field(None, min_length=2, max_length=100)
+    country: InputText | None = Field(None, min_length=2, max_length=100)
     address_type: AddressType | None = None
     is_default: StrictBool | None = None
     delivery_instructions: str | None = Field(None, max_length=500)
@@ -176,12 +190,7 @@ class AddressUpdate(RequestBody):
     @field_validator('postal_code')
     @classmethod
     def validate_postal_code(cls, v):
-        if v is None:
-            return v
-        v = ''.join(v.split())
-        if not 3 <= len(v) <= 20:
-            raise ValueError('Invalid postal code length')
-        return v
+        return v if v is None else _validate_input_postal_code(v)
 
     @field_validator('country')
     @classmethod

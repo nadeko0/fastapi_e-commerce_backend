@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from app.schemas.common import (
+    InputText,
     Int32,
     Int32Max,
     RequestBody,
@@ -67,8 +68,8 @@ class ProductBase(BaseModel):
     characteristics: dict[str, ProductCharacteristic] = Field(default_factory=dict)
 
 class ProductCreate(RequestBody, ProductBase):
-    name: str = Field(..., min_length=3, max_length=200)
-    description: str = Field(..., min_length=10)
+    name: InputText = Field(..., min_length=3, max_length=200)
+    description: InputText = Field(..., min_length=10)
     # Required, not defaulted: Pydantic does not run validators on a default,
     # so an omitted `images` would have skipped the rule below and stored a
     # product without images.
@@ -89,8 +90,8 @@ class ProductCreate(RequestBody, ProductBase):
         return list(dict.fromkeys(str(url) for url in v))
 
 class ProductUpdate(RequestBody):
-    name: str | None = Field(None, min_length=3, max_length=200)
-    description: str | None = Field(None, min_length=10)
+    name: InputText | None = Field(None, min_length=3, max_length=200)
+    description: InputText | None = Field(None, min_length=10)
     price: NonNegativeMoney | None = None
     stock_quantity: Int32Max | None = Field(None, ge=0)
     category_id: Int32 | None = None
