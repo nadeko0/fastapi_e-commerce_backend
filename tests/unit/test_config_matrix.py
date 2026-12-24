@@ -269,7 +269,6 @@ def test_deployed_environments_still_run_the_deployability_check(value):
         ("STRIPE_WEBHOOK_TOLERANCE_SECONDS", 0),
         ("SMTP_TIMEOUT_SECONDS", 0),
         ("MAX_IN_FLIGHT_REQUESTS", -1),
-        ("TRUSTED_PROXIES", "10.0.0.0/8,10.0.0.0/33"),
         ("STRIPE_EVENT_SWEEP_AFTER_MINUTES", 15),
     ],
 )

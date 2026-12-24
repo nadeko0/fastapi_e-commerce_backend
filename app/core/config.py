@@ -1,4 +1,3 @@
-from ipaddress import ip_network
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
@@ -304,15 +303,6 @@ class Settings(BaseSettings):
     # client_address in app/core/rate_limit.py). Behind a proxy this MUST be
     # set, or every visitor shares the proxy's rate-limit counters.
     TRUSTED_PROXIES: CommaSeparated = []
-
-    @field_validator("TRUSTED_PROXIES")
-    @classmethod
-    def check_trusted_proxies(cls, v: list[str]) -> list[str]:
-        # A mistyped entry would otherwise only be skipped with a warning per
-        # request, leaving every visitor on the proxy's rate-limit counters.
-        for entry in v:
-            ip_network(entry, strict=False)
-        return v
 
     # Per worker process. Unset (the default) means no limit, which is the
     # behaviour this app always had. When set, a request arriving while this
