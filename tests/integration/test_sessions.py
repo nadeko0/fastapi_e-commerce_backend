@@ -419,6 +419,20 @@ def test_logout_ends_the_earlier_access_tokens_of_the_session_and_no_other(clien
     assert _me(client, other_device["access_token"]) == 200
 
 
+def test_an_ended_session_leaves_the_list_of_the_users_sessions(client, db_session, fake_redis):
+    # The list only grew: its TTL starts again at every login.
+    _register(client)
+    listed = f"refresh_user:{_user(db_session).id}"
+    logged_out, replayed, current = (_login(client).json() for _ in range(3))
+    assert fake_redis.scard(listed) == 3
+
+    assert _logout(client, logged_out, json={"refresh_token": logged_out["refresh_token"]}).status_code == 200
+    assert _refresh(client, replayed["refresh_token"]).status_code == 200
+    assert _refresh(client, replayed["refresh_token"]).status_code == 401
+
+    assert fake_redis.smembers(listed) == {_claims(current["refresh_token"])["family"]}
+
+
 def test_a_refresh_token_used_twice_ends_the_access_tokens_too(client):
     first = _tokens(client)
     second = _refresh(client, first["refresh_token"]).json()

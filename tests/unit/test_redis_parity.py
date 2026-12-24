@@ -365,9 +365,9 @@ def test_refresh_token_lifecycle_and_keys(svc, raw):
     assert svc.consume_refresh_token("j1") is None  # replay
     assert svc.consume_refresh_token("never-issued") is None
 
-    assert svc.revoke_refresh_family("fam") is True
+    assert svc.revoke_refresh_family("fam", 7) is True
     assert 0 < raw.ttl("refresh_revoked:fam") <= settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    assert raw.exists("refresh_active:j2", "refresh_family:fam") == 0
+    assert raw.exists("refresh_active:j2", "refresh_family:fam", "refresh_user:7") == 0
 
 
 def test_revoke_user_refresh_families_ends_every_chain(svc, raw):
@@ -464,7 +464,7 @@ def broken(monkeypatch):
         (lambda s: s.add_to_blacklist("t", 60), False),
         (lambda s: s.mark_once("k", 60), True),  # fail open
         (lambda s: s.register_refresh_token("j", 7, "f", 60), False),
-        (lambda s: s.revoke_refresh_family("f"), False),
+        (lambda s: s.revoke_refresh_family("f", 7), False),
         (lambda s: s.revoke_user_refresh_families(7), False),
         (lambda s: s.cache_product(1, {}), False),
         (

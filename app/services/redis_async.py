@@ -459,7 +459,7 @@ class AsyncRedisService:
             self._handle_redis_error(f"consume_refresh_token: {str(e)}")
             raise TokenStateUnavailable from e
 
-    async def revoke_refresh_family(self, family_id: str) -> bool:
+    async def revoke_refresh_family(self, family_id: str, user_id: int | None) -> bool:
         try:
             # Marked first: a rotation that adds a jti to the family after
             # the SMEMBERS below cannot then redeem its old token
@@ -474,6 +474,7 @@ class AsyncRedisService:
             if members:
                 await self._redis.delete(*[f"refresh_active:{jti}" for jti in members])
             await self._redis.delete(family_key)
+            await self._redis.srem(f"refresh_user:{user_id}", family_id)
             return True
         except RedisError as e:
             self._handle_redis_error(f"revoke_refresh_family: {str(e)}")
@@ -483,7 +484,7 @@ class AsyncRedisService:
         try:
             user_key = f"refresh_user:{user_id}"
             for family_id in cast(set[str], await self._redis.smembers(user_key)):
-                if not await self.revoke_refresh_family(family_id):
+                if not await self.revoke_refresh_family(family_id, user_id):
                     return False
             await self._redis.delete(user_key)
             return True
