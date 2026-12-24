@@ -13,8 +13,9 @@ from app.models.base import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-# Set the database URL from settings
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URI.get_secret_value())
+# Set the database URL from settings. "%" is escaped for ConfigParser: a
+# percent-encoded password failed as an interpolation error that quoted the URL.
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URI.get_secret_value().replace("%", "%%"))
 
 # Logging from alembic.ini, for the alembic command. disable_existing_loggers
 # is False because the default disables every logger already created, which

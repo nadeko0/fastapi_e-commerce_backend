@@ -9,6 +9,7 @@ from pydantic import (
     Field,
     HttpUrl,
     PlainSerializer,
+    StrictBool,
     ValidationInfo,
     WithJsonSchema,
     field_validator,
@@ -48,6 +49,7 @@ class ProductCharacteristic(ResponseBody):
 class ProductCharacteristicInput(RequestBody, ProductCharacteristic):
     """ProductCharacteristic as a client sends it: no unknown members."""
     name: str = Field(..., min_length=1, max_length=100)
+    filterable: StrictBool = True
 
 
 class ProductBase(BaseModel):
@@ -192,7 +194,7 @@ class ProductFilter(BaseModel):
             "product without variants, stock above zero); false or omitted: no filter."
         )
     )] = None
-    characteristics: dict[str, Any] | None = None
+    characteristics: dict[str, str | bool | int | float] | None = None
 
     @field_validator("min_price", "max_price")
     @classmethod
@@ -259,6 +261,7 @@ class ProductVariantBase(BaseModel):
 
 class ProductVariantCreate(RequestBody, ProductVariantBase):
     sku: str = Field(..., min_length=1, max_length=100)
+    is_active: StrictBool = True
 
 class ProductVariantUpdate(RequestBody):
     """Schema for updating an existing product variant. All fields optional."""
@@ -266,7 +269,7 @@ class ProductVariantUpdate(RequestBody):
     attributes: dict[str, Any] | None = None
     price_override: NonNegativeMoney | None = None
     stock_quantity: Int32Max | None = Field(None, ge=0)
-    is_active: bool | None = None
+    is_active: StrictBool | None = None
 
     # price_override is the one member that takes null (it clears the override).
     model_config = ConfigDict(json_schema_extra=input_schema(

@@ -18,6 +18,7 @@ from test_order_expiry import _order, _place, _stock
 from test_orders import (
     CART_PREFIX,
     ORDERS_PREFIX,
+    USERS_PREFIX,
     _auth_headers,
     _checkout_ready_buyer,
     _login,
@@ -372,6 +373,56 @@ def _file_aged(directory: Path, name: str, now: datetime, age_seconds: int) -> P
     mtime_ns = int((now.timestamp() - age_seconds) * 1_000_000_000)
     os.utime(path, ns=(mtime_ns, mtime_ns))
     return path
+
+
+def test_the_archive_holds_the_address_and_names_each_order_was_placed_with(
+    client, db_session, gdpr_mails, export_builds, tasks_db
+):
+    token, order, product, _ = _place(client, db_session, email="moved@example.com")
+    placed_name = product.name
+    changed = client.patch(
+        f"{USERS_PREFIX}/addresses/{order['shipping_address']['id']}",
+        json={"street": "99 New Street"},
+        headers=_auth_headers(token),
+    )
+    assert changed.status_code == 200, changed.text
+    product.name = "Renamed product"
+    db_session.commit()
+
+    request_id = _data_request(client, token, "export").json()["request_id"]
+    user_id = db_session.query(User).filter_by(email="moved@example.com").one().id
+    assert tasks.build_gdpr_export.run(user_id, request_id) == "ready"
+
+    with zipfile.ZipFile(export_path(request_id)) as zf:
+        stored = json.loads(zf.read("orders.json"))[0]
+    assert stored["ship_to_street"] == "123 Main Street"
+    assert (stored["ship_to_city"], stored["ship_to_postal_code"], stored["ship_to_country"]) == (
+        "Springfield", "62701", "US"
+    )
+    assert stored["items"][0]["product_name_snapshot"] == placed_name
+
+
+def test_anonymisation_deletes_the_account_s_cart_and_no_other(
+    client, db_session, gdpr_mails, tasks_db, fake_redis
+):
+    token, _, product, _ = _place(client, db_session, email="cart.erased@example.com")
+    other_token, _, other_product, _ = _place(client, db_session, email="cart.kept@example.com")
+    for owner, item in ((token, product), (other_token, other_product)):
+        added = client.post(f"{CART_PREFIX}/items", json={"product_id": item.id, "quantity": 1},
+                            headers=_auth_headers(owner))
+        assert added.status_code == 200, added.text
+    assert _data_request(client, token, "deletion").status_code == 200
+    db_session.expire_all()
+    erased = db_session.query(User).filter_by(email="cart.erased@example.com").one()
+    kept = db_session.query(User).filter_by(email="cart.kept@example.com").one()
+    erased.data_deletion_date = utc_now() - timedelta(days=settings.DATA_DELETION_GRACE_PERIOD_DAYS + 1)
+    db_session.commit()
+    assert fake_redis.exists(f"cart:{erased.id}")
+
+    assert tasks.cleanup_inactive_accounts.run() == 1
+
+    assert not fake_redis.exists(f"cart:{erased.id}")
+    assert fake_redis.exists(f"cart:{kept.id}")
 
 
 def test_archives_are_deleted_only_once_older_than_their_limit_and_all_of_them_are_counted(

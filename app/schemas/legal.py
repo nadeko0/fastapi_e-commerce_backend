@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 # Reused rather than redefined: app.schemas.user.ConsentHistory has the
 # identical shape (both were unified to match the one
@@ -15,8 +15,8 @@ from app.schemas.user import ConsentHistory
 
 
 class ConsentUpdate(RequestBody):
-    marketing_consent: bool = Field(description="Whether marketing emails are allowed.")
-    privacy_policy_accepted: bool = Field(description="Whether the privacy policy is accepted.")
+    marketing_consent: StrictBool = Field(description="Whether marketing emails are allowed.")
+    privacy_policy_accepted: StrictBool = Field(description="Whether the privacy policy is accepted.")
 
     model_config = ConfigDict(
         json_schema_extra={

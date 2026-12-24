@@ -4,7 +4,7 @@ the stall this prevents)."""
 import asyncio
 
 import pytest
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
@@ -157,8 +157,45 @@ def _request_scope(spec_version: str) -> dict:
     }
 
 
+def test_a_background_task_does_not_hold_a_slot():
+    """Background tasks (mails) run after the response, inside the ASGI call."""
+    async def scenario():
+        answered, mail_sent = asyncio.Event(), asyncio.Event()
+        app = FastAPI()
+
+        @app.get("/stream")
+        async def order(background_tasks: BackgroundTasks):
+            background_tasks.add_task(mail_sent.wait)
+            return {"ok": True}
+
+        middleware = InFlightLimitMiddleware(app, limit=1)
+        statuses = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+            elif not message.get("more_body", False):
+                answered.set()
+
+        first = asyncio.create_task(middleware(_request_scope("2.4"), receive, send))
+        await asyncio.wait_for(answered.wait(), timeout=2)
+        second = asyncio.create_task(middleware(_request_scope("2.4"), receive, send))
+        await asyncio.sleep(0.05)
+        assert not first.done(), "the first request's mail is still being sent"
+        mail_sent.set()
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=2)
+        return statuses, middleware.in_flight
+
+    statuses, in_flight = asyncio.run(scenario())
+    assert statuses == [200, 200]
+    assert in_flight == 0
+
+
 def test_slot_is_released_when_the_client_disconnects_mid_response():
-    """A slot is held for as long as the ASGI call lasts, so a client that
+    """A slot is held until the response is complete, so a client that
     goes away while its response is still being produced must give it back
     (Starlette's docs: cleanup belongs in try/finally, which also runs on a
     disconnect or a cancellation). Driven at ASGI level: the request is in

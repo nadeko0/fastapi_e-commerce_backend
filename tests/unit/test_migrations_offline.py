@@ -13,10 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _alembic(*args):
+def _alembic(*args, **env):
     return subprocess.run(
         [sys.executable, "-m", "alembic", *args],
-        cwd=ROOT, env=dict(os.environ), capture_output=True, text=True, timeout=120,
+        cwd=ROOT, env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
                                                                         check=False,
     )
 
@@ -29,6 +29,17 @@ def test_upgrade_head_renders_as_sql_without_a_database():
     assert "CREATE TABLE users" in sql
     assert "CREATE UNIQUE INDEX uq_users_email_lower ON users (lower(email))" in sql
     assert "UPDATE alembic_version SET version_num=" in sql
+
+
+def test_a_password_with_a_percent_encoded_character_works_and_stays_out_of_the_output():
+    # Alembic's config reads "%" as an interpolation: it refused the URL and
+    # printed it, password included.
+    url = "postgresql+psycopg://owner:Fake%40pass%2Fw0rd@localhost/shop"
+
+    result = _alembic("upgrade", "head", "--sql", DATABASE_URI=url)
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "Fake" not in result.stdout + result.stderr
 
 
 def test_the_offline_script_carries_the_duplicate_email_check_before_the_index():

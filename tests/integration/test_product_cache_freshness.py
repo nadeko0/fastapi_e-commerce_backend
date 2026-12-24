@@ -153,6 +153,15 @@ def test_the_entry_cannot_outlive_a_lost_invalidation_for_long(client, db_sessio
     assert codec.PRODUCT_CACHE_TTL.total_seconds() == 300
 
 
+def test_an_entry_that_is_not_a_product_is_rebuilt(client, db_session, fake_redis):
+    _, _, product, _ = _place(client, db_session, quantity=3)
+    key = f"product:{product.id}"
+    fake_redis.set(key, '{"id": "not a product"}')
+
+    assert _stock_in_detail(client, product) == 7
+    assert codec.deserialize(fake_redis.get(key))["stock_quantity"] == 7
+
+
 def test_admin_edit_still_refreshes_the_detail(client, db_session):
     _, _, product, _ = _place(client, db_session, quantity=3)
     admin = _make_admin(db_session)

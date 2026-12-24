@@ -1,7 +1,9 @@
 """Row locks that only a real PostgreSQL server can show.
 
-Three locks that the rest of the suite cannot observe on SQLite:
+Locks that the rest of the suite cannot observe on SQLite, among them:
 
+* a replay of a failed Stripe event locks its row, so two admins cannot both
+  publish it;
 * the expiry sweep skips, rather than waits for, an order another connection
   is working on (``FOR UPDATE SKIP LOCKED`` in app/tasks.py);
 * an export request locks the user row while it decides whether to start a
@@ -13,9 +15,11 @@ Every test names, next to it, the mutants it is written to kill.  Like
 tests/integration/test_postgres_only.py, these are skipped unless
 TEST_DATABASE_URL points at a server (see tests/conftest.py).
 """
+import contextlib
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 
@@ -25,16 +29,50 @@ from payment_support import Shop
 from sqlalchemy import event, text
 
 from app import tasks
+from app.api.v1.admin import webhook_events
 from app.core.clock import utc_now
 from app.core.config import settings
 from app.main import app
 from app.models.order import Order
-from app.models.payment import Payment
+from app.models.payment import Payment, WebhookEvent
 from app.models.user import User
 
 pytestmark = requires_postgres
 
 LEGAL = "/api/v1/legal"
+
+
+def test_two_replays_of_one_failed_event_publish_it_once(client, db_session, monkeypatch):
+    # Kills: the FOR UPDATE of replay_webhook_event removed.
+    db_session.add(WebhookEvent(event_id="evt_replay_race", event_type="payment_intent.succeeded",
+                                payload='{"id": "evt_replay_race"}', status="failed", attempts=5))
+    db_session.commit()
+    published = []
+    monkeypatch.setattr(webhook_events, "enqueue_event", lambda event_id: published.append(event_id) or True)
+    shop = Shop(client, db_session)
+    admins = [shop.admin(), shop.admin()]
+    both_read = threading.Barrier(2)
+
+    def hold(conn, cursor, statement, *rest):
+        # Without the lock both requests read the row before either changes
+        # it; with it the second cannot read, and the first stops waiting.
+        if statement.startswith("SELECT") and "FROM webhook_events" in statement:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_read.wait(timeout=2)
+
+    def replay(headers):
+        with TestClient(app) as own_client:
+            return own_client.post("/api/v1/admin/webhook-events/evt_replay_race/replay", headers=headers)
+
+    event.listen(async_engine.sync_engine, "after_cursor_execute", hold)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codes = sorted(response.status_code for response in pool.map(replay, admins))
+    finally:
+        event.remove(async_engine.sync_engine, "after_cursor_execute", hold)
+
+    assert codes == [200, 409]
+    assert published == ["evt_replay_race"]
 
 
 def _blocked_on_a_lock():
@@ -364,3 +402,70 @@ def test_a_failed_export_publish_keeps_a_concurrent_change_of_the_export_row(
         "connection's change: the user row was not re-read under the row lock"
     )
     assert by_id[entry["request_id"]]["status"] == "failed"
+
+
+# -- Writers that read a user row before changing it ---------------------------
+
+def _run_while_the_users_are_held(user_ids, *requests):
+    """Send the requests (through one client, so on one event loop, as one
+    worker serves them) while another connection holds those user rows, and
+    release the rows once every request waits for a lock: they all start from
+    the same committed state."""
+    responses = [None] * len(requests)
+
+    def send(index, request):
+        responses[index] = request()
+
+    threads = [threading.Thread(target=send, args=pair) for pair in enumerate(requests)]
+    holder = engine.connect()
+    transaction = holder.begin()
+    try:
+        holder.execute(text("SELECT id FROM users WHERE id = ANY(:ids) FOR UPDATE"), {"ids": user_ids})
+        for thread in threads:
+            thread.start()
+        assert _wait_until(lambda: _blocked_on_a_lock() >= len(requests))
+    finally:
+        transaction.rollback()
+        holder.close()
+        for thread in threads:
+            thread.join(timeout=60)
+    return responses
+
+
+def test_two_administrators_cannot_both_erase_themselves(client, db_session, monkeypatch):
+    monkeypatch.setattr("app.services.email.send_gdpr_request_received", lambda *a, **k: True)
+    monkeypatch.setattr("app.services.email.send_gdpr_deletion_confirmation", lambda *a, **k: True)
+    admins = [Shop(client, db_session).buyer() for _ in range(2)]
+    for admin in admins:
+        db_session.get(User, admin.user_id).role = "admin"
+    db_session.commit()
+
+    def erase(admin):
+        return lambda: client.post(
+            f"{LEGAL}/data-request", headers=admin.headers,
+            json={"request_type": "deletion", "password": "Str0ngPass1"},
+        )
+
+    responses = _run_while_the_users_are_held([a.user_id for a in admins], *map(erase, admins))
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    db_session.expire_all()
+    assert db_session.query(User).filter(User.role == "admin", User.is_active).count() == 1
+
+
+def test_consent_changes_made_at_once_are_all_recorded(client, db_session):
+    buyer = Shop(client, db_session).buyer()
+
+    responses = _run_while_the_users_are_held(
+        [buyer.user_id],
+        lambda: client.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
+        lambda: client.post(
+            f"{LEGAL}/consent", headers=buyer.headers,
+            json={"marketing_consent": True, "privacy_policy_accepted": False},
+        ),
+    )
+
+    assert [response.status_code for response in responses] == [200, 200]
+    db_session.expire_all()
+    history = db_session.get(User, buyer.user_id).consent_history
+    assert sorted(entry["type"] for entry in history) == ["marketing", "privacy_policy"]

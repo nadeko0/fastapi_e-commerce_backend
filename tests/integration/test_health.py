@@ -43,6 +43,22 @@ def test_health_check_reports_healthy_when_everything_is_up(client, monkeypatch)
     }
 
 
+def test_only_a_degraded_health_check_is_logged(client, monkeypatch, caplog):
+    def health_lines():
+        return [r for r in caplog.records if r.name == "app.main" and "Health" in r.getMessage()]
+
+    caplog.set_level("INFO")
+    client.get("/health")
+    assert health_lines() == []
+
+    async def _down(*args):
+        return False
+
+    monkeypatch.setattr(probes_module, "redis_is_up", _down)
+    client.get("/health")
+    assert [r.levelname for r in health_lines()] == ["WARNING"]
+
+
 def test_health_check_does_not_disclose_version_or_environment(client):
     body = client.get("/health").json()
 

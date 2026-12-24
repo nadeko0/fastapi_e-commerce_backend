@@ -35,7 +35,6 @@ from app.core.security import get_password_hash
 from app.models.order import Order
 from app.models.payment import Payment
 from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
-from app.models.product import Product
 from app.models.user import User
 from app.schemas.order import OrderStatus
 from app.services import stripe_event_redaction, stripe_events
@@ -45,6 +44,7 @@ from app.services.email import (
     send_low_stock_alert_email,
     send_order_cancellation_email,
 )
+from app.services.gdpr import retention_has_passed
 from app.services.gdpr_export import (
     build_export,
     delete_expired_exports,
@@ -65,6 +65,7 @@ from app.services.orders import (
 from app.services.payment import get_payment_provider
 from app.services.reconciliation import reconcile_payments
 from app.services.redis import RedisService
+from app.services.stock_alerts import low_stock
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +374,14 @@ def _anonymise_pending(
         for account in erased:
             assert unusable_hash is not None, "unusable_hash is computed when erased is non-empty"
             _anonymise_account(account, unusable_hash)
-        stripe_event_redaction.redact_users_events(db, [a.id for a in erased])
+        erased_ids = [a.id for a in erased]
+        stripe_event_redaction.redact_users_events(db, erased_ids)
         purged_count += len(erased)
         db.commit()
+        # After the commit. With Redis down this only logs, and the cart
+        # expires with its TTL.
+        for user_id in erased_ids:
+            RedisService().delete_cart(user_id)
         for recipient in recipients:
             try:
                 send_gdpr_deletion_completed(
@@ -437,9 +443,8 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     and keeping a live customer's account for N days from sign-up would
     delete everyone. The narrowest reading is applied: an account that is
     deactivated (is_active false: closed, not merely quiet) and has shown no
-    activity (last_login, last_activity_date, which any change to the row
-    refreshes) for the user's own data_retention_period days (the setting's
-    value when unset) is anonymised exactly like an erasure request:
+    activity for that long (app/services/gdpr.py retention_has_passed, which
+    GET /legal/data-retention answers from too) is anonymised like an erasure request:
     personal identifiers go, orders and invoices stay (Art. 17(3)(b)), and
     the stored Stripe events about its payments are redacted. Active
     accounts and administrators are never touched. Accounts already
@@ -457,20 +462,7 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     ).order_by(User.id)
     now = utc_now()
 
-    def retention_has_passed(account: User) -> bool:
-        # The period is per user (their own data_retention_period, the
-        # setting's value when unset), so the comparison is made here, not in
-        # SQL: the candidates are only the deactivated, not yet anonymised
-        # accounts, and every purge shrinks that set.
-        days = account.data_retention_period or settings.USER_DATA_RETENTION_DAYS
-        last_seen = max(
-            moment for moment in (
-                account.last_login, account.last_activity_date, account.created_at
-            ) if moment is not None
-        )
-        return now - last_seen > timedelta(days=days)
-
-    purged = _anonymise_pending(db, pending, batch_size, retention_has_passed)
+    purged = _anonymise_pending(db, pending, batch_size, lambda a: retention_has_passed(a, now))
     logger.info("Retention purge anonymised %d account(s)", purged)
     return purged
 
@@ -624,21 +616,12 @@ def sweep_stripe_events() -> int:
 )
 def check_low_stock(threshold: int = 5) -> None:
     with task_session() as db:
-        low_stock_products = db.scalars(
-            select(Product).where(
-                Product.is_active,
-                Product.stock_quantity <= threshold,
-            )
-        ).all()
+        rows = low_stock(db, threshold)
 
-        # Loaded: end the transaction before the SMTP call.
-        db.expunge_all()
+        # Plain rows, all loaded: end the transaction before the SMTP call.
         db.rollback()
-        if low_stock_products:
-            send_low_stock_alert_email(
-                settings.ADMIN_EMAIL,
-                low_stock_products
-            )
+        if rows:
+            send_low_stock_alert_email(settings.ADMIN_EMAIL, rows)
 
 # 'task' is the registered task name (see the note on task_routes above).
 # With the "app.tasks." prefix these entries used to carry, beat published
@@ -700,7 +683,7 @@ celery.conf.beat_schedule = {
 def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
     """
     Expires the Idempotency-Keys of orders older than IDEMPOTENCY_KEY_TTL_HOURS
-    (draft-ietf-httpapi-idempotency-key-header-08, section 2.3). The key and
+    (draft-ietf-httpapi-idempotency-key-header-09, section 2.3). The key and
     its fingerprint are set to NULL; the unique index on (user, key) then
     accepts the same value again, as a new key. Nothing is deleted and
     updated_at is left as it was (expiring a key is not a change of the order).

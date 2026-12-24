@@ -39,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # gitleaks scans the history
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -55,6 +56,32 @@ jobs:
           if [ -n "$long" ]; then echo "$long"; exit 1; fi
       - name: Deploy command tests
         run: bash deploy/test_ecommerce_deploy.sh
+      # The server runs this file; nothing else here would read it. .env.example
+      # stands in for the server's .env and only has to satisfy interpolation.
+      - name: The production Compose file is valid
+        run: |
+          cp .env.example deploy/.env
+          env -u POSTGRES_USER -u POSTGRES_PASSWORD -u POSTGRES_DB IMAGE_TAG=v0.0.0 \
+            docker compose -f deploy/compose.prod.yml config -q
+          rm deploy/.env
+      - name: ShellCheck
+        run: >-
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo
+          koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+          -S warning .github/scripts/migration_compat.sh deploy/ecommerce-deploy docker/postgres/initdb/10-app-role.sh
+      - name: Hadolint
+        run: |
+          for file in Dockerfile docker/postgres/Dockerfile docker/redis/Dockerfile; do
+            docker run --rm -i hadolint/hadolint:v2.14.0-alpine@sha256:7aba693c1442eb31c0b015c129697cb3b6cb7da589d85c7562f9deb435a6657c hadolint - < "$file"
+          done
+      # The pre-commit hooks only protect a clone that installed them.
+      - name: zizmor on the workflows
+        run: uv run prek run zizmor --all-files
+      - name: gitleaks on the history
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --config /repo/.gitleaks.toml --redact --no-banner /repo
       - name: Known vulnerabilities in uv.lock
         run: |
           uv export -q --all-groups --all-extras --no-emit-project --no-header --format requirements-txt -o "$RUNNER_TEMP/req.txt"
@@ -82,7 +109,7 @@ jobs:
       - name: Payment layer coverage gate (100% lines and branches)
         run: >-
           uv run coverage report --fail-under=100 --skip-covered
-          --include="app/api/v1/orders/*.py,app/services/orders.py,app/services/payment/*.py,app/schemas/order.py,app/models/order.py,app/models/order_items.py,app/models/payment.py,app/models/payment_ledger.py,app/tasks.py,app/services/email/messages.py,app/services/email/templates.py,app/services/stripe_events.py,app/services/stripe_event_redaction.py,app/services/reconciliation.py,app/models/payment_discrepancy.py,app/schemas/webhook_event.py"
+          --include="app/api/v1/orders/*.py,app/api/v1/admin/payments.py,app/services/orders.py,app/services/payment/*.py,app/schemas/order.py,app/models/order.py,app/models/order_items.py,app/models/payment.py,app/models/payment_ledger.py,app/tasks.py,app/services/email/messages.py,app/services/email/templates.py,app/services/stripe_events.py,app/services/stripe_event_redaction.py,app/services/reconciliation.py,app/models/payment_discrepancy.py,app/schemas/webhook_event.py"
           --omit="app/services/payment/stripe_provider.py"
       - name: Coverage table on the run page
         if: always()
@@ -94,15 +121,15 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+        image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
         env:
           POSTGRES_USER: ci
           POSTGRES_PASSWORD: ci
           POSTGRES_DB: ci
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U ci -d ci" --health-interval 5s --health-retries 12
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U ci -d ci" --health-interval 5s --health-retries 12
       redis:
-        image: redis:8.8-alpine@sha256:1273af45b299d2b8b60d0e400d90aa6c2c5b1794f01d6a7ca60ff3ba6e65efb5
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12
     env:

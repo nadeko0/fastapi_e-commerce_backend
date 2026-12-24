@@ -1,4 +1,4 @@
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import Problem, ProblemType, problem_response
 from app.core.probes import PROBE_PATHS
@@ -22,9 +22,12 @@ class InFlightLimitMiddleware:
     (get_current_user and the route share the request's DbSession), so the
     ceiling is DB_POOL_SIZE + DB_MAX_OVERFLOW of the async pool.
 
-    The count is per worker process, and it covers a request for as long as
-    its ASGI call lasts, which includes dependency teardown - the phase the
-    stall was hiding in. Deliberately a plain ASGI middleware rather than
+    The count is per worker process. A request gives its slot back with the
+    last part of its response, not at the end of its ASGI call: background
+    tasks run in between, and a slow mail server would hold every slot while
+    the database is idle. The connection is already returned by then, because
+    DbSession is closed before the response is sent (app/core/database.py).
+    Deliberately a plain ASGI middleware rather than
     BaseHTTPMiddleware: it has to sit outside everything else and add no
     task or buffering of its own to the requests it lets through.
 
@@ -57,7 +60,20 @@ class InFlightLimitMiddleware:
             return
 
         self.in_flight += 1
+        holds_slot = True
+
+        def release() -> None:
+            nonlocal holds_slot
+            if holds_slot:
+                holds_slot = False
+                self.in_flight -= 1
+
+        async def send_and_release(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                release()
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_and_release)
         finally:
-            self.in_flight -= 1
+            release()

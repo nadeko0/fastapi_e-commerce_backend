@@ -97,9 +97,11 @@ def test_retention_purges_exactly_the_deactivated_idle_accounts(db_session):
         assert db_session.get(User, kept.id).full_name == "Jane Roe"
 
 
-def test_retention_uses_the_users_own_period_and_the_latest_activity(db_session):
-    short = _user(db_session, "short@example.com", idle_days=40, period=30)
-    long = _user(db_session, "long@example.com", idle_days=40, period=60)
+def test_retention_uses_the_current_setting_and_the_latest_activity(db_session, monkeypatch):
+    # Both rows hold the copy taken at sign-up; the setting was shortened since.
+    idle = _user(db_session, "idle@example.com", idle_days=100, period=365)
+    recent = _user(db_session, "recent@example.com", idle_days=40, period=30)
+    monkeypatch.setattr(settings, "USER_DATA_RETENTION_DAYS", 90)
     # Old sign-up and old login, but touched recently: still within retention.
     touched = _user(db_session, "touched@example.com", idle_days=RETENTION + 50)
     touched.last_activity_date = utc_now() - timedelta(days=2)
@@ -111,10 +113,27 @@ def test_retention_uses_the_users_own_period_and_the_latest_activity(db_session)
 
     assert tasks.purge_expired_retention(db_session) == 2
 
-    assert _is_anonymised(db_session, short)
+    assert _is_anonymised(db_session, idle)
     assert _is_anonymised(db_session, never_logged_in)
-    assert not _is_anonymised(db_session, long)
+    assert not _is_anonymised(db_session, recent)
     assert not _is_anonymised(db_session, touched)
+
+
+def test_the_retention_endpoint_counts_from_the_last_activity_like_the_purge(client, db_session):
+    # It used to count from sign-up: a customer in daily use was told the
+    # retention period was over.
+    user = _user(db_session, "regular@example.com", idle_days=RETENTION + 35, is_active=True)
+    login = client.post(
+        "/api/v1/users/login", data={"username": user.email, "password": "Str0ngPass1"}
+    )
+    assert login.status_code == 200, login.text
+
+    response = client.get(
+        "/api/v1/legal/data-retention",
+        headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+    )
+
+    assert response.json() == {"within_retention_period": True, "retention_days": RETENTION}
 
 
 def test_retention_is_idempotent_batched_and_logged(db_session, caplog):
@@ -340,23 +359,35 @@ def test_redact_users_events_matches_compact_json_order_id(db_session):
     assert _payload(db_session, row)["redacted"] is True
 
 
-def test_redact_users_events_applies_sql_needle_filter(db_session, monkeypatch):
-    user = _user(db_session, "sql_filter@example.com", idle_days=1)
-    _order_with_payment(db_session, user, "pi_sql_filter")
+def test_redact_users_events_reads_the_events_in_bounded_statements(db_session, monkeypatch):
+    """One OR of LIKEs over every payload outgrew statement_timeout as orders
+    and events grew. Each statement now reads one page of events, whatever
+    the number of orders being erased."""
+    monkeypatch.setattr(stripe_event_redaction, "_EVENT_PAGE_SIZE", 2)
+    users = [_user(db_session, f"paged{i}@example.com", idle_days=1) for i in range(3)]
+    orders = [_order_with_payment(db_session, u, f"pi_paged_{i}") for i, u in enumerate(users)]
+    rows = [
+        _event(db_session, f"evt_paged_{i}", {"id": f"pi_paged_{i % 3}"}) for i in range(4)
+    ]
+    other = _event(db_session, "evt_other", {"id": "pi_somebody_else"})
+    # A numeric order id, which the old string needles did not match.
+    rows.append(_event(db_session, "evt_number", {"id": "pi_x", "metadata": {"order_id": orders[0].id}}))
 
-    captured = []
+    binds = []
     orig_scalars = db_session.scalars
 
     def spy_scalars(statement, *args, **kwargs):
-        captured.append(statement)
+        binds.append(len(statement.compile().params))
         return orig_scalars(statement, *args, **kwargs)
 
     monkeypatch.setattr(db_session, "scalars", spy_scalars)
-    stripe_event_redaction.redact_users_events(db_session, [user.id])
 
-    assert len(captured) == 1
-    compiled = str(captured[0].compile(compile_kwargs={"literal_binds": True}))
-    assert "LIKE" in compiled or "like" in compiled
+    assert stripe_event_redaction.redact_users_events(db_session, [u.id for u in users]) == 5
+    db_session.commit()
+
+    assert binds == [2, 2, 2, 2]  # id > last, limit: three full pages and the empty one
+    assert all(_payload(db_session, row)["redacted"] for row in rows)
+    assert "redacted" not in _payload(db_session, other)
 
 
 def test_redact_users_events_continues_past_malformed_json_row(db_session):

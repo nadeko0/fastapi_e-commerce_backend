@@ -506,7 +506,9 @@ def test_2A06_pay_does_not_answer_paid_when_success_not_applied(client, db_sessi
 
     monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", create_then_cancel)
     paid = shop.pay(buyer, order["id"], token=PAY_OK)
-    assert paid.status_code in (400, 409) or paid.json()["status"] != "paid"
+    assert paid.status_code == 409
+    [payment] = shop.payments(order["id"])
+    assert (payment.status, payment.requires_manual_review) == ("succeeded", True)
     assert StripePaymentProvider._confirm_calls == []
 
 
@@ -529,7 +531,8 @@ def test_2A07_orphaned_processing_attempt_can_be_retried(client, db_session, mon
     db_session.commit()
 
     again = shop.pay(buyer, order["id"], key="stuck-key-0001")
-    assert again.status_code != 409
+    assert again.status_code == 200, again.text
+    assert [p.status for p in shop.payments(order["id"])] == ["succeeded"]
 
 
 def _admin_headers(client, db_session):

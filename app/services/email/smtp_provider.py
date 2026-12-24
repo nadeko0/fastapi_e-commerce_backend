@@ -16,8 +16,10 @@ import smtplib
 import ssl
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from html.parser import HTMLParser
+
+from email_validator import validate_email
 
 from app.core.config import settings
 from app.services.email.base import EmailProvider, mask_email
@@ -125,7 +127,11 @@ class SmtpEmailProvider(EmailProvider):
     def _create_message(self, to_email: str, subject: str, html_content: str) -> MIMEMultipart:
         message = MIMEMultipart('alternative')
         message['Subject'] = subject
-        message['From'] = f"{self.from_name} <{self.from_email}>"
+        message['From'] = formataddr((self.from_name, self.from_email))
+        # A Unicode domain has an ASCII form that any server takes. A Unicode
+        # name before the @ has none: the server must support SMTPUTF8.
+        if not to_email.isascii():
+            to_email = validate_email(to_email, check_deliverability=False).ascii_email or to_email
         message['To'] = to_email
         # RFC 5322 3.6: Date is required and Message-ID should be present;
         # smtplib adds neither, and providers score mail without them as spam.
