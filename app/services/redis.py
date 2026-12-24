@@ -537,7 +537,7 @@ class RedisService:
             result = self._redis.set(
                 "category:tree",
                 serialized,
-                ex=timedelta(hours=settings.REDIS_PRODUCT_CACHE_TTL_HOURS),
+                ex=codec.CATEGORY_TREE_CACHE_TTL,
             )
 
             if not result:

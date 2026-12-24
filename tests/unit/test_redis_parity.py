@@ -432,7 +432,7 @@ def test_category_tree_round_trip_and_invalid_payloads_are_dropped(svc, raw):
     assert svc.get_cached_category_tree() is None
     assert svc.cache_category_tree(tree)
     assert raw.exists("category:tree") == 1
-    assert 0 < raw.ttl("category:tree") <= settings.REDIS_PRODUCT_CACHE_TTL_HOURS * 3600
+    assert 0 < raw.ttl("category:tree") <= 300
     assert svc.get_cached_category_tree() == tree
 
     for bad in ("not json", "[1, 2]"):

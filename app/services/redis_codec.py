@@ -39,6 +39,9 @@ CATEGORY_TREE_KEY = "category:tree"
 # the staleness when that drop is lost (Redis unreachable at that moment) or
 # a reader re-caches the old row just before the commit.
 PRODUCT_CACHE_TTL = timedelta(minutes=5)
+# As short for the same race: a reader can store the tree it loaded just
+# before a category was added and the entry dropped.
+CATEGORY_TREE_CACHE_TTL = timedelta(minutes=5)
 
 
 class InsufficientStockError(Exception):

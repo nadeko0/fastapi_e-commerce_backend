@@ -296,7 +296,6 @@ class Settings(BaseSettings):
     # reaches the API over https, which is everywhere but a developer's
     # machine: set it to false only to work over plain http locally.
     GUEST_CART_COOKIE_SECURE: bool = True
-    REDIS_PRODUCT_CACHE_TTL_HOURS: int = 1
 
     # Rate limiting settings
     # Reverse proxies/load balancers allowed to set X-Forwarded-For: single
