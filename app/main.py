@@ -28,11 +28,9 @@ logger = logging.getLogger(__name__)
 
 def _log_startup() -> None:
     # Written after setup_logging(), from lifespan, so the JSON handler is
-    # already in place. The last two lines mirror the middleware decisions in
+    # already in place. The lines mirror the middleware decisions in
     # create_app(); logging them at startup keeps them in the event stream.
-    logger.info("Initializing FastAPI application")
-    logger.info("Configuring FastAPI middleware, CORS, and rate limiting")
-    logger.info("Initializing FastAPI application with rate limiting")
+    logger.info("Starting FastAPI application %s", settings.VERSION)
     if settings.MAX_IN_FLIGHT_REQUESTS:
         logger.info("Limiting in-flight requests to %s per worker", settings.MAX_IN_FLIGHT_REQUESTS)
     logger.debug("Configuring CORS with origins: %s", settings.BACKEND_CORS_ORIGINS)
@@ -93,7 +91,9 @@ async def health_check(request: Request):
     }
 
     status_code = 200 if health_status["status"] == "healthy" else 503
-    logger.info("Health check completed with status: %s", health_status['status'])
+    # Every container probe comes through here: only a failure is news.
+    if status_code != 200:
+        logger.warning("Health check degraded: %s", health_status["services"])
     return probes.probe_response(
         request, health_status, status_code,
         headers={"Retry-After": "5"} if status_code == 503 else None,
