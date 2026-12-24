@@ -311,5 +311,5 @@ async def check_data_retention(
     is_valid = gdpr_service.validate_retention_period(current_user)
     return DataRetentionStatus(
         within_retention_period=is_valid,
-        retention_days=current_user.data_retention_period or settings.USER_DATA_RETENTION_DAYS,
+        retention_days=settings.USER_DATA_RETENTION_DAYS,
     )

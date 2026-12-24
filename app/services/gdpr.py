@@ -53,6 +53,19 @@ def find_export(user: User, request_id: str) -> dict[str, Any] | None:
     )
 
 
+def retention_has_passed(user: User, now: datetime) -> bool:
+    """True when USER_DATA_RETENTION_DAYS have gone by since the account was
+    last seen (login, any change to the row, or sign-up). The purge task and
+    GET /legal/data-retention both decide with this. The setting is read now,
+    not from User.data_retention_period: that column holds a copy of the value
+    in force at sign-up, so a shortened period never reached old accounts."""
+    seen = [
+        moment for moment in (user.last_login, user.last_activity_date, user.created_at)
+        if moment is not None
+    ]
+    return bool(seen) and now - max(seen) > timedelta(days=settings.USER_DATA_RETENTION_DAYS)
+
+
 def consent_user_agent(request: Request) -> str | None:
     """The User-Agent to store in a consent history entry. Cut short: the
     header can be ~16 KiB, the entries are kept for good and the row is
@@ -356,8 +369,4 @@ class GDPRService:
         """
         Validate if user data is within retention period
         """
-        if not user.created_at:  # type: ignore[truthy-bool]  # typed non-null; guards a row without a timestamp
-            return True
-
-        retention_days = user.data_retention_period or settings.USER_DATA_RETENTION_DAYS
-        return utc_now() - user.created_at <= timedelta(days=retention_days)
+        return not retention_has_passed(user, utc_now())

@@ -1,6 +1,6 @@
 ---
-version: "1.2"
-effective: 2026-12-01
+version: "1.3"
+effective: 2026-12-24
 ---
 
 Privacy Policy for {company_name}
@@ -73,7 +73,7 @@ You have the right to:
 9. Data Retention
 We keep personal data only as long as necessary for the purposes above.
 
-- Account data: account information, delivery addresses and the other data tied to your account are kept for {retention_days} days after your last activity. A deactivated account without activity for {retention_days} days is anonymised. If you ask us to erase your account, it is deactivated at once and anonymised after a grace period of {deletion_grace_days} day(s), unless the law requires us to keep something longer.
+- Account data: account information, delivery addresses and the other data tied to your account are kept while your account is open. A deactivated account without activity for {retention_days} days is anonymised. If you ask us to erase your account, it is deactivated at once and anonymised after a grace period of {deletion_grace_days} day(s), unless the law requires us to keep something longer.
 - Accounting records: orders, invoices and the payment records needed for tax and accounting are kept for the period the tax and accounting law that applies to the store requires. When an account is erased, the personal identifiers on those records are removed; the financial record itself is kept for that period.
 
 We may keep data longer when required by law or for ongoing legal proceedings.

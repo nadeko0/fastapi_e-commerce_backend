@@ -503,7 +503,7 @@ def test_each_document_keeps_its_effective_date_and_version_whatever_the_clock_s
 
     assert seen["first"] == seen["second"]
     expected = {
-        "privacy-policy": ("1.2", "2026-12-01"),
+        "privacy-policy": ("1.3", "2026-12-24"),
         "terms-of-service": ("1.1", "2026-11-28"),
         "cookie-policy": ("1.1", "2026-11-28"),
     }
