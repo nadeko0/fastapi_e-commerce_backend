@@ -31,6 +31,7 @@ from app.models.payment import (
     Payment,
     WebhookEvent,
 )
+from app.services.orders import LIVE_ATTEMPT_STATUSES
 from app.services.payment.attempts import (
     _PENDING_INTENT_ID_PREFIX,
     _is_checkout_row,
@@ -105,6 +106,24 @@ def _attempt_still_storing_its_id(db: Session, object_data: dict[str, Any]) -> b
     ).first() is not None
 
 
+def _any_attempt_without_an_id(db: Session) -> bool:
+    """
+    Whether a refund of an unknown PaymentIntent may be for a charge of ours
+    whose own event is still to come. A Refund carries neither the order nor
+    the attempt, only the PaymentIntent, so any open attempt that does not
+    know its PaymentIntent id yet may be the one. Without such an attempt the
+    refund belongs to something else on the Stripe account.
+    """
+    return db.scalars(
+        select(Payment.id)
+        .where(
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            Payment.payment_intent_id.like(f"{_PENDING_INTENT_ID_PREFIX}%"),
+        )
+        .limit(1)
+    ).first() is not None
+
+
 def _attempt_named_by_metadata(db: Session, object_data: dict[str, Any]) -> Payment | None:
     """
     The attempt a payment_intent.* event is about, for an event whose
@@ -168,6 +187,9 @@ def _apply_refund_event(db: Session, event_type: str, object_data: dict[str, Any
         if payment_intent_id
         else None
     )
+    if payment_row is None and refund_objects and _any_attempt_without_an_id(db):
+        db.rollback()
+        raise PaymentAttemptNotRecorded("The refunded payment is not recorded yet")
     if payment_row is None or not refund_objects:
         db.commit()
         return {"status": "processed", "applied": False}

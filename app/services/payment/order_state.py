@@ -20,6 +20,7 @@ from app.services.orders import (
 )
 from app.services.payment import get_payment_provider
 from app.services.payment.attempts import _decimal_to_cents
+from app.services.payment.refund_ledger import _settle_refunds
 
 # The name the code logged under before it moved: log filters and alerts keep matching.
 logger = logging.getLogger("app.api.v1.orders")
@@ -77,12 +78,22 @@ def _apply_payment_success(
 
     payment_row.status = "succeeded"
     order.payment_status = PaymentStatus.PAID
-    if _is_valid_status_transition(OrderStatus(order.status), OrderStatus.CONFIRMED):
+    # A refund or a lost dispute may have been recorded before this success:
+    # Stripe does not deliver events in order.
+    _settle_refunds(db, order, payment_row)
+    returned = order.payment_status == PaymentStatus.REFUNDED
+    if not returned and _is_valid_status_transition(OrderStatus(order.status), OrderStatus.CONFIRMED):
         order.status = OrderStatus.CONFIRMED
     order.updated_at = utc_now()
     db.commit()
 
-    if not is_anonymised_email(notify_email):
+    if returned:
+        logger.warning(
+            "Payment %s of order %s was returned in full before its success was "
+            "applied: the order is not confirmed, cancel it to release its stock",
+            payment_row.id, order.id,
+        )
+    elif not is_anonymised_email(notify_email):
         background_tasks.add_task(
             send_payment_received_email,
             notify_email,
