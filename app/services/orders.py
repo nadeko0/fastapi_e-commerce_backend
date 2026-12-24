@@ -12,12 +12,13 @@ of unpaid orders all go through cancel_order_and_restock.
 import logging
 from datetime import timedelta
 
-from sqlalchemy import and_, case, exists, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, or_, select, update
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.clock import utc_now
 from app.core.config import settings
 from app.models.order import Order
+from app.models.order_items import OrderItem
 from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.schemas.common import INT32_MAX
@@ -55,6 +56,16 @@ PAID_ONLY_STATUSES = frozenset({
 # customer may cancel themselves and what expires.
 UNPAID_PAYMENT_STATUSES = frozenset({PaymentStatus.PENDING, PaymentStatus.FAILED})
 
+# Everything OrderResponse reads off an order: its address, its lines, and
+# each line's product and variant (variant_sku). On an AsyncSession a lazy
+# load raises MissingGreenlet, so every query whose result is serialized
+# carries these options.
+ORDER_RESPONSE_LOADS = (
+    joinedload(Order.shipping_address),
+    selectinload(Order.items).joinedload(OrderItem.product),
+    selectinload(Order.items).joinedload(OrderItem.variant),
+)
+
 
 def is_anonymised_email(email: str | None) -> bool:
     """True if email is an anonymised placeholder created by GDPR erasure."""
@@ -63,12 +74,16 @@ def is_anonymised_email(email: str | None) -> bool:
     return email.endswith("@deleted.invalid")
 
 
-def product_has_active_variants(product_id: int):
-    """A scalar select: true when the product has an active variant. Such a
-    product is sold by its variants only (a line without variant_id is
-    refused, in the cart and at checkout); the parent's own price and stock
-    are for a product without variants."""
-    return select(exists().where(ProductVariant.product_id == product_id, ProductVariant.is_active))
+def with_active_variants(product_ids):
+    """Select: which of the products have an active variant. Such a product is
+    sold by its variants only (a line without variant_id is refused, in the
+    cart and at checkout); the parent's own price and stock are for a product
+    without variants."""
+    return (
+        select(ProductVariant.product_id)
+        .where(ProductVariant.product_id.in_(product_ids), ProductVariant.is_active)
+        .distinct()
+    )
 
 
 def products_with_cached_stock(lines) -> list[int]:

@@ -14,6 +14,7 @@ authentication included.
 """
 
 import pytest
+from payment_support import Shop
 from sqlalchemy import event
 from test_admin_orders import _admin_headers, _customer, _headers, _order, _product
 
@@ -114,6 +115,26 @@ def test_admin_order_list(client, db_session):
         _orders_with_items(db_session, customer),
         lambda: client.get(f"{API}/admin/orders", params={"size": 50}, headers=headers),
     ))
+
+
+def test_placing_an_order_reads_its_lines_at_once(client, db_session, monkeypatch):
+    # The stock rows are locked meanwhile. Only the writes grow with the lines.
+    monkeypatch.setattr("app.api.v1.orders.create.send_order_received_email", lambda *a, **k: True)
+    shop = Shop(client, db_session)
+    buyer = shop.buyer()
+
+    def _reads(lines):
+        for n in range(lines):
+            product = shop.product()
+            variant = shop.variant(product) if n % 2 else None
+            assert shop.add_to_cart(buyer, product, variant=variant).status_code == 200
+        with StatementCounter() as counter:
+            response = shop.place_order(buyer)
+        assert response.status_code == 201, response.text
+        assert len(response.json()["items"]) == lines
+        return len([s for s in counter.statements if s.startswith("SELECT")])
+
+    assert _reads(2) == _reads(12) > 0
 
 
 def test_admin_variant_list(client, db_session):

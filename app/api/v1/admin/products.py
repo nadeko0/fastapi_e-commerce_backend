@@ -5,7 +5,7 @@ from sqlalchemy.orm import joinedload
 
 from app.api.merge_patch import PATCH_DESCRIPTION, merge_patch_body
 from app.api.v1.admin._router import router
-from app.api.v1.products import load_product_detail, product_etag
+from app.api.v1.products import load_product_detail, product_etag, to_product_response
 from app.core.clock import utc_now
 from app.core.dependencies import AdminUser, Cache, DbSession
 from app.core.etag import IfMatch, require_etag_for_stock, require_if_match
@@ -26,7 +26,6 @@ from app.schemas.common import Int32
 from app.schemas.product import (
     ProductCreate,
     ProductDetailResponse,
-    ProductInDB,
     ProductResponse,
     ProductUpdate,
 )
@@ -137,14 +136,7 @@ async def create_product(
     assert product_row is not None, "Just-flushed product must exist in database"
     db_product = product_row
 
-    # ProductResponse requires category_name, which is not a Product column,
-    # so from_attributes alone can't populate it. Validate the ORM-mapped
-    # fields first (ProductInDB has no such requirement), then build the
-    # response from that clean field set plus category_name - avoids
-    # spreading Product.__dict__ (which includes SQLAlchemy's internal
-    # _sa_instance_state) into the Pydantic constructor.
-    base = ProductInDB.model_validate(db_product, from_attributes=True)
-    result = ProductResponse(**base.model_dump(), category_name=db_product.category.name)
+    result = to_product_response(db_product)
     set_location(request, response, "get_product", product_id=db_product.id)
 
     await db.commit()
@@ -217,10 +209,7 @@ async def update_product(
             detail="Product not found"
         )
     if if_match is not None:
-        current = ProductResponse(
-            **ProductInDB.model_validate(db_product, from_attributes=True).model_dump(),
-            category_name=db_product.category.name,
-        )
+        current = to_product_response(db_product)
         # The same tag GET /products/{id} returns (hashed with the variants
         # when the product has any).
         require_if_match(if_match, product_etag(current, await load_product_detail(db, current)))
@@ -258,8 +247,7 @@ async def update_product(
     assert product_row is not None, "Updated product must exist in database"
     db_product = product_row
 
-    base = ProductInDB.model_validate(db_product, from_attributes=True)
-    result = ProductResponse(**base.model_dump(), category_name=db_product.category.name)
+    result = to_product_response(db_product)
     response.headers["ETag"] = product_etag(result, await load_product_detail(db, result))
 
     await db.commit()
@@ -300,10 +288,7 @@ async def get_admin_product(
             detail="Product not found",
         )
 
-    base = ProductResponse(
-        **ProductInDB.model_validate(db_product, from_attributes=True).model_dump(),
-        category_name=db_product.category.name,
-    )
+    base = to_product_response(db_product)
     detail = await load_product_detail(db, base)
     response.headers["ETag"] = product_etag(base, detail)
     return detail

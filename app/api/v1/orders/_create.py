@@ -1,29 +1,18 @@
 from fastapi import Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.dependencies import Cache
 from app.core.location import set_location
 from app.models.order import Order
-from app.models.order_items import OrderItem
 from app.schemas.order import OrderResponse
-
-# Everything OrderResponse reads off an order: its address, its lines, and
-# each line's product and variant (variant_sku). On an AsyncSession a lazy
-# load raises MissingGreenlet, so every query whose result is serialized
-# carries these options.
-_ORDER_RESPONSE_LOADS = (
-    joinedload(Order.shipping_address),
-    selectinload(Order.items).joinedload(OrderItem.product),
-    selectinload(Order.items).joinedload(OrderItem.variant),
-)
+from app.services.orders import ORDER_RESPONSE_LOADS
 
 
 async def _load_order_for_response(db: AsyncSession, order_id: int) -> Order:
     """The order with everything OrderResponse reads, loaded afresh."""
     return (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS).where(Order.id == order_id).limit(1)
+        select(Order).options(*ORDER_RESPONSE_LOADS).where(Order.id == order_id).limit(1)
         .execution_options(populate_existing=True)
     )).scalars().one()
 
@@ -43,7 +32,7 @@ async def _order_by_idempotency_key(
 ) -> Order | None:
     """The user's order created under this Idempotency-Key, if any."""
     return (await db.execute(
-        select(Order).options(*_ORDER_RESPONSE_LOADS).where(
+        select(Order).options(*ORDER_RESPONSE_LOADS).where(
             Order.user_id == user_id,
             Order.idempotency_key == idempotency_key,
         ).limit(1)

@@ -28,12 +28,14 @@ from app.schemas.common import Int32, PaginationParams, cart_unit_price, sortabl
 from app.schemas.product import (
     ProductDetailResponse,
     ProductFilter,
+    ProductInDB,
     ProductListItem,
     ProductListResponse,
     ProductResponse,
     ProductSearch,
     ProductVariantPublic,
 )
+from app.services.orders import with_active_variants
 
 router = APIRouter(tags=["catalog"], route_class=DocumentedRoute)
 
@@ -57,14 +59,11 @@ async def _count(db: AsyncSession, stmt: Select[Any]) -> int:
     return total or 0
 
 
-def _to_product_response(product: Product) -> ProductResponse:
-    # ProductResponse requires category_name, which is not a Product
-    # column - ProductResponse.model_validate(product) always raised a 500
-    # ValidationError ("category_name: Field required") for every route
-    # that didn't build the response this way. app/api/v1/admin/products.py's
-    # create/update endpoints already do this; list_products, get_product,
-    # and search_products below did not, and always 500'd.
-    return ProductResponse(**product.__dict__, category_name=product.category.name)
+def to_product_response(product: Product) -> ProductResponse:
+    """The product with its category's name, which is not a column of its own:
+    the query must have loaded product.category."""
+    stored = {field: getattr(product, field) for field in ProductInDB.model_fields}
+    return ProductResponse(**stored, category_name=product.category.name)
 
 
 async def load_product_detail(
@@ -116,13 +115,9 @@ async def _list_items(db: AsyncSession, products: Sequence[Product]) -> list[Pro
     from one query (the ids that have an active variant), not one per product."""
     if not products:
         return []
-    with_variants = set((await db.scalars(
-        select(ProductVariant.product_id)
-        .where(ProductVariant.product_id.in_([p.id for p in products]), ProductVariant.is_active)
-        .distinct()
-    )).all())
+    with_variants = set(await db.scalars(with_active_variants([p.id for p in products])))
     return [
-        ProductListItem(**_to_product_response(p).model_dump(), has_variants=p.id in with_variants)
+        ProductListItem(**to_product_response(p).model_dump(), has_variants=p.id in with_variants)
         for p in products
     ]
 
@@ -521,7 +516,7 @@ async def get_product(
             detail="Product not found"
         )
 
-    representation = _to_product_response(product)
+    representation = to_product_response(product)
 
     detail = await _detail(representation)
 
