@@ -10335,7 +10335,7 @@
     },
     "/api/v1/cart/items": {
       "post": {
-        "description": "Add a product (optionally, a specific variant) to the caller's cart,\nor increase its quantity. A given product_id+variant_id pair merges\nquantities; a different variant_id is tracked as a separate cart line.\n\nWithout an `Authorization` header this is a guest's cart. The first\nsuccessful add creates it and sets the guest cart cookie (HttpOnly);\nthe client only has to send cookies back.\n\nThe quantity of a line cannot go above the stock of the product (or of\nthe variant, when `variant_id` is sent); a product that has active\nvariants can only be added with one. A cart holds at most CART_MAX_LINES\n(100 by default) different lines.\n\nThe fields (`product_id`, optional `quantity` (default 1) and `variant_id`)\ngo in the JSON body.",
+        "description": "Add a product (optionally, a specific variant) to the caller's cart,\nor increase its quantity. A given product_id+variant_id pair merges\nquantities; a different variant_id is tracked as a separate cart line.\n\nWithout an `Authorization` header this is a guest's cart. The first\nsuccessful add creates it and sets the guest cart cookie (HttpOnly);\nthe client only has to send cookies back.\n\nThe quantity of a line cannot go above the stock of the product (or of\nthe variant, when `variant_id` is sent); a product that has active\nvariants can only be added with one. A cart holds at most CART_MAX_LINES\n(100 by default) different lines, a guest's GUEST_CART_MAX_LINES (20).\n\nThe fields (`product_id`, optional `quantity` (default 1) and `variant_id`)\ngo in the JSON body.",
         "operationId": "add_to_cart",
         "parameters": [
           {
@@ -10477,7 +10477,7 @@
                 }
               }
             },
-            "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line would exceed the stock), the product has variants and no variant_id was sent, or the cart already holds CART_MAX_LINES (100 by default) different items",
+            "description": "Not enough stock available (insufficient-stock: the resulting quantity of the line would exceed the stock), the product has variants and no variant_id was sent, or the cart already holds CART_MAX_LINES (100 by default; for a guest GUEST_CART_MAX_LINES, 20) different items",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",

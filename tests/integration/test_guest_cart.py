@@ -313,7 +313,7 @@ def test_the_stored_guest_cart_does_not_contain_its_own_identifier(browser, db_s
     stored = fake_redis.get(key)
 
     assert guest.cookies.get(COOKIE) not in stored
-    assert json.loads(stored)["user_id"] is None
+    assert json.loads(stored).get("user_id") is None
 
 
 def test_every_guest_write_renews_the_cookie_together_with_the_key(browser, db_session, fake_redis):
@@ -1037,10 +1037,11 @@ def test_an_unexpected_error_in_the_merge_does_not_fail_the_login_either(
 
 def test_line_cap_default():
     assert Settings.model_fields["CART_MAX_LINES"].default == 100
+    assert Settings.model_fields["GUEST_CART_MAX_LINES"].default == 20
 
 
 def test_guest_cart_refuses_a_line_beyond_the_cap(browser, db_session, fake_redis, monkeypatch):
-    monkeypatch.setattr(settings, "CART_MAX_LINES", 3)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", 3)
     category = _make_category(db_session)
     products = [_make_product(db_session, category.id) for _ in range(3)]
     variant_product = _make_product(db_session, category.id)
@@ -1063,6 +1064,27 @@ def test_guest_cart_refuses_a_line_beyond_the_cap(browser, db_session, fake_redi
     # And room freed is room again.
     guest.delete(f"{CART_PREFIX}/items/{products[1].id}")
     assert _add(guest, one_more.id, 1).status_code == 200
+
+
+def test_the_carts_one_address_can_open_do_not_fill_a_64_mb_redis(browser, db_session, fake_redis):
+    """Logins and the Celery queue share that memory. Names and images are the
+    longest a product can have: they must not be what a guest's cart stores."""
+    category = _make_category(db_session)
+    guest = browser()
+    for _ in range(settings.GUEST_CART_MAX_LINES):
+        product = _make_product(db_session, category.id)
+        product.name = "n" * 200
+        product.images = ["https://img.example/" + "i" * 400]
+        db_session.commit()
+        variant = _make_variant(db_session, product.id, sku=f"SKU-{product.id}")
+        assert _add(guest, product.id, 1, variant_id=variant.id).status_code == 200
+
+    (key,) = _guest_keys(fake_redis)
+    # Redis rounds an allocation up to its next size class, by at most a quarter.
+    size = len(fake_redis.get(key)) * 1.25 + 200
+    carts = int(settings.RATE_LIMIT_GUEST_CART.split("/")[0]) * 24 * settings.REDIS_GUEST_CART_TTL_DAYS
+    assert settings.RATE_LIMIT_GUEST_CART.endswith("/hour")
+    assert size * carts < 64 * 1024 * 1024
 
 
 def test_account_cart_refuses_a_line_beyond_the_cap(browser, db_session, monkeypatch):

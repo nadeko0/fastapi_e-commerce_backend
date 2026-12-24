@@ -706,7 +706,7 @@ def test_cart_holds_exactly_max_lines_distinct_items(client, db_session, monkeyp
 @pytest.mark.parametrize("max_lines", [1, 3])
 def test_guest_cart_holds_exactly_max_lines_distinct_items(client, db_session, monkeypatch,
                                                            max_lines):
-    monkeypatch.setattr(settings, "CART_MAX_LINES", max_lines)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", max_lines)
     guest = https_client()
     products = [make_product(db_session) for _ in range(max_lines + 1)]
     for product in products[:max_lines]:
@@ -719,6 +719,7 @@ def test_guest_cart_holds_exactly_max_lines_distinct_items(client, db_session, m
 def test_login_merge_fills_the_account_cart_up_to_max_lines(client, db_session, monkeypatch,
                                                             mine, theirs, expected):
     monkeypatch.setattr(settings, "CART_MAX_LINES", 3)
+    monkeypatch.setattr(settings, "GUEST_CART_MAX_LINES", 3)
     user = make_user(db_session)
     for _ in range(mine):
         assert _add(client, auth(user.id), make_product(db_session).id).status_code == 200

@@ -613,23 +613,29 @@ def test_a_value_that_is_not_the_cart_of_its_key_is_not_read():
     assert _lines(redis.get_cart(1)) == {"7": 1}
 
 
-def test_add_refuses_a_new_line_beyond_the_cap_for_both_kinds_of_owner(monkeypatch):
-    monkeypatch.setattr("app.services.redis.settings.CART_MAX_LINES", 2)
+@pytest.mark.parametrize("owner,limit,other_limit", [
+    (_guest(), "GUEST_CART_MAX_LINES", "CART_MAX_LINES"),
+    (1, "CART_MAX_LINES", "GUEST_CART_MAX_LINES"),
+])
+def test_add_refuses_a_new_line_beyond_the_cap_of_its_kind_of_owner(
+    monkeypatch, owner, limit, other_limit
+):
+    monkeypatch.setattr(f"app.services.redis.settings.{limit}", 2)
+    monkeypatch.setattr(f"app.services.redis.settings.{other_limit}", 5)
     redis = _service()
 
-    for owner in (_guest(), 1):
-        _seed_cart(redis, owner, {(7, None): 1, (7, 3): 1})
-        stored = redis._redis.get(redis._get_cart_key(owner))
+    _seed_cart(redis, owner, {(7, None): 1, (7, 3): 1})
+    stored = redis._redis.get(redis._get_cart_key(owner))
 
-        with pytest.raises(CartFullError) as refused:
-            redis.add_to_cart_atomic(owner, 8, 1, Decimal("1.00"), "n", "i", 10)
+    with pytest.raises(CartFullError) as refused:
+        redis.add_to_cart_atomic(owner, 8, 1, Decimal("1.00"), "n", "i", 10)
 
-        assert refused.value.max_lines == 2
-        assert redis._redis.get(redis._get_cart_key(owner)) == stored
-        # More of a line that is already there is not a new line.
-        assert _lines(redis.add_to_cart_atomic(owner, 7, 1, Decimal("1.00"), "n", "i", 10)) == {
-            "7": 2, "7:3": 1,
-        }
+    assert refused.value.max_lines == 2
+    assert redis._redis.get(redis._get_cart_key(owner)) == stored
+    # More of a line that is already there is not a new line.
+    assert _lines(redis.add_to_cart_atomic(owner, 7, 1, Decimal("1.00"), "n", "i", 10)) == {
+        "7": 2, "7:3": 1,
+    }
 
 
 def test_a_cart_over_the_cap_still_loads_and_can_be_reduced(monkeypatch):

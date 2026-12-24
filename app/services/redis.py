@@ -226,8 +226,8 @@ class RedisService:
         cart quantity for this item would exceed stock_quantity (the
         variant's own stock when variant_id is given, else the product's),
         CartFullError (nothing written) if this would be a new line in a
-        cart already holding settings.CART_MAX_LINES lines, and, with
-        `must_exist`, CartNotFoundError if no cart is stored for the owner
+        cart already holding settings.CART_MAX_LINES lines
+        (GUEST_CART_MAX_LINES for a guest), and, with `must_exist`, CartNotFoundError if no cart is stored for the owner
         (see _atomic_mutate_cart).
         """
         mutator = codec.add_mutator(
