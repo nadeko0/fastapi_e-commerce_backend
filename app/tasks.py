@@ -299,7 +299,7 @@ ORDER_SNAPSHOT_MAX_HOLD_DAYS = 30
 
 
 def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
-    """Scrubs ship_to_* address snapshots on finished orders of erased accounts,
+    """Scrubs ship_to_* (recipient and address) on finished orders of erased accounts,
     and unfinished orders older than ORDER_SNAPSHOT_MAX_HOLD_DAYS, unless a
     payment dispute is open (Art. 17(3)(b)/(e))."""
     cutoff_30d = utc_now() - timedelta(days=ORDER_SNAPSHOT_MAX_HOLD_DAYS)
@@ -339,6 +339,8 @@ def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_S
             update(Order)
             .where(Order.id.in_(ids))
             .values(
+                ship_to_name=None,
+                ship_to_phone=None,
                 ship_to_street="REDACTED",
                 ship_to_city="REDACTED",
                 ship_to_state="REDACTED",
@@ -396,7 +398,7 @@ def _anonymise_pending(
                     recipient,
                     [
                         "Accounting and invoice records required by statutory retention obligations",
-                        "Shipping address snapshots of active orders or open disputes",
+                        "Name, phone and shipping address on active orders or orders with an open dispute",
                     ],
                 )
             except Exception:

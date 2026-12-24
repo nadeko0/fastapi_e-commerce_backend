@@ -48,6 +48,9 @@ class Order(Base):
     # currency; a client never chooses it.
     currency: Mapped[str] = mapped_column(String(3), default=lambda: settings.STORE_CURRENCY)
     shipping_address_id: Mapped[int] = mapped_column(ForeignKey("addresses.id"))
+    # The customer's name and phone at checkout, which requires both.
+    ship_to_name: Mapped[str | None]
+    ship_to_phone: Mapped[str | None]
     ship_to_street: Mapped[str | None]
     ship_to_city: Mapped[str | None]
     ship_to_state: Mapped[str | None]

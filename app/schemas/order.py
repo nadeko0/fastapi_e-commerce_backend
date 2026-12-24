@@ -251,6 +251,20 @@ class OrderResponse(ResponseBody, OrderInDB):
     shipping_address: "AddressResponse" = Field(
         validation_alias=AliasChoices("shipping_address_shown", "shipping_address")
     )
+    ship_to_name: str | None = Field(
+        None,
+        description=(
+            "Whom the order is for: the customer's full name when it was placed. Null once the "
+            "account is erased and the order no longer has to be delivered."
+        ),
+    )
+    ship_to_phone: str | None = Field(
+        None,
+        description=(
+            "The customer's phone when the order was placed; null like ship_to_name. A phone given "
+            "for the address itself is shipping_address.delivery_phone."
+        ),
+    )
     # A narrower item type than OrderInDB's: Pydantic validates each class by
     # its own annotation, mypy sees an incompatible override of a mutable list.
     items: list[OrderItemResponse]  # type: ignore[assignment]
