@@ -19710,7 +19710,7 @@
     },
     "/api/v1/users/password/reset": {
       "post": {
-        "description": "Request a password reset email; always succeeds to avoid leaking registered emails.\n\nThe link is valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES (60 by\ndefault) and only until the password changes. Limited per client address\nby RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Request a password reset email; always succeeds to avoid leaking registered emails.\n\nThe link is valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES (60 by\ndefault) and only until the password changes. Limited per client address\nby RATE_LIMIT_AUTH (20/minute by default). At most 3 reset emails go to one\naddress in 15 minutes; past that the answer is the same and no email is\nsent (the links already sent still work).",
         "operationId": "request_password_reset",
         "requestBody": {
           "content": {
@@ -19890,7 +19890,7 @@
                 }
               }
             },
-            "description": "Temporarily unavailable: the server is at capacity (Retry-After: 1), or a service it needs cannot answer (the token check or the cart store, Retry-After 5 to 30; the database; the payment provider, Retry-After: 5). Repeat the request after Retry-After seconds, with the same Idempotency-Key where the route takes one",
+            "description": "The mails to this address cannot be counted (Retry-After: 30), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -20594,7 +20594,7 @@
     },
     "/api/v1/users/register": {
       "post": {
-        "description": "Register a new user account and queue a welcome/verification email.\n\nAnswers 202 (RFC 9110 15.3.3: accepted for processing, the outcome is\nin the email), exactly the same whether or not the email already has an\naccount, so that registration cannot be used to find out which emails\nare registered (login and password reset already take care not to).\nFor an existing account nothing is created or changed; its owner gets\na \"you already have an account\" email instead of the welcome one.\n\nThe welcome email carries a verification link, valid for\nEMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order\nneeds a verified email, a full name and a phone number. Limited per\nclient address by RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Register a new user account and queue a welcome/verification email.\n\nAnswers 202 (RFC 9110 15.3.3: accepted for processing, the outcome is\nin the email), exactly the same whether or not the email already has an\naccount, so that registration cannot be used to find out which emails\nare registered (login and password reset already take care not to).\nFor an existing account nothing is created or changed; its owner gets\na \"you already have an account\" email instead of the welcome one.\n\nThe welcome email carries a verification link, valid for\nEMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order\nneeds a verified email, a full name and a phone number. Limited per\nclient address by RATE_LIMIT_AUTH (20/minute by default). At most 3\nregistration emails go to one address in 15 minutes; past that the answer\nis the same and no email is sent.",
         "operationId": "register_user",
         "requestBody": {
           "content": {
@@ -20774,7 +20774,7 @@
                 }
               }
             },
-            "description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
+            "description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), or the mails to this address cannot be counted (Retry-After: 30); nothing was created, retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
@@ -21024,7 +21024,7 @@
     },
     "/api/v1/users/verify-email/resend": {
       "post": {
-        "description": "Resend the email verification link to the current user. The link is\nvalid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default).",
+        "description": "Resend the email verification link to the current user. The link is\nvalid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited\nper client address by RATE_LIMIT_AUTH (20/minute by default), and to 3\nemails in 15 minutes.",
         "operationId": "resend_verification_email",
         "responses": {
           "200": {
@@ -21186,7 +21186,7 @@
                 }
               }
             },
-            "description": "Temporarily unavailable: the server is at capacity (Retry-After: 1), or a service it needs cannot answer (the token check or the cart store, Retry-After 5 to 30; the database; the payment provider, Retry-After: 5). Repeat the request after Retry-After seconds, with the same Idempotency-Key where the route takes one",
+            "description": "The mails to this address cannot be counted (Retry-After: 30), retry later; or, as on any route: the server is at capacity (Retry-After: 1), or the token check or the database cannot answer (Retry-After 5 to 30)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before repeating the request.",
