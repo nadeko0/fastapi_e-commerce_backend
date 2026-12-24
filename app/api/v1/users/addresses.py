@@ -65,6 +65,10 @@ ADDRESS_CONFLICT = (
     "This address already exists for the current user, or another request "
     "changed the default address at the same time"
 )
+# Far more than an address book holds. Without a bound one account could add
+# rows as fast as the request limit allows, and every one of them is read by
+# the list, the GDPR export and the checks below.
+MAX_ADDRESSES_PER_USER = 50
 DEFAULT_CONFLICT = "Another request changed the default address at the same time; try again"
 
 
@@ -166,7 +170,8 @@ async def get_address(
     responses={
         201: {"description": "Address created; Location is its URL", "headers": LOCATION_HEADER},
         409: {"description": "This address already exists for the current user (same street, city, state, "
-                             "postal code and country as an active address), or another request made a "
+                             "postal code and country as an active address), the user already has "
+                             f"{MAX_ADDRESSES_PER_USER} addresses, or another request made a "
                              "different address the default at the same time"},
         422: {"description": "Invalid address data"},
     },
@@ -183,17 +188,23 @@ async def create_address(
     The first address, and one sent with `is_default` true, becomes the
     default; the previous default is unset. Whitespace in `postal_code` is
     removed and `country` is normalised (a two-letter code is upper-cased).
-    There is no limit on the number of addresses."""
+    A user can have at most 50 addresses; a deleted one does not count."""
 
     try:
         await _lock_user_addresses(db, current_user.id)
-        active_addresses = (await db.execute(
-            select(Address).where(
+        # Exact under the lock: no other request of this user adds one meanwhile.
+        active_addresses = await db.scalar(
+            select(func.count()).select_from(Address).where(
                 Address.user_id == current_user.id,
                 Address.is_active
             )
-        )).scalars().all()
-
+        )
+        assert active_addresses is not None, "SELECT count(*) always returns an integer"
+        if active_addresses >= MAX_ADDRESSES_PER_USER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"You already have {MAX_ADDRESSES_PER_USER} addresses; delete one first",
+            )
 
         should_be_default = address_in.is_default or not active_addresses
         if should_be_default:
