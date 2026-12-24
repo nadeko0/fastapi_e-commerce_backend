@@ -16700,7 +16700,7 @@
         ]
       },
       "post": {
-        "description": "Add a new address for the current user.\n\nThe first address, and one sent with `is_default` true, becomes the\ndefault; the previous default is unset. Whitespace in `postal_code` is\nremoved and `country` is normalised (a two-letter code is upper-cased).\nThere is no limit on the number of addresses.",
+        "description": "Add a new address for the current user.\n\nThe first address, and one sent with `is_default` true, becomes the\ndefault; the previous default is unset. Whitespace in `postal_code` is\nremoved and `country` is normalised (a two-letter code is upper-cased).\nA user can have at most 50 addresses; a deleted one does not count.",
         "operationId": "create_address",
         "requestBody": {
           "content": {
@@ -16805,7 +16805,7 @@
                 }
               }
             },
-            "description": "This address already exists for the current user (same street, city, state, postal code and country as an active address), or another request made a different address the default at the same time",
+            "description": "This address already exists for the current user (same street, city, state, postal code and country as an active address), the user already has 50 addresses, or another request made a different address the default at the same time",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
