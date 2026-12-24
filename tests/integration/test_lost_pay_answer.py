@@ -7,7 +7,6 @@ that cannot be matched ends as failed, which an admin can replay, instead of
 being acknowledged and lost; and the reconciliation reports the attempt while
 nothing settles it.
 """
-import contextlib
 import logging
 import threading
 import time
@@ -21,6 +20,8 @@ from payment_support import (
     PAY_OK,
     Outbox,
     Shop,
+    intent_object,
+    lose_pay_answers,
     order_state,
     payment_rows,
     reset_provider,
@@ -35,9 +36,7 @@ from app.models.payment import Payment, WebhookEvent
 from app.services import stripe_events
 from app.services.payment.attempts import _provider_idempotency_key
 from app.services.payment.exceptions import (
-    CardError,
     IdempotencyError,
-    PaymentProviderTimeoutError,
 )
 from app.services.payment.stripe_provider import StripePaymentProvider
 
@@ -62,34 +61,12 @@ def shop(client, db_session, tasks_db, outbox):
     return Shop(client, db_session)
 
 
-def _lose_answers(monkeypatch, before_losing=lambda intent: None):
-    """The provider carries the request out; its answer never arrives."""
-    real = StripePaymentProvider.create_payment_intent
-
-    def _lossy(self, **kwargs):
-        with contextlib.suppress(CardError):  # a decline is an answer too, and is lost like one
-            before_losing(real(self, **kwargs))
-        raise PaymentProviderTimeoutError("connection reset while reading the answer")
-
-    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _lossy)
-
-
-def _intent_object(intent):
-    """What Stripe reports about the PaymentIntent: the metadata is the one
-    the application sent when it created it."""
-    return {
-        "id": intent.id, "object": "payment_intent", "amount": intent.amount,
-        "amount_received": intent.amount, "currency": intent.currency.lower(),
-        "metadata": dict(intent.metadata),
-    }
-
-
 def _pay_and_lose_the_answer(shop, monkeypatch, **pay):
     """(buyer, order, the PaymentIntent the provider created)."""
     buyer = shop.buyer()
     order = shop.order_of(buyer, shop.product(price="50.00", stock=3))
     with monkeypatch.context() as patched:
-        _lose_answers(patched)
+        lose_pay_answers(patched)
         assert shop.pay(buyer, order["id"], key=KEY, **pay).status_code == 503
     (intent,) = StripePaymentProvider._intents_by_id.values()
     return buyer, order, intent
@@ -127,7 +104,7 @@ def test_the_webhook_of_a_charge_whose_answer_was_lost_pays_the_order(
     assert payment_rows(shop, order["id"]) == [("unknown", 5000, 0, "USD", False)]
     outbox.take()
 
-    result = shop.webhook("payment_intent.succeeded", _intent_object(intent))
+    result = shop.webhook("payment_intent.succeeded", intent_object(intent))
 
     assert result.json() == {"status": "processed", "applied": True}
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
@@ -146,8 +123,8 @@ def test_a_success_that_lands_before_the_answer_is_lost_is_kept(shop, monkeypatc
     buyer = shop.buyer()
     order = shop.order_of(buyer, shop.product(price="50.00"))
     with monkeypatch.context() as patched:
-        _lose_answers(patched, before_losing=lambda intent: shop.webhook(
-            "payment_intent.succeeded", _intent_object(intent)))
+        lose_pay_answers(patched, before_losing=lambda intent: shop.webhook(
+            "payment_intent.succeeded", intent_object(intent)))
         assert shop.pay(buyer, order["id"], key=KEY).status_code == 503
 
     assert order_state(shop, order["id"]) == ("confirmed", "paid")
@@ -158,7 +135,7 @@ def test_a_success_that_lands_before_the_answer_is_lost_is_kept(shop, monkeypatc
 def test_the_webhook_of_a_lost_decline_ends_the_attempt(shop, monkeypatch):
     buyer, order, intent = _pay_and_lose_the_answer(shop, monkeypatch, token=PAY_DECLINED)
 
-    result = shop.webhook("payment_intent.payment_failed", _intent_object(intent))
+    result = shop.webhook("payment_intent.payment_failed", intent_object(intent))
 
     assert result.json() == {"status": "processed", "applied": True}
     assert order_state(shop, order["id"]) == ("new", "failed")
@@ -173,7 +150,7 @@ def test_the_first_charge_is_flagged_when_a_second_key_paid_meanwhile(shop, monk
     _age(shop, order["id"], settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
     assert shop.pay(buyer, order["id"], key="second-key").status_code == 200
 
-    result = shop.webhook("payment_intent.succeeded", _intent_object(intent))
+    result = shop.webhook("payment_intent.succeeded", intent_object(intent))
 
     assert result.json()["requires_manual_review"] is True
     assert payment_rows(shop, order["id"]) == [
@@ -187,7 +164,7 @@ def test_a_charge_reported_after_the_order_expired_is_flagged(shop, monkeypatch,
         assert tasks.cancel_expired_unpaid_orders() == 1
     assert "may have been charged" in caplog.text
 
-    result = shop.webhook("payment_intent.succeeded", _intent_object(intent))
+    result = shop.webhook("payment_intent.succeeded", intent_object(intent))
 
     assert result.json()["requires_manual_review"] is True
     assert order_state(shop, order["id"]) == ("cancelled", "pending")
@@ -201,7 +178,7 @@ def test_an_event_of_an_older_attempt_fails_and_can_be_replayed(shop, monkeypatc
     buyer, order, intent = _attempt_of_the_previous_release(shop)
     _age(shop, order["id"], 20)
     event_id = f"evt_{uuid.uuid4().hex[:24]}"
-    shop.webhook_raw("payment_intent.succeeded", _intent_object(intent), event_id=event_id)
+    shop.webhook_raw("payment_intent.succeeded", intent_object(intent), event_id=event_id)
 
     assert [run_event(event_id)["status"] for _ in range(3)] == ["retrying", "retrying", "failed"]
 
@@ -229,7 +206,7 @@ def test_the_reconciliation_reports_an_attempt_without_an_answer_until_it_is_set
     assert tasks.check_payment_reconciliation()["opened"] == 1
     assert _open_discrepancies() == [("status", "unknown", None)]
 
-    shop.webhook("payment_intent.succeeded", _intent_object(intent))
+    shop.webhook("payment_intent.succeeded", intent_object(intent))
     assert tasks.check_payment_reconciliation()["resolved"] == 1
     assert _open_discrepancies() == []
 
@@ -264,7 +241,7 @@ def test_pay_and_the_event_about_its_attempt_do_not_deadlock(shop, monkeypatch):
 
     def _event_arrives_during_the_call(self, **kwargs):
         intent = real_create(self, **kwargs)
-        shop.webhook_raw("payment_intent.succeeded", _intent_object(intent), event_id=event_id)
+        shop.webhook_raw("payment_intent.succeeded", intent_object(intent), event_id=event_id)
         worker.start()
         assert event_has_the_order.wait(15)
         return intent

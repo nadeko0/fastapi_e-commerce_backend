@@ -10,6 +10,7 @@ Not a test module itself (no test_ prefix); tests/integration is on
 sys.path because pytest's prepend import mode puts each test file's
 directory there, which is how the test modules import it.
 """
+import contextlib
 import json
 import time
 import uuid
@@ -28,6 +29,7 @@ from app.models.order import Order
 from app.models.payment import Payment, WebhookEvent
 from app.models.product import Product, ProductVariant
 from app.models.user import User
+from app.services.payment.exceptions import CardError, PaymentProviderTimeoutError
 from app.services.payment.stripe_provider import (
     TOKEN_DECLINE,
     TOKEN_REQUIRES_ACTION,
@@ -320,3 +322,46 @@ def reset_provider() -> None:
 def latest_payment(shop: Shop, order_id) -> Payment | None:
     payments = shop.payments(order_id)
     return payments[-1] if payments else None
+
+
+def lose_pay_answers(monkeypatch, before_losing=lambda intent: None) -> None:
+    """The provider carries /pay's request out; its answer never arrives."""
+    real = StripePaymentProvider.create_payment_intent
+
+    def _lossy(self, **kwargs):
+        with contextlib.suppress(CardError):  # a decline is an answer too, and is lost like one
+            before_losing(real(self, **kwargs))
+        raise PaymentProviderTimeoutError("connection reset while reading the answer")
+
+    monkeypatch.setattr(StripePaymentProvider, "create_payment_intent", _lossy)
+
+
+def intent_object(intent) -> dict:
+    """What Stripe reports about the PaymentIntent: the metadata is the one
+    the application sent when it created it."""
+    return {
+        "id": intent.id, "object": "payment_intent", "amount": intent.amount,
+        "amount_received": intent.amount, "currency": intent.currency.lower(),
+        "metadata": dict(intent.metadata),
+    }
+
+
+def charge_twice(shop: Shop, monkeypatch, buyer: Buyer, order_id) -> tuple[Payment, Payment]:
+    """Two charges for one order: the answer to the first /pay was lost, so
+    nothing could close it when a later attempt was made. The first success
+    pays the order, the second is flagged for manual review."""
+    with monkeypatch.context() as patched:
+        lose_pay_answers(patched)
+        assert shop.pay(buyer, order_id).status_code == 503
+    (lost,) = StripePaymentProvider._intents_by_id.values()
+    for payment in shop.payments(order_id):
+        payment.created_at -= timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
+    shop.db.commit()
+    later = shop.pay(buyer, order_id, token=PAY_3DS)
+    assert later.status_code == 200, later.text
+    second = StripePaymentProvider().confirm_payment_intent(  # 3D Secure completed at Stripe
+        later.json()["transaction_id"], return_url="https://shop.test/return")
+    for intent in (lost, second):
+        assert shop.webhook("payment_intent.succeeded", intent_object(intent)).status_code == 200
+    first_row, second_row = shop.payments(order_id)
+    return first_row, second_row
