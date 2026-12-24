@@ -526,18 +526,30 @@ def test_a_checkout_attempt_without_a_payment_intent_yet_is_skipped(shop, provid
     assert (result.checked, result.skipped, result.errors) == (1, 0, 0)
 
 
-def test_a_one_call_pending_placeholder_is_skipped_by_reconciliation(shop, provider):
+@pytest.mark.parametrize("placeholder,status,reported", [
+    # The provider may have charged it: tests/integration/test_lost_pay_answer.py.
+    ("pending-1c-placeholder", "unknown", True),
+    ("pending-1c-p-placeholder", "processing", True),
+    # Refused before anything was charged.
+    ("pending-1c-p-placeholder", "failed", False),
+    # Unconfirmed PaymentIntent, and a session nobody was given: no charge.
+    ("pending-placeholder", "unknown", False),
+    ("pending-cs-placeholder", "unknown", False),
+])
+def test_an_attempt_without_a_provider_id_is_reported_only_if_it_may_have_charged(
+    shop, provider, placeholder, status, reported
+):
     buyer = shop.buyer()
     order = shop.order_of(buyer, shop.product())
     shop.db.add(Payment(
-        order_id=order["id"], provider="stripe", payment_intent_id="pending-1c-placeholder",
-        amount=int(shop.order(order["id"]).total_amount * 100), currency="USD", status="unknown",
+        order_id=order["id"], provider="stripe", payment_intent_id=placeholder,
+        amount=int(shop.order(order["id"]).total_amount * 100), currency="USD", status=status,
     ))
     shop.db.commit()
 
     result = run(shop.db, provider)
 
-    assert (result.checked, result.skipped, result.errors) == (0, 0, 0)
+    assert (result.checked, result.opened, result.errors) == (int(reported), int(reported), 0)
 
 
 def test_the_run_is_capped_and_takes_the_least_recently_compared_first(shop, monkeypatch):

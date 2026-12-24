@@ -954,10 +954,8 @@ def test_an_in_flight_attempt_blocks_another_until_it_is_stale(client, db_sessio
 def test_attempt_exactly_stale_after_minutes_old_is_stale(client, db_session,
                                                           clock):
     """POLICY (D3): an attempt exactly PAYMENT_ATTEMPT_STALE_AFTER_MINUTES old
-    no longer blocks (created_at > now - window); the existing suite pins the
-    same edge (tests/integration/test_payment_webhook_mutants.py::
-    test_an_attempt_exactly_at_the_stale_limit_does_not). The window is closed
-    at its far end: "stale" begins AT the limit, not 1 us after."""
+    no longer blocks (created_at > now - window). The window is closed at its
+    far end: "stale" begins AT the limit, not 1 us after."""
     shop = Shop(client, db_session)
     stale = timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
     now = T0 + timedelta(microseconds=250000)
@@ -969,35 +967,19 @@ def test_attempt_exactly_stale_after_minutes_old_is_stale(client, db_session,
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize("offset,holds", [(-US, False), (US, True)], ids=["T-1us", "T+1us"])
-def test_an_event_waits_for_an_attempt_still_storing_its_id_until_stale(db_session, clock,
-                                                                        buyer_row, offset,
-                                                                        holds):
+@pytest.mark.parametrize("offset", [-US, timedelta(0), US], ids=["T-1us", "T", "T+1us"])
+def test_an_event_waits_for_an_attempt_without_an_id_however_old(db_session, clock,
+                                                                 buyer_row, offset):
+    """The stale limit frees the order for another attempt; it does not say
+    the attempt was not charged, so it must not drop the event about it."""
     user, address = buyer_row
     stale = timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
     now = T0 + timedelta(microseconds=750000)
     order = make_order(db_session, user, address, created_at=now - timedelta(hours=1))
     _in_flight_attempt(db_session, order.id, now - stale + offset, pending_id=True)
     with clock(now):
-        result = stripe_events._attempt_still_storing_its_id(
-            db_session, {"metadata": {"order_id": str(order.id)}})
-    assert result is holds
-
-
-def test_event_not_held_back_by_attempt_exactly_stale_after_minutes_old(db_session, clock,
-                                                                        buyer_row):
-    """POLICY (D3, second site: stripe_events._attempt_still_storing_its_id): an
-    attempt exactly that old is already stale and does not hold events back -
-    pinned by tests/integration/test_payment_webhook_mutants.py::
-    test_an_attempt_exactly_at_the_stale_limit_does_not."""
-    user, address = buyer_row
-    stale = timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
-    now = T0 + timedelta(microseconds=750000)
-    order = make_order(db_session, user, address, created_at=now - timedelta(hours=1))
-    _in_flight_attempt(db_session, order.id, now - stale, pending_id=True)
-    with clock(now):
         assert stripe_events._attempt_still_storing_its_id(
-            db_session, {"metadata": {"order_id": str(order.id)}}) is False
+            db_session, {"metadata": {"order_id": str(order.id)}}) is True
 
 
 @pytest.mark.parametrize("order_id", ["0", "-1", str(2**31), str(2**63), "1.5", "", None])

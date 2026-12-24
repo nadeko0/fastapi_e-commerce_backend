@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
@@ -108,13 +109,30 @@ def _lock_order_and_reload(db: Session, order: Order, payment_row: Payment) -> N
     (app/core/database.py), so /pay's copies predate the provider call.
     The lock lasts until the caller's commit. On SQLite (the test suite)
     FOR UPDATE is not emitted at all; there the re-read is what remains.
-    Flushed first, so a change the caller already made (the webhook's
-    backfilled payment_intent_id) is kept rather than discarded by the
-    re-read.
+    Flushed before the re-read, so a change the caller already made (the
+    PaymentIntent id) is kept rather than discarded by it, and after the
+    lock: /pay and the event about its attempt can write the same payments
+    row at once, and taking that row before the order deadlocks with the
+    other one, which takes the order first.
     """
+    db.execute(select(Order.id).where(Order.id == order.id).with_for_update())
     db.flush()
     db.refresh(order, with_for_update=True)
     db.refresh(payment_row)
+
+
+def _record_attempt_status(db: Session, order: Order, payment_row: Payment, status: str) -> None:
+    """
+    Record what the provider call of /pay or /checkout-session ended with
+    when that settles nothing for the order (no answer, 3D Secure, a request
+    refused as invalid). A webhook may have settled the attempt while the
+    call was waited on, and that outcome stands: writing "unknown" over it
+    left a paid order without the charge that paid it, so without a refund.
+    """
+    _lock_order_and_reload(db, order, payment_row)
+    if payment_row.status == "processing":
+        payment_row.status = status
+    db.commit()
 
 
 # Order.payment_status values a failed attempt may move the order to FAILED

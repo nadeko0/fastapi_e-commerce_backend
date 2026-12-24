@@ -22,6 +22,7 @@ from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.schemas.common import INT32_MAX
 from app.schemas.order import OrderStatus, PaymentStatus
+from app.services.payment.attempts import _PENDING_ONE_CALL_ID_PREFIX
 from app.services.payment.exceptions import (
     CardError,
     InvalidRequestError,
@@ -145,6 +146,13 @@ def close_attempts_at_provider(provider, attempts) -> bool:
                 provider.expire_checkout_session(session_id)
             elif not intent_id.startswith(PENDING_INTENT_ID_PREFIX):
                 provider.cancel_payment_intent(intent_id)
+            elif intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX):
+                # Nothing to ask about without an id, yet Stripe may have
+                # charged. Not False: the order would hold its stock for ever.
+                logger.warning(
+                    "Attempt %s never got an answer from the provider and may have been "
+                    "charged; its webhook or the reconciliation reports it", attempt,
+                )
         except (CardError, InvalidRequestError) as e:
             if e.code == "resource_missing":
                 # Unknown to the provider (another account's or mode's keys):
