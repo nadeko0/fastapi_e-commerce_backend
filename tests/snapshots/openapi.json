@@ -15826,6 +15826,13 @@
               ],
               "contentMediaType": "application/json",
               "contentSchema": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
                 "type": "object"
               },
               "description": "Match on characteristics: a JSON object of name to value, e.g. {\"color\": \"red\"}.",

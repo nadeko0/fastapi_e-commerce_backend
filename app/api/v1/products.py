@@ -197,7 +197,9 @@ _product_filter.__signature__ = _filter_signature.replace(parameters=[  # type: 
             description='Match on characteristics: a JSON object of name to value, e.g. {"color": "red"}.',
             # JSON Schema 2020-12 (OpenAPI 3.1) 8.3-8.5: the string holds a
             # JSON text, and that text is an object.
-            json_schema_extra={"contentMediaType": "application/json", "contentSchema": {"type": "object"}},
+            json_schema_extra={"contentMediaType": "application/json", "contentSchema": {
+                "type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]},
+            }},
         )],
         default=None,
     ) if parameter.name == "characteristics" else (
