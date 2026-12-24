@@ -1,6 +1,6 @@
 # Performance and Overload Protection
 
-An e-commerce backend must remain responsive under standard traffic and degrade gracefully when overwhelmed. Rather than allowing unbounded concurrency to exhaust database connections and stall the event loop, this architecture enforces strict in-flight limits, atomic rate limits, and connection pooling.
+An e-commerce backend must remain responsive under standard traffic and degrade gracefully when overwhelmed. Rather than allowing unbounded concurrency to exhaust database connections and queue requests behind them, this architecture enforces strict in-flight limits, atomic rate limits, and connection pooling.
 
 ## Load and Soak Results (v7.1.0)
 
@@ -66,11 +66,11 @@ The 3.x baseline was measured on bare-metal Windows 11 with PostgreSQL 18 and Me
 
 ## Overload Handling and Shedding
 
-Without concurrency control, overloading this application does not degrade it gracefully: it stops it entirely while the event loop waits on database connections only the loop itself can free (an exquisite, self-inflicted deadlock).
+Without concurrency control, requests beyond what the connection pool can serve wait for a database connection, up to `DB_POOL_TIMEOUT` (30 s), and latency grows for every caller. The limit was introduced on the 3.x synchronous data access, where that wait blocked the event loop and stopped the process (see [reports/load-testing-3x.md](reports/load-testing-3x.md)); routes now use `AsyncSession`, and a waiting request no longer blocks the loop.
 
 ### In-Flight Request Limiting
 `InFlightLimitMiddleware` (`app/core/overload.py`) wraps the ASGI application outside Starlette routing:
-- It tracks active HTTP requests per worker process.
+- It tracks active HTTP requests per worker process. A request is counted until the last part of its response has been sent, not while its background tasks (mails) run.
 - When `in_flight >= MAX_IN_FLIGHT_REQUESTS`, it immediately rejects incoming requests with HTTP 503 Service Unavailable, problem details type `service-overloaded`, detail "Server is at capacity, please retry shortly", and header `Retry-After: 1`.
 - Safe ceiling formula: Keep `MAX_IN_FLIGHT_REQUESTS` at or below `DB_POOL_SIZE + DB_MAX_OVERFLOW` (15 by default); a request uses one session for its auth dependency and its route.
 - Probe endpoints (`/health`, `/livez`, `/readyz`) are exempt so load shedding never causes orchestrators to restart healthy containers.
