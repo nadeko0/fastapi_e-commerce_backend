@@ -86,8 +86,16 @@ _ADDRESS_FIELDS = (
 _ORDER_FIELDS = (
     "id", "status", "payment_status", "total_amount", "currency", "shipping_address_id",
     "created_at",
+    # The address the order was shipped to; the live address row may have
+    # been changed since.
+    "ship_to_street", "ship_to_city", "ship_to_state", "ship_to_postal_code",
+    "ship_to_country", "ship_to_address_type", "ship_to_delivery_phone",
+    "ship_to_delivery_instructions",
 )
-_ITEM_FIELDS = ("product_id", "variant_id", "quantity", "price_at_time")
+_ITEM_FIELDS = (
+    "product_id", "variant_id", "quantity", "price_at_time", "product_name_snapshot",
+    "variant_sku_snapshot", "variant_attributes_snapshot",
+)
 _PAYMENT_FIELDS = ("id", "order_id", "amount", "currency", "status", "created_at")
 _REFUND_FIELDS = ("payment_id", "amount", "currency", "status", "created_at")
 
