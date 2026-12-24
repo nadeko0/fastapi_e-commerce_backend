@@ -202,6 +202,33 @@ def close_attempts_at_provider(provider, attempts) -> bool:
     return closed
 
 
+def close_leftover_attempts(db: Session, provider) -> None:
+    """Close the attempts still open on orders that are paid or cancelled. The
+    request that settled the order does so after its answer, in the memory of
+    its process: this makes up for one that was lost with it, or that Stripe
+    did not answer. The webhook about the closing ends the attempt; without
+    one it is asked again for a day."""
+    now = utc_now()
+    order_ids = list(db.scalars(
+        select(Payment.order_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            Payment.status.in_(LIVE_ATTEMPT_STATUSES),
+            Payment.last_sent_at < now - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES),
+            Payment.last_sent_at > now - timedelta(days=1),
+            or_(
+                Order.status == OrderStatus.CANCELLED,
+                Order.payment_status.in_((PaymentStatus.PAID, PaymentStatus.REFUNDED)),
+            ),
+        )
+        .distinct()
+        .limit(20)
+    ))
+    attempts = [attempt for order_id in order_ids for attempt in open_payment_attempts(db, order_id)]
+    db.commit()  # no transaction is held open while Stripe answers
+    close_attempts_at_provider(provider, attempts)
+
+
 def lock_stock_rows(db: Session, lines) -> None:
     """
     Take the row locks of every stock row the `lines` (pairs of product id
