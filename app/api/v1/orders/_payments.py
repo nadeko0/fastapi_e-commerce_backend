@@ -15,7 +15,11 @@ from app.core.idempotency import PROVIDER_IDEMPOTENCY_WINDOW_HOURS
 from app.models.order import Order
 from app.models.payment import Payment
 from app.schemas.order import OrderStatus, PaymentStatus
-from app.services.orders import close_attempts_at_provider, open_payment_attempts
+from app.services.orders import (
+    LIVE_ATTEMPT_STATUSES,
+    close_attempts_at_provider,
+    open_payment_attempts,
+)
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import PaymentProviderTimeoutError
 from app.services.payment.order_state import _record_attempt_status
@@ -89,16 +93,6 @@ def _guard_payment_window_open(order: Order) -> None:
         )
 
 
-# Payment.status values of an attempt whose outcome is not known yet: the
-# request is still talking to the provider (or died doing so), the customer
-# is in 3D Secure, or a Checkout Session has not been completed or expired.
-# "unknown" is an attempt (/pay or /checkout-session) whose request to the
-# provider timed out: the provider may or may not have carried it out, so
-# it is neither failed nor still running, and only a retry with its own
-# Idempotency-Key settles it.
-_IN_FLIGHT_PAYMENT_STATUSES = ("processing", "requires_action", "unknown")
-
-
 def _guard_no_attempt_in_flight(
     db: Session, order: Order, except_payment_id: int | None = None
 ) -> None:
@@ -126,7 +120,7 @@ def _guard_no_attempt_in_flight(
     )
     query = select(Payment.id).where(
         Payment.order_id == order.id,
-        Payment.status.in_(_IN_FLIGHT_PAYMENT_STATUSES),
+        Payment.status.in_(LIVE_ATTEMPT_STATUSES),
         Payment.last_sent_at > started_after,
     )
     if except_payment_id is not None:

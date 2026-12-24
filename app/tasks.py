@@ -54,6 +54,7 @@ from app.services.gdpr_export import (
     update_export_status,
 )
 from app.services.orders import (
+    ANONYMISED_EMAIL_DOMAIN,
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
     clear_expired_idempotency_keys,
@@ -239,6 +240,10 @@ def task_session() -> Iterator[Session]:
 # rolled back on every run.
 PURGE_BATCH_SIZE = 100
 
+# The email _anonymise_account writes, and the same as SQL for the purges.
+_ANONYMISED_EMAIL_PREFIX = "deleted-user-"
+_ANONYMISED_EMAIL = literal(_ANONYMISED_EMAIL_PREFIX) + cast(User.id, String) + literal(ANONYMISED_EMAIL_DOMAIN)
+
 def purge_expired_deletion_requests(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
     """
     Anonymizes accounts whose GDPR Article 17 erasure request has passed
@@ -278,16 +283,13 @@ def purge_expired_deletion_requests(db: Session, batch_size: int = PURGE_BATCH_S
     # rolled back - every day, silently, with no new erasure getting
     # through. The marker is the email this function writes, matched
     # exactly (id included), so no column or migration is needed.
-    anonymised_email = (
-        literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
-    )
     pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - `not User.is_active` evaluates in
         # Python immediately instead of building a SQL clause and silently
         # produces an always-false filter; explicit `== False` is required.
         User.data_deletion_requested,
         User.data_deletion_date <= grace_cutoff,
-        User.email != anonymised_email,
+        User.email != _ANONYMISED_EMAIL,
     ).order_by(User.id)
 
     purged = _anonymise_pending(db, pending, batch_size)
@@ -317,7 +319,7 @@ def _scrub_retained_order_snapshots(db: Session, batch_size: int = PURGE_BATCH_S
         .where(
             # Anonymised already, whichever purge did it: a request still in
             # its grace period keeps the order as it is.
-            User.email.like("%@deleted.invalid"),
+            User.email.like(f"%{ANONYMISED_EMAIL_DOMAIN}"),
             Order.ship_to_street.isnot(None),
             Order.ship_to_street != "REDACTED",
             ~open_dispute,
@@ -409,7 +411,7 @@ def _anonymise_pending(
     return purged_count
 
 def _anonymise_account(account: User, unusable_hash: str) -> None:
-    account.email = f"deleted-user-{account.id}@deleted.invalid"
+    account.email = f"{_ANONYMISED_EMAIL_PREFIX}{account.id}{ANONYMISED_EMAIL_DOMAIN}"
     account.hashed_password = unusable_hash
     account.full_name = None
     account.phone = None
@@ -462,13 +464,10 @@ def purge_expired_retention(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> 
     purge_expired_deletion_requests / skipped. Idempotent; commits per
     batch.
     """
-    anonymised_email = (
-        literal("deleted-user-") + cast(User.id, String) + literal("@deleted.invalid")
-    )
     pending = select(User).options(selectinload(User.addresses), undefer(User.consent_history)).where(
         User.is_active == False,  # noqa: E712 - see purge_expired_deletion_requests
         User.role != "admin",
-        User.email != anonymised_email,
+        User.email != _ANONYMISED_EMAIL,
     ).order_by(User.id)
     now = utc_now()
 

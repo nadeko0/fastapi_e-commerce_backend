@@ -64,7 +64,10 @@ from app.models.payment_discrepancy import (
     PaymentDiscrepancy,
 )
 from app.models.payment_ledger import DISPUTE_CLOSED_STATUSES, PaymentDispute
-from app.services.payment.attempts import _PENDING_ONE_CALL_ID_PREFIX
+from app.services.payment.attempts import (
+    _PENDING_INTENT_ID_PREFIX,
+    _PENDING_ONE_CALL_ID_PREFIX,
+)
 from app.services.payment.base import PaymentProvider
 from app.services.payment.exceptions import CardError, PaymentProviderError
 from app.services.payment.types import (
@@ -75,11 +78,6 @@ from app.services.payment.types import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Payment.payment_intent_id of a Checkout Session attempt before the customer
-# completed the hosted page (app/api/v1/orders/, _PENDING_INTENT_ID_PREFIX):
-# there is no PaymentIntent to ask about yet.
-PENDING_INTENT_ID_PREFIX = "pending-"
 
 # Refund statuses whose money is not going back to the customer; they are
 # left out of the provider's refunded total, like Payment.amount_refunded.
@@ -400,7 +398,7 @@ def reconcile_payments(
     # is left out, except a /pay attempt still open: Stripe may have charged
     # it, so it is reported for a person to look up in the Dashboard.
     query = query.where(or_(
-        ~Payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX),
+        ~Payment.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX),
         Payment.checkout_session_id.isnot(None),
         and_(
             Payment.payment_intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX),
@@ -427,7 +425,7 @@ def reconcile_payments(
         payment = db.get(Payment, payment_id)
         assert payment is not None, "payment_id was selected from Payment table"
         ours_status = payment.status
-        no_provider_id = payment.payment_intent_id.startswith(PENDING_INTENT_ID_PREFIX)
+        no_provider_id = payment.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX)
         # A Checkout attempt whose checkout.session.completed never arrived
         # still looks pending: the session is the only place that shows it.
         session_id = payment.checkout_session_id if no_provider_id else None

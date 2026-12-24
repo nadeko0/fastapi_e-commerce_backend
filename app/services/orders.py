@@ -23,14 +23,16 @@ from app.models.payment import Payment
 from app.models.product import Product, ProductVariant
 from app.schemas.common import INT32_MAX
 from app.schemas.order import OrderStatus, PaymentStatus
-from app.services.payment.attempts import _PENDING_ONE_CALL_ID_PREFIX
+from app.services.payment.attempts import (
+    _PENDING_INTENT_ID_PREFIX,
+    _PENDING_ONE_CALL_ID_PREFIX,
+)
 from app.services.payment.exceptions import (
     CardError,
     InvalidRequestError,
     PaymentProviderError,
 )
 from app.services.payment.types import CheckoutSessionStatus, PaymentIntentStatus
-from app.services.reconciliation import PENDING_INTENT_ID_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +69,16 @@ ORDER_RESPONSE_LOADS = (
 )
 
 
+# Ends the email the GDPR erasure (app/tasks.py) writes over the real one, and
+# is how every later pass knows an erased account: stored, so not to be changed.
+ANONYMISED_EMAIL_DOMAIN = "@deleted.invalid"
+
+
 def is_anonymised_email(email: str | None) -> bool:
     """True if email is an anonymised placeholder created by GDPR erasure."""
     if not email:
         return False
-    return email.endswith("@deleted.invalid")
+    return email.endswith(ANONYMISED_EMAIL_DOMAIN)
 
 
 def with_active_variants(product_ids):
@@ -111,7 +118,13 @@ def is_unpaid_and_new(order: Order) -> bool:
     return order.status == OrderStatus.NEW and order.payment_status in UNPAID_PAYMENT_STATUSES
 
 
-# A payment attempt whose outcome is not known yet: it may still charge.
+# Payment.status values of an attempt whose outcome is not known yet, which may
+# still charge: the request is still talking to the provider (or died doing
+# so), the customer is in 3D Secure, or a Checkout Session has not been
+# completed or expired. "unknown" is an attempt (/pay or /checkout-session)
+# whose request to the provider timed out: the provider may or may not have
+# carried it out, so it is neither failed nor still running, and only a retry
+# with its own Idempotency-Key settles it.
 LIVE_ATTEMPT_STATUSES = ("processing", "requires_action", "unknown")
 
 
@@ -131,7 +144,7 @@ def has_unclosable_payment_attempt(
         minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
     without_an_answer = and_(
         Payment.checkout_session_id.is_(None),
-        Payment.payment_intent_id.like(f"{PENDING_INTENT_ID_PREFIX}%"),
+        Payment.payment_intent_id.like(f"{_PENDING_INTENT_ID_PREFIX}%"),
         Payment.created_at > now - timedelta(minutes=settings.CHECKOUT_SESSION_EXPIRE_MINUTES),
     )
     if not spare_new_sessions:
@@ -178,7 +191,7 @@ def close_attempts_at_provider(provider, attempts) -> bool:
         try:
             if session_id:
                 provider.expire_checkout_session(session_id)
-            elif not intent_id.startswith(PENDING_INTENT_ID_PREFIX):
+            elif not intent_id.startswith(_PENDING_INTENT_ID_PREFIX):
                 provider.cancel_payment_intent(intent_id)
             elif intent_id.startswith(_PENDING_ONE_CALL_ID_PREFIX):
                 # Nothing to ask about without an id, yet Stripe may have
