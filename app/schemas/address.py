@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.models.enums import AddressType
 from app.schemas.common import E164_PHONE_PATTERN, Int32, RequestBody, ResponseBody, input_schema
@@ -111,6 +111,7 @@ class AddressCreate(RequestBody, AddressBase):
     state: str = Field(..., min_length=2, max_length=100)
     postal_code: str = Field(..., min_length=3, max_length=20)
     country: str = Field(..., min_length=2, max_length=100)
+    is_default: StrictBool = Field(default=False)
     delivery_instructions: str | None = Field(None, max_length=500)
 
     model_config = ConfigDict(json_schema_extra=input_schema(
@@ -153,7 +154,7 @@ class AddressUpdate(RequestBody):
     postal_code: str | None = Field(None, min_length=3, max_length=20)
     country: str | None = Field(None, min_length=2, max_length=100)
     address_type: AddressType | None = None
-    is_default: bool | None = None
+    is_default: StrictBool | None = None
     delivery_instructions: str | None = Field(None, max_length=500)
     delivery_phone: str | None = None
 

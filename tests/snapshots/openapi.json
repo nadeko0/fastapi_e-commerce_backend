@@ -2697,6 +2697,7 @@
           "confirmation_token": {
             "anyOf": [
               {
+                "maxLength": 255,
                 "minLength": 1,
                 "type": "string"
               },
@@ -2723,6 +2724,7 @@
           "payment_method_token": {
             "anyOf": [
               {
+                "maxLength": 255,
                 "minLength": 1,
                 "type": "string"
               },
@@ -9748,10 +9750,13 @@
         "operationId": "replay_webhook_event",
         "parameters": [
           {
+            "description": "Stripe's event id (evt_...).",
             "in": "path",
             "name": "event_id",
             "required": true,
             "schema": {
+              "description": "Stripe's event id (evt_...).",
+              "maxLength": 255,
               "title": "Event Id",
               "type": "string"
             }
