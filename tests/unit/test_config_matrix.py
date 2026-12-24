@@ -254,3 +254,25 @@ def test_undeployed_environments_load_with_placeholder_secrets(value):
 def test_deployed_environments_still_run_the_deployability_check(value):
     with pytest.raises(ValidationError, match="is not deployable"):
         _settings(ENVIRONMENT=value)
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", 0),
+        ("REFRESH_TOKEN_EXPIRE_DAYS", 0),
+        ("REDIS_CART_TTL_DAYS", 0),
+        ("REDIS_PRODUCT_CACHE_TTL_HOURS", 0),
+        ("USER_DATA_RETENTION_DAYS", 0),
+        ("GDPR_EXPORT_EXPIRY_HOURS", 0),
+        ("DATA_DELETION_GRACE_PERIOD_DAYS", -1),
+        ("EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS", 0),
+        ("STRIPE_WEBHOOK_TOLERANCE_SECONDS", 0),
+        ("SMTP_TIMEOUT_SECONDS", 0),
+        ("MAX_IN_FLIGHT_REQUESTS", -1),
+        ("TRUSTED_PROXIES", "10.0.0.0/8,10.0.0.0/33"),
+        ("STRIPE_EVENT_SWEEP_AFTER_MINUTES", 15),
+    ],
+)
+def test_a_value_that_cannot_work_is_refused(name, value):
+    with pytest.raises(ValidationError, match=name):
+        _settings(**{name: value})
