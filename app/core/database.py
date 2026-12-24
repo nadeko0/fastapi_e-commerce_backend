@@ -4,7 +4,7 @@ from contextlib import contextmanager, suppress
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, status
-from psycopg.errors import QueryCanceled
+from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled
 from sqlalchemy import create_engine
 from sqlalchemy.exc import (
     DBAPIError,
@@ -47,7 +47,10 @@ logger = logging.getLogger(__name__)
 # connection self-heals within one checkout cycle after the timeout elapses
 # instead of staying wedged (permanently exhausting the pool) until a manual
 # restart. `statement_timeout` is set too, as the same kind of backstop for
-# a single query/statement that never returns.
+# a single query/statement that never returns. `lock_timeout` ends the wait for
+# a row another transaction holds much earlier: no transaction here holds one
+# for seconds, so a longer wait means a stuck one, and each request behind it
+# would keep its own connection for the full statement_timeout.
 #
 # SQLite (used by the whole test suite, and any other non-Postgres dialect)
 # has no such session-level option, so this only applies when the configured
@@ -58,7 +61,8 @@ def _build_connect_args(database_uri: str) -> dict[str, Any]:
         return {
             "options": (
                 "-c idle_in_transaction_session_timeout=30000 "
-                "-c statement_timeout=60000"
+                "-c statement_timeout=60000 "
+                "-c lock_timeout=5000"
             ),
             "connect_timeout": 5,
         }
@@ -121,13 +125,18 @@ AsyncSessionLocal = async_sessionmaker(
 DATABASE_UNAVAILABLE_RETRY_AFTER = 5
 
 
-def database_unavailable() -> Problem:
-    """The 503 for a request that cannot reach the database: connection
-    refused, lost, pool checkout timeout, or invalidated connection.
+def database_unavailable(exc: BaseException) -> Problem:
+    """The 503 for a request that cannot reach the database (connection
+    refused, lost, pool checkout timeout, or invalidated connection), or that
+    lost to another one over a row (lock_timeout, deadlock).
     RFC 9110 15.6.4 with Retry-After: 5."""
     return Problem(
         status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="The database is temporarily unavailable, please retry",
+        detail=(
+            "The data is being changed by another request, please retry"
+            if isinstance(getattr(exc, "orig", None), (DeadlockDetected, LockNotAvailable))
+            else "The database is temporarily unavailable, please retry"
+        ),
         retry_after=DATABASE_UNAVAILABLE_RETRY_AFTER,
     )
 
@@ -135,7 +144,8 @@ def database_unavailable() -> Problem:
 def is_database_unavailable_error(exc: BaseException | None) -> bool:
     """Return True if `exc` represents a temporary reachability/connection issue
     (connection refused, lost, pool checkout timeout, connection invalidated)
-    rather than a server bug or constraint violation (e.g. IntegrityError, ProgrammingError)."""
+    or a lock not obtained (psycopg reports both as OperationalError) rather
+    than a server bug or constraint violation (e.g. IntegrityError, ProgrammingError)."""
     while exc is not None:
         # A statement cancelled by statement_timeout is not a reachability issue:
         # the database is running and answered; the query was cancelled.
@@ -160,7 +170,7 @@ def is_database_unavailable_error(exc: BaseException | None) -> bool:
 def _http_error(e: SQLAlchemyError, where: str) -> HTTPException:
     if is_database_unavailable_error(e):
         logger.error("Database unavailable in %s", where, exc_info=e)
-        return database_unavailable()
+        return database_unavailable(e)
     logger.error("Database error in %s", where, exc_info=e)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

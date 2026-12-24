@@ -126,7 +126,7 @@ async def server_error_handler(request: Request, exc: Exception) -> Response:
     from app.core.database import database_unavailable, is_database_unavailable_error
 
     if is_database_unavailable_error(exc):
-        response = problem_response(request.scope, database_unavailable())
+        response = problem_response(request.scope, database_unavailable(exc))
     else:
         response = problem_response(request.scope, Problem(500))
     apply_security_headers(response.headers, request.scope)

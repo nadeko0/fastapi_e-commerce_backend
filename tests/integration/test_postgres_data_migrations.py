@@ -373,3 +373,17 @@ def test_the_default_address_migration_refuses_a_payment_status_the_check_would_
         # The upgrade stopped before resolving the defaults.
         assert _active_defaults(connection) == [first, second]
         assert not _exists(connection, "pg_indexes WHERE indexname = 'uix_user_default_address'")
+
+
+def test_a_refused_revision_keeps_the_ones_finished_before_it(migration_db):
+    url, engine = migration_db
+    _alembic(url, "upgrade", BEFORE_ORDER_SNAPSHOTS)
+    with engine.begin() as connection:
+        user = _insert_user(connection, "odd.status@example.com")
+        address = _insert_address(connection, user, "1 First Street", "2026-01-01 00:00:00")
+        _insert_payment(connection, user, address, "canceled")  # refused by DEFAULT_ADDRESS
+
+    assert _alembic(url, "upgrade", "head", check=False).returncode != 0
+
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == ORDER_SNAPSHOTS
