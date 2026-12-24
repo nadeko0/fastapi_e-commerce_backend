@@ -61,7 +61,7 @@ ADMIN_PREFIX = "/api/v1/admin"
 CATALOG_PREFIX = "/api/v1/products"
 USERS_PREFIX = "/api/v1/users"
 
-REJECTED = (409, 422)
+VARIANT_REQUIRED = (409, "variant_id is required: this product has variants")
 
 
 # -- SPEC-CAT-02: a product with active variants cannot be bought bare --------------
@@ -74,7 +74,7 @@ def test_cart_add_rejects_bare_parent_when_product_has_active_variants(client, d
 
     response = _add_to_cart(client, token, product.id, 2)  # no variant_id
 
-    assert response.status_code in REJECTED
+    assert (response.status_code, response.json()["detail"]) == VARIANT_REQUIRED
 
 
 def test_cart_update_rejects_bare_parent_when_product_has_active_variants(client, db_session):
@@ -87,7 +87,7 @@ def test_cart_update_rejects_bare_parent_when_product_has_active_variants(client
         f"{CART_PREFIX}/items/{product.id}", json={"quantity": 2}, headers=_bearer(token)
     )
 
-    assert response.status_code in REJECTED
+    assert (response.status_code, response.json()["detail"]) == VARIANT_REQUIRED
 
 
 def test_create_order_rejects_bare_line_when_product_has_active_variants(client, db_session):
@@ -98,7 +98,7 @@ def test_create_order_rejects_bare_line_when_product_has_active_variants(client,
 
     response = _place_order(client, token, address_id)
 
-    assert response.status_code in REJECTED
+    assert (response.status_code, response.json()["detail"]) == (409, f"Product {product.id} requires a variant")
     db_session.expire_all()
     assert db_session.get(Product, product.id).stock_quantity == 10
 

@@ -126,6 +126,25 @@ def test_refund_flagged_payment_happy_path(client, db_session):
     assert refund_rows[0].amount == 3000
 
 
+def test_the_payment_list_filters_by_order(client, db_session):
+    shop = Shop(client, db_session)
+    first, _ = _setup_cancelled_order_with_flagged_payment(shop)
+    _setup_cancelled_order_with_flagged_payment(shop)
+
+    body = client.get(f"{ADMIN}/payments", params={"order_id": first}, headers=shop.admin()).json()
+
+    assert (body["total"], [p["order_id"] for p in body["items"]]) == (1, [first])
+
+
+def test_a_refund_of_an_unknown_payment_is_a_404(client, db_session):
+    response = client.post(
+        f"{ADMIN}/payments/999999/refund",
+        headers={**Shop(client, db_session).admin(), "Idempotency-Key": "refund-unknown-1"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Payment not found"
+
+
 def test_a_retry_of_a_completed_refund_moves_no_money(client, db_session, monkeypatch):
     shop = Shop(client, db_session)
     admin = shop.admin()
