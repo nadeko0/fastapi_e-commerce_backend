@@ -49,7 +49,6 @@ import ipaddress
 import logging
 import math
 import re
-import unicodedata
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -65,6 +64,7 @@ from app.core.config import RATE_LIMIT_PATTERN, settings
 from app.core.errors import Problem, ProblemType
 from app.core.probes import PROBE_PATHS
 from app.core.security import ACCESS_TOKEN_REQUIRED_CLAIMS, decode_token, user_id_from_subject
+from app.schemas.user import canonical_email
 from app.services.redis_async import get_async_redis
 
 logger = logging.getLogger(__name__)
@@ -449,16 +449,17 @@ class RateLimitFieldsMiddleware:
 # them was counted. An attempt refused by the per-address count is not
 # counted against the email: otherwise one address hammering away after
 # its own lock would run the email's count up and lock everybody out after
-# all. The counts are for the email as submitted, whether or not an
-# account exists, and nothing here looks at the database, so the answer
+# all. The counts are for the canonical form of the email submitted, whether
+# or not an account exists, and nothing here looks at the database, so the answer
 # cannot be used to find out which emails are registered.
 
 def _login_keys(email: str, request: Request) -> tuple[str, str]:
     """(per email and address, per email) counter keys."""
-    # Case and surrounding blanks cost a client nothing to vary, so they
-    # are folded away. A digest, so that no mailbox sits in a key name.
-    normalised = unicodedata.normalize("NFC", email.strip().casefold()).encode("utf-8", "replace")
-    email_key = f"rl:login-failures:{hashlib.sha256(normalised).hexdigest()[:32]}"
+    # The same function the account lookup uses, so that every spelling that
+    # reaches an account is charged to its one count. A digest, so that no
+    # mailbox sits in a key name.
+    canonical = canonical_email(email).encode("utf-8", "replace")
+    email_key = f"rl:login-failures:{hashlib.sha256(canonical).hexdigest()[:32]}"
     return f"{email_key}:{client_address(request)}", email_key
 
 
