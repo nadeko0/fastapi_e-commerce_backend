@@ -200,6 +200,15 @@ def test_postgres_data_volume_follows_the_18_layout():
     assert "/var/lib/postgresql/data" not in db
 
 
+def test_postgres_healthchecks_ask_over_tcp():
+    # While the init scripts run, the image's temporary server listens on the
+    # Unix socket only: pg_isready without -h calls it ready, and a client
+    # that connects over the network is then refused.
+    db = _without_comments(service_block("db"))
+    assert re.search(r'"pg_isready -h 127\.0\.0\.1 ', db), db
+    assert '--health-cmd "pg_isready -h 127.0.0.1 ' in _read(".github/workflows/ci.yml")
+
+
 def test_ci_integration_runs_on_the_postgres_and_redis_images_production_runs():
     # A Postgres- or Redis-only behaviour, and old code on new migrations, are
     # only worth testing on the servers that are deployed: the integration
