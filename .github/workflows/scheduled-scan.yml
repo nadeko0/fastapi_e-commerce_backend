@@ -2,6 +2,8 @@
 # week at what is locked on main and at the images the demo server runs: the
 # latest release of the application and the PostgreSQL and Redis digests of
 # deploy/compose.prod.yml. A red run is a notice to update; nothing is changed.
+# Findings in the PostgreSQL and Redis images are warnings on the run and do not
+# make it red: they are the official images, fixed only when a new digest exists.
 name: Scheduled scan
 
 on:
@@ -54,4 +56,7 @@ jobs:
           docker pull -q "$app"
           mapfile -t servers < <(grep -oE 'image: (postgres|redis):\S+' deploy/compose.prod.yml | cut -d' ' -f2)
           [ "${#servers[@]}" -eq 2 ]
-          bash .github/scripts/trivy_scan.sh "$app" "${servers[@]}"
+          status=0
+          bash .github/scripts/trivy_scan.sh "$app" || status=1
+          bash .github/scripts/trivy_scan.sh --report-only "${servers[@]}" || status=1
+          exit $status
