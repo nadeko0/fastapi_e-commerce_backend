@@ -222,10 +222,6 @@ async def create_address(
 
         logger.info("Created address with ID: %s for user %s", address.id, current_user.id)
 
-
-        created = await db.get(Address, address.id)
-        logger.info("Verified address exists: %s for user %s", created and created.id, current_user.id)
-
         set_location(request, response, "get_address", address_id=address.id)
         return AddressResponse.model_validate(address)
     except ValidationError as e:

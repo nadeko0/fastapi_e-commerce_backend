@@ -105,10 +105,11 @@ class UserCreate(RequestBody, UserBase):
     full_name: str | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
-    @field_validator('phone')
+    @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: str | None) -> str | None:
-        return _normalise_phone(v)
+    def validate_phone(cls, v: object) -> object:
+        # Before the pattern: it describes the normalised number.
+        return _normalise_phone(v) if isinstance(v, str) else v
 
     # No character-set or composition rule (NIST SP 800-63B-4 3.1.1.2); the
     # length floor is unchanged. Rules live in app.core.passwords.
@@ -167,17 +168,10 @@ class UserUpdate(RequestBody):
     full_name: str | None = Field(None, min_length=2, max_length=100)
     phone: str | None = Field(None, pattern=E164_PHONE_PATTERN, description="International phone number (5-15 digits)")
 
-    @field_validator('phone')
+    @field_validator('phone', mode="before")
     @classmethod
-    def validate_phone(cls, v: str | None) -> str | None:
-        if not v:
-            return v
-        # Remove any non-digit characters
-        phone = re.sub(r'\D', '', v)
-        # Basic international phone validation (5-15 digits)
-        if not 5 <= len(phone) <= 15:
-            raise ValueError('Invalid phone number length')
-        return f"+{phone}"
+    def validate_phone(cls, v: object) -> object:
+        return _normalise_phone(v) if isinstance(v, str) else v
     marketing_consent: bool | None = None
 
     # At least one member (update_current_user answers 400 to {}), and
