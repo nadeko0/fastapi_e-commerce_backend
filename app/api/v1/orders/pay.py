@@ -20,6 +20,7 @@ from app.api.v1.orders._payment_helpers import (
     _replay_payment,
 )
 from app.api.v1.orders._payments import (
+    _close_other_attempts,
     _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
@@ -213,7 +214,7 @@ async def process_payment(
     if existing_payment:
         is_stale_processing = (
             existing_payment.status == "processing"
-            and existing_payment.created_at
+            and existing_payment.last_sent_at
             <= utc_now() - timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)
         )
         if is_stale_processing:
@@ -242,9 +243,14 @@ async def process_payment(
     if retried_attempt is not None:
         # Claimed under the order's lock: a second retry of the same key
         # now finds the attempt "processing" and is answered with that,
-        # instead of sending the provider the same request at the same time.
+        # instead of sending the provider the same request at the same time,
+        # and another key finds an attempt in flight again.
         payment_row = retried_attempt
         payment_row.status = "processing"
+        if payment_row.payment_intent_id.startswith(_PENDING_INTENT_ID_PREFIX):
+            # One whose id is known is only looked up, and another key's
+            # attempt closes it by that id first (_close_other_attempts).
+            payment_row.retried_at = utc_now()
         await db.commit()
     else:
         payment_row = Payment(
@@ -274,6 +280,9 @@ async def process_payment(
                 return _replay_payment(existing_payment, order)
             raise
 
+    await _close_other_attempts(
+        db, provider, order, payment_row, retried=retried_attempt is not None
+    )
     intent = await _charge(
         db, provider, order, payment_row, payment, amount_cents, provider_idempotency_key
     )

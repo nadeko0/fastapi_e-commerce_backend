@@ -84,6 +84,20 @@ class Payment(Base):
     # (app/services/reconciliation.py); NULL: never. Each run takes the
     # least recently compared first.
     reconciled_at: Mapped[datetime | None]
+    # When an attempt whose outcome was unknown was last sent to the provider
+    # again; NULL: never.
+    retried_at: Mapped[datetime | None]
+
+    @hybrid_property
+    def last_sent_at(self) -> datetime:
+        """When the attempt was last given to the provider: what decides how
+        long it keeps another attempt for the order from starting."""
+        return self.retried_at or self.created_at
+
+    @last_sent_at.inplace.expression
+    @classmethod
+    def _last_sent_at_expression(cls) -> ColumnElement[datetime]:
+        return func.coalesce(cls.retried_at, cls.created_at)
 
     @hybrid_property
     def review_open(self) -> bool:

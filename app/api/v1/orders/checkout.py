@@ -21,6 +21,7 @@ from app.api.v1.orders._payment_helpers import (
     _replay_checkout_session,
 )
 from app.api.v1.orders._payments import (
+    _close_other_attempts,
     _guard_attempt_retry_window,
     _guard_currency_matches_order,
     _guard_no_attempt_in_flight,
@@ -168,7 +169,7 @@ async def create_checkout_session(
         if (_is_checkout_attempt(existing_payment)
                 and existing_payment.status == "processing"
                 and not existing_payment.checkout_session_id
-                and existing_payment.created_at <= utc_now() - timedelta(
+                and existing_payment.last_sent_at <= utc_now() - timedelta(
                     minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES)):
             existing_payment.status = "unknown"
         if existing_payment.status != "unknown" or not _is_checkout_attempt(existing_payment):
@@ -192,6 +193,7 @@ async def create_checkout_session(
         # same key finds the attempt "processing" and is answered with that.
         payment_row = retried_attempt
         payment_row.status = "processing"
+        payment_row.retried_at = utc_now()
         await db.commit()
     else:
         payment_row = Payment(
@@ -222,6 +224,9 @@ async def create_checkout_session(
             # index can fail this INSERT.
             raise  # pragma: no cover
 
+    await _close_other_attempts(
+        db, provider, order, payment_row, retried=retried_attempt is not None
+    )
     session = await _open_session(
         db, provider, order, payment_row, amount_cents,
         provider_idempotency_key, success_url, cancel_url,

@@ -17,14 +17,13 @@ semantics, mapped onto this app's order model:
 """
 import logging
 import uuid
-from datetime import timedelta
 
 import pytest
 from payment_support import (
-    PAY_3DS,
     PAY_DECLINED,
     Outbox,
     Shop,
+    charge_twice,
     order_state,
     payment_rows,
     reset_provider,
@@ -611,23 +610,13 @@ def test_dispute_landing_during_refund_flags_refund_when_order_and_payment_ids_d
     assert refund_row.requires_manual_review is True
 
 
-def test_dispute_on_flagged_second_charge_does_not_block_or_flag_refund_of_paying_charge(shop):
-    product = shop.product(price="19.99", stock=4)
+def test_dispute_on_flagged_second_charge_does_not_block_or_flag_refund_of_paying_charge(
+    shop, monkeypatch
+):
     buyer = shop.buyer()
     admin = shop.admin()
-    order = shop.order_of(buyer, product)
-    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
-    for payment in shop.payments(order["id"]):
-        payment.created_at -= timedelta(minutes=settings.PAYMENT_ATTEMPT_STALE_AFTER_MINUTES + 1)
-    shop.db.commit()
-    assert shop.pay(buyer, order["id"], token=PAY_3DS).status_code == 200
-    first, second = shop.payments(order["id"])
-    for payment in (first, second):
-        StripePaymentProvider().confirm_payment_intent(
-            payment.payment_intent_id, return_url="https://shop.test/return"
-        )
-    assert shop.intent_event("payment_intent.succeeded", first).status_code == 200
-    assert shop.intent_event("payment_intent.succeeded", second).status_code == 200
+    order = shop.order_of(buyer, shop.product(price="19.99", stock=4))
+    first, second = charge_twice(shop, monkeypatch, buyer, order["id"])
 
     # Dispute lands on the flagged second charge, not the charge that paid the order.
     shop.webhook("charge.dispute.created", _dispute(second, "needs_response"))
