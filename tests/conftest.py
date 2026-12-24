@@ -520,6 +520,11 @@ def fake_redis(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_probe_result_from_another_test(monkeypatch):
+    monkeypatch.setattr("app.core.probes._last_check", None)
+
+
+@pytest.fixture(autouse=True)
 def _session_local_is_the_test_database(monkeypatch):
     """app.core.database.SessionLocal (what session_scope() opens, e.g. for
     reconcile_payments run in a worker thread) is built from the production
