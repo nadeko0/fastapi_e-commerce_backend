@@ -11,11 +11,19 @@ x-logging: &default-logging
 
 services:
   api:
+    # One image for api, celery-worker, celery-beat and migrate. api and
+    # migrate can both build it (migrate for a first run on a fresh clone; it
+    # is behind a profile, so `up --build` builds only once). Separate images
+    # let migrate run the previous release's migrations after an update.
+    image: ecommerce-app:local
     build:
       context: .
       dockerfile: Dockerfile
       # See the note on the db service: every build applies today's updates.
       no_cache: true
+    # Without an init the app is PID 1 and ignores a SIGTERM that arrives
+    # before its handlers are installed; `down` then waits stop_grace_period.
+    init: true
     ports:
       # Host-exposed port (DOCKER_API_PORT) is deliberately a separate
       # variable from the app's own PORT setting: PORT also controls what
@@ -75,11 +83,9 @@ services:
       start_period: 40s
 
   celery-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      # See the note on the db service: every build applies today's updates.
-      no_cache: true
+    image: ecommerce-app:local
+    pull_policy: never
+    init: true
     command: ["celery", "-A", "app.tasks", "worker", "--loglevel=info"]
     # `docker stop` sends SIGTERM, a Celery warm shutdown: running tasks
     # finish. After stop_grace_period (default 10 s) Docker sends SIGKILL,
@@ -120,11 +126,9 @@ services:
       start_period: 40s
 
   celery-beat:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      # See the note on the db service: every build applies today's updates.
-      no_cache: true
+    image: ecommerce-app:local
+    pull_policy: never
+    init: true
     # --schedule: beat keeps its last-run times in a file, by default
     # "celerybeat-schedule" in the working directory. /app is owned by root
     # in the image and the process runs as appuser, so the default location
@@ -169,6 +173,7 @@ services:
   # create or alter tables). Not started by `docker compose up`:
   #   docker compose --profile migrate run --rm migrate
   migrate:
+    image: ecommerce-app:local
     build:
       context: .
       dockerfile: Dockerfile
