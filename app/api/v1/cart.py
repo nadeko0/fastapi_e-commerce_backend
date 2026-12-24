@@ -324,10 +324,11 @@ async def _priced_cart(db: AsyncSession, cart: Cart) -> CartResponse:
 
 
 def _cart_or_503(cart: Cart | None) -> Cart:
-    """The atomic cart mutations return None when Redis failed and nothing
-    was written. That None used to go straight into CartResponse.from_cart
-    and surface as a 500 (AttributeError on None.items); a 503 tells the
-    client what actually happened - nothing changed, retry."""
+    """The atomic cart mutations return None when Redis failed, or has no
+    memory to spare for carts, and nothing was written. That None used to go
+    straight into CartResponse.from_cart and surface as a 500 (AttributeError
+    on None.items); a 503 tells the client what actually happened - nothing
+    changed, retry."""
     if cart is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -271,8 +271,12 @@ services:
     # nothing. Every evicting policy would drop something that must stay:
     # allkeys-* the Celery queues (no TTL), volatile-* the blacklist entries
     # and watermarks (TTL), which would make revoked tokens valid again.
-    # A refused write is answered as Redis being down (a cart change is a
-    # 503, nothing changed). Separating the broker into a logical database
+    # A refused write is answered as Redis being down: every login would be a
+    # 503 (its failed attempts cannot be counted), and the limits that fail
+    # open would stop counting. So the application stops adding to carts at 80%
+    # of maxmemory (CART_MEMORY_SHARE in app/services/redis_async.py: a 503,
+    # nothing changed, and an ERROR in the log); raise REDIS_MAXMEMORY or remove
+    # guest carts then. Separating the broker into a logical database
     # would not help: maxmemory is per instance. Size REDIS_MAXMEMORY below
     # the container's memory; RATE_LIMIT_GUEST_CART bounds how fast guest
     # carts can fill it.
