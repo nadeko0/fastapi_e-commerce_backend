@@ -27,6 +27,8 @@ from app.core.rate_limit import (
     check_login_attempt,
     clear_login_failures,
     login_unavailable,
+    seconds_until_mail_allowed,
+    too_many_requests,
 )
 from app.core.security import (
     DUMMY_PASSWORD_HASH,
@@ -82,7 +84,8 @@ REGISTRATION_RECEIVED = (
         422: {"description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly "
                              "used password or one derived from the email), or gdpr_consent or "
                              "privacy_policy_accepted is not true"},
-        503: {"description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), retry later"},
+        503: {"description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), "
+                             "or the mails to this address cannot be counted (Retry-After: 30); nothing was created, retry later"},
     },
 )
 async def register_user(
@@ -103,7 +106,10 @@ async def register_user(
     The welcome email carries a verification link, valid for
     EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Placing an order
     needs a verified email, a full name and a phone number. Limited per
-    client address by RATE_LIMIT_AUTH (20/minute by default)."""
+    client address by RATE_LIMIT_AUTH (20/minute by default). At most 3
+    registration emails go to one address in 15 minutes; past that the answer
+    is the same and no email is sent."""
+    mail_allowed = not await seconds_until_mail_allowed("registration", user_in.email)
     now = utc_now()
     client_ip = request.client.host if request.client else None
     client_ua = consent_user_agent(request)
@@ -167,7 +173,9 @@ async def register_user(
     # login()).
     await db.close()
 
-    if new_email:
+    if not mail_allowed:
+        logger.info("Registration mail not sent: this address had its share")
+    elif new_email:
         verification_token = generate_email_verification_token(new_email)
         logger.info("Queuing welcome email for user %s", new_user_id)
         background_tasks.add_task(
@@ -235,7 +243,10 @@ async def _confirm_email(token: str, db: AsyncSession):
 @router.post(
     "/verify-email/resend",
     response_model=Message,
-    responses={409: {"description": "Email already verified"}},
+    responses={
+        409: {"description": "Email already verified"},
+        503: {"description": "The mails to this address cannot be counted (Retry-After: 30), retry later"},
+    },
 )
 async def resend_verification_email(
     current_user: CurrentUser,
@@ -243,13 +254,18 @@ async def resend_verification_email(
 ):
     """Resend the email verification link to the current user. The link is
     valid for EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS (48 by default). Limited
-    per client address by RATE_LIMIT_AUTH (20/minute by default)."""
+    per client address by RATE_LIMIT_AUTH (20/minute by default), and to 3
+    emails in 15 minutes."""
 
     if current_user.is_email_verified:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already verified"
         )
+    # Told, unlike a password reset: the account is the caller's own.
+    retry_after = await seconds_until_mail_allowed("verification", current_user.email)
+    if retry_after:
+        raise too_many_requests("Too many verification emails", retry_after)
 
     verification_token = generate_email_verification_token(current_user.email)
     logger.info("Queuing verification email resend for user %s", current_user.id)

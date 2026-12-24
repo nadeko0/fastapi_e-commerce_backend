@@ -14,7 +14,7 @@ from app.api.v1.users._router import router
 from app.core.audit import audit
 from app.core.dependencies import DbSession
 from app.core.passwords import BLOCKED_MESSAGE, is_blocked_password
-from app.core.rate_limit import clear_login_failures
+from app.core.rate_limit import clear_login_failures, seconds_until_mail_allowed
 from app.core.security import (
     async_redis_service,
     generate_password_reset_token,
@@ -44,7 +44,13 @@ def _invalid_reset_token() -> HTTPException:
         detail="Invalid or expired reset token"
     )
 
-@router.post("/password/reset", response_model=Message)
+@router.post(
+    "/password/reset",
+    response_model=Message,
+    responses={
+        503: {"description": "The mails to this address cannot be counted (Retry-After: 30), retry later"},
+    },
+)
 async def request_password_reset(
     reset_request: PasswordReset,
     db: DbSession,
@@ -54,9 +60,13 @@ async def request_password_reset(
 
     The link is valid for PASSWORD_RESET_TOKEN_EXPIRE_MINUTES (60 by
     default) and only until the password changes. Limited per client address
-    by RATE_LIMIT_AUTH (20/minute by default)."""
+    by RATE_LIMIT_AUTH (20/minute by default). At most 3 reset emails go to one
+    address in 15 minutes; past that the answer is the same and no email is
+    sent (the links already sent still work)."""
 
-    user = await _user_by_email(db, reset_request.email)
+    # Before the lookup: counted, and refused, alike with and without an account.
+    mail_allowed = not await seconds_until_mail_allowed("password-reset", reset_request.email)
+    user = await _user_by_email(db, reset_request.email) if mail_allowed else None
     if user:
         token = generate_password_reset_token(user.email, user.hashed_password)
         logger.info("Queuing password reset email for user %s", user.id)

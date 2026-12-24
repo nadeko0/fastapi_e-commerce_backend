@@ -36,9 +36,9 @@ Known trade-offs, chosen for simplicity:
   that is a job for the proxy in front (nginx limit_req), not for more code
   here.
 - If Redis cannot be reached the request is let through (fail open): a
-  limiter that cannot count must not take the shop down with it. The one
-  exception is the failed-login count (section 5), which fails closed:
-  login answers 503 until it can count again.
+  limiter that cannot count must not take the shop down with it. Two counts
+  fail closed instead, with a 503 until they can count again: failed logins
+  (section 5) and mail per recipient (section 6).
 
 Why this and not a library, and what real services publish:
 docs/reports/research.md, "What was implemented".
@@ -440,8 +440,15 @@ class RateLimitFieldsMiddleware:
 # reset cleared it, and ten more requests set it again). Now one address
 # can hold an account's login closed for nobody but itself, and closing it
 # for the owner takes failures from many addresses, well past what one
-# address may send. That is the trade-off left: an attacker with enough
-# addresses can still lock an account; sessions already open keep working.
+# address may send.
+#
+# An attacker with enough addresses can still use the backstop up, over and
+# over. It therefore does not apply to an address this account was opened
+# from (a login or a completed password reset) within
+# REFRESH_SESSION_MAX_DAYS: the owner at home or at work is not shut out, and
+# a guesser there still has the hard lock. What is left: the owner on an
+# address never used before has to wait, or to complete a password reset,
+# which makes that address a known one. Sessions already open keep working.
 #
 # An attempt is counted when it starts and a successful login deletes the
 # counts, so what stays counted is the failures - and a volley of guesses
@@ -453,14 +460,27 @@ class RateLimitFieldsMiddleware:
 # or not an account exists, and nothing here looks at the database, so the answer
 # cannot be used to find out which emails are registered.
 
-def _login_keys(email: str, request: Request) -> tuple[str, str]:
-    """(per email and address, per email) counter keys."""
+def _email_digest(email: str) -> str:
     # The same function the account lookup uses, so that every spelling that
     # reaches an account is charged to its one count. A digest, so that no
     # mailbox sits in a key name.
     canonical = canonical_email(email).encode("utf-8", "replace")
-    email_key = f"rl:login-failures:{hashlib.sha256(canonical).hexdigest()[:32]}"
-    return f"{email_key}:{client_address(request)}", email_key
+    return hashlib.sha256(canonical).hexdigest()[:32]
+
+
+class _LoginKeys(NamedTuple):
+    pair: str  # failures of this email from this address
+    email: str  # failures of this email from anywhere
+    known: str  # set while the account was opened from this address lately
+
+
+def _login_keys(email: str, request: Request) -> _LoginKeys:
+    digest, address = _email_digest(email), client_address(request)
+    return _LoginKeys(
+        pair=f"rl:login-failures:{digest}:{address}",
+        email=f"rl:login-failures:{digest}",
+        known=f"rl:login-known:{digest}:{address}",
+    )
 
 
 # How long a client is told to wait when the count cannot be kept. A Redis
@@ -484,7 +504,8 @@ def login_unavailable() -> Problem:
 async def check_login_attempt(email: str, request: Request) -> None:
     """Call before the password is looked at; raises the 429 when this
     email has used up its failed attempts, from this address or from
-    everywhere. At most two Redis round trips, no database.
+    everywhere. Two Redis round trips, a third once the count from everywhere
+    is used up; no database.
 
     Unlike every other limit here this one fails closed: if Redis cannot be
     asked, the attempt is refused with a 503. Failing open would give a
@@ -495,15 +516,17 @@ async def check_login_attempt(email: str, request: Request) -> None:
     again. Sessions already open are not affected."""
     if not settings.RATE_LIMIT_ENABLED:
         return
-    pair_key, email_key = _login_keys(email, request)
+    keys = _login_keys(email, request)
     try:
         setting = "RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL_AND_ADDRESS"
         rate = parse_rate(getattr(settings, setting))
-        count, ttl_ms = await _hit(pair_key, rate)
+        count, ttl_ms = await _hit(keys.pair, rate)
         if not _wait(count, ttl_ms, rate):
             setting = "RATE_LIMIT_LOGIN_FAILURES_PER_EMAIL"
             rate = parse_rate(getattr(settings, setting))
-            count, ttl_ms = await _hit(email_key, rate)
+            count, ttl_ms = await _hit(keys.email, rate)
+            if _wait(count, ttl_ms, rate) and await get_async_redis().exists(keys.known):
+                return
     except RedisError as e:
         logger.error("Rate limiting error, login refused: %s", e)
         raise login_unavailable() from e
@@ -524,11 +547,53 @@ async def check_login_attempt(email: str, request: Request) -> None:
 
 async def clear_login_failures(email: str, request: Request) -> None:
     """Call after a successful login or a completed password reset: clears
-    the email's count and its count at this address. Counts other addresses
-    ran up for the email stay: they are somebody else's failures."""
+    the email's count and its count at this address, and remembers the address
+    as one the account is used from. Counts other addresses ran up for the
+    email stay: they are somebody else's failures."""
     if not settings.RATE_LIMIT_ENABLED:
         return
     try:
-        await get_async_redis().delete(*_login_keys(email, request))
+        keys = _login_keys(email, request)
+        async with get_async_redis().pipeline() as pipe:
+            pipe.delete(keys.pair, keys.email)
+            pipe.set(keys.known, "1", ex=settings.REFRESH_SESSION_MAX_DAYS * 86400)
+            await pipe.execute()
     except RedisError as e:
         logger.error("Rate limiting error, failed-login count not cleared: %s", e)
+
+
+# --- 6. Mail, per recipient -----------------------------------------------
+#
+# Registration, password reset and verification resend send mail to an address
+# the caller names. RATE_LIMIT_AUTH counts the caller, so one caller could
+# still send one mailbox some 40 messages a minute, at the cost of the mail
+# quota and the domain's reputation. Each kind of mail has its own count:
+# with one for all, asking for registrations would use up a stranger's
+# password resets.
+
+MAIL_PER_RECIPIENT = "3/15 minutes"
+
+
+async def seconds_until_mail_allowed(kind: str, email: str) -> int:
+    """Count one mail of this kind to this address: 0 if it may be sent,
+    otherwise the seconds until one may. Call it whether or not the address has
+    an account, and never tell an anonymous caller the outcome.
+
+    Fails closed with a 503, unlike the limits on requests: an outage of Redis
+    can be brought about from outside (its memory filled), and without the
+    count the same caller could then send mail without any limit."""
+    if not settings.RATE_LIMIT_ENABLED:
+        return 0
+    rate = parse_rate(MAIL_PER_RECIPIENT)
+    try:
+        retry_after = await _count(f"rl:mail:{kind}:{_email_digest(email)}", rate)
+    except RedisError as e:
+        logger.error("Rate limiting error, %s mail refused: %s", kind, e)
+        raise Problem(
+            HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email cannot be sent right now, please retry",
+            retry_after=LOGIN_UNAVAILABLE_RETRY_AFTER,
+        ) from e
+    if retry_after:
+        _audit_exceeded(("mail", kind), MAIL_PER_RECIPIENT)
+    return retry_after
