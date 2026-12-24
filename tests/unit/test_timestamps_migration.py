@@ -66,6 +66,7 @@ def test_it_follows_the_previous_one_in_a_single_chain():
 # migration converted the columns that existed when it was written.
 ADDED_LATER = {
     "payments": {"reconciled_at", "retried_at"},  # f180919aaf3b, 5b0d7e3c91aa
+    "orders": {"cart_updated_at"},  # c41e8a6f20d7
     "payment_disputes": {"evidence_due_by"},
     "refund_attempts": {"created_at"},  # daac49e01f96, a new table
     "payment_fraud_warnings": {"reported_at", "created_at", "updated_at"},  # 6c31d9b20dc1, a new table

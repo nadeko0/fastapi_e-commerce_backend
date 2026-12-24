@@ -74,7 +74,8 @@ logger = logging.getLogger("app.api.v1.orders")
         403: {"description": "Email verification required before placing orders"},
         404: {"description": "Shipping address not found (it must be an active address of the current user)"},
         409: {"description": "A cart item is out of stock (insufficient-stock) or no longer on sale, a product "
-                             "with variants was added without a variant, or the user already holds "
+                             "with variants was added without a variant, the cart has already been "
+                             "ordered (another request got there first), or the user already holds "
                              "MAX_PENDING_ORDERS_PER_USER (10 by default) unpaid orders: pay for or cancel "
                              "one first"},
         422: {"description": "The key was already used with a different shipping_address_id, "
@@ -141,16 +142,7 @@ async def create_order(
         ensure_same_request(existing.idempotency_fingerprint, fingerprint)
         return _created_order(request, response, existing)
 
-    # One order placement per user at a time, until this transaction ends:
-    # requests with different keys used to read the same cart and the same
-    # count of unpaid orders, and each placed an order (eight orders from one
-    # cart, past the cap). A short window stays between the first request's
-    # commit and its emptying of the cart in Redis. FOR NO KEY UPDATE: the
-    # foreign-key checks of rows referencing the user (FOR KEY SHARE) are
-    # not held up.
-    await db.execute(
-        select(User.id).where(User.id == current_user.id).with_for_update(key_share=True)
-    )
+    await db.commit()  # no transaction stays open while Redis is asked
     try:
         cart = await redis.get_cart(current_user.id)
     except RedisError as e:
@@ -172,6 +164,39 @@ async def create_order(
             detail="Cart is empty"
         )
 
+    # One order placement per user at a time, until this transaction ends:
+    # requests with different keys used to read the same cart and the same
+    # count of unpaid orders, and each placed an order (eight orders from one
+    # cart, past the cap). FOR NO KEY UPDATE: the foreign-key checks of rows
+    # referencing the user (FOR KEY SHARE) are not held up.
+    if not await db.scalar(
+        select(User.is_active).where(User.id == current_user.id).with_for_update(key_share=True)
+    ):
+        # Erased or switched off since the request was authenticated.
+        raise Problem(
+            status.HTTP_403_FORBIDDEN, type=ProblemType.ACCOUNT_INACTIVE, detail="Inactive user",
+        )
+
+    # The request that held the lock before may have ordered this very cart:
+    # it empties it in Redis only after its commit.
+    ordered = await db.scalar(
+        select(Order.idempotency_key).where(
+            Order.user_id == current_user.id,
+            Order.cart_updated_at == cart.updated_at,
+            Order.status != OrderStatus.CANCELLED,
+        ).limit(1)
+    )
+    if ordered == idempotency_key:
+        existing = await _order_by_idempotency_key(db, current_user.id, idempotency_key)
+        assert existing is not None, "the key was just read from the user's order"
+        ensure_same_request(existing.idempotency_fingerprint, fingerprint)
+        return _created_order(request, response, existing)
+    if ordered is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This cart has already been ordered; change it to place another order",
+        )
+
     await _check_pending_order_limit(db, current_user.id)
 
     address = await _shipping_address(db, current_user.id, shipping_address_id)
@@ -191,6 +216,7 @@ async def create_order(
         ship_to_delivery_instructions=address.delivery_instructions,
         idempotency_key=idempotency_key,
         idempotency_fingerprint=fingerprint,
+        cart_updated_at=cart.updated_at,
         total_amount=Decimal('0.00'),
         currency=settings.STORE_CURRENCY,
     )
@@ -257,8 +283,9 @@ async def create_order(
     # The order is already committed, so a Redis failure cannot fail the
     # request - but the ordered lines are then still in the cart. A retry of
     # this request carries the same Idempotency-Key and gets this order
-    # back; a deliberate new checkout would order them again. Logged with
-    # the order id so that case can be found.
+    # back; a new checkout is refused until the cart is changed, and then
+    # orders what is still in it. Logged with the order id so that case can
+    # be found.
     if not await redis.remove_ordered_items_atomic(current_user.id, cart):
         logger.error(
             "Order %s committed but its items could not be removed from user %s's cart",
@@ -438,4 +465,12 @@ async def _check_order_total(db: AsyncSession, order: Order, total_amount: Decim
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             type=ProblemType.VALIDATION_ERROR,
             detail=f"Order total is below the minimum charge of {minimum} {order.currency}",
+        )
+    # A currency without an entry in MINIMUM_CHARGE.
+    if total_amount <= 0:
+        await db.rollback()
+        raise Problem(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            type=ProblemType.VALIDATION_ERROR,
+            detail="Order total must be above zero",
         )
