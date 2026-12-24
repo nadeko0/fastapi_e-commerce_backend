@@ -56,6 +56,7 @@ from app.services.gdpr_export import (
 from app.services.orders import (
     UNPAID_PAYMENT_STATUSES,
     cancel_order_and_restock,
+    clear_expired_idempotency_keys,
     close_attempts_at_provider,
     close_leftover_attempts,
     has_unclosable_payment_attempt,
@@ -704,6 +705,11 @@ celery.conf.beat_schedule = {
         'task': 'cleanup_expired_idempotency_keys',
         'schedule': crontab(hour=3, minute=0),
     },
+    # Drops the content of Stripe events applied long ago (PAYLOAD_KEPT_FOR).
+    'cleanup-old-stripe-events': {
+        'task': 'cleanup_old_stripe_events',
+        'schedule': crontab(hour=3, minute=5),
+    },
     # Deletes expired GDPR export zips (GDPR_EXPORT_EXPIRY_HOURS) and stale tmp files.
     'cleanup-expired-gdpr-exports': {
         'task': 'cleanup_expired_gdpr_exports',
@@ -716,58 +722,20 @@ for _entry in celery.conf.beat_schedule.values():
         _entry['options'] = {'expires': _entry['schedule'].total_seconds() - 10}
 
 
-def clear_expired_idempotency_keys(db: Session, batch_size: int = PURGE_BATCH_SIZE) -> int:
-    """
-    Expires the Idempotency-Keys of orders older than IDEMPOTENCY_KEY_TTL_HOURS
-    (draft-ietf-httpapi-idempotency-key-header-08, section 2.3). The key and
-    its fingerprint are set to NULL; the unique index on (user, key) then
-    accepts the same value again, as a new key. Nothing is deleted and
-    updated_at is left as it was (expiring a key is not a change of the order).
-
-    Done by clearing, not by comparing created_at at lookup time, because the
-    unique index would still refuse a second row under the old value.
-
-    Only ORDER keys expire: POST /orders sends nothing to a provider. The key
-    of a payment attempt (/pay, /checkout-session) is never cleared: Stripe
-    keeps keys for at least 24 hours (and may keep them longer, or prune them
-    after 24 hours), so a new local attempt under a cleared key could collide
-    with the unique payment_intent_id; unresolved attempts stop retrying at
-    Stripe after 23 hours in the routes instead. The sweep is daily, so an
-    order key lives up to the TTL plus a day; it is never shorter.
-    Idempotent; commits per batch of `batch_size` rows.
-
-    Returns the number of keys cleared.
-    """
-    cutoff = utc_now() - timedelta(hours=settings.IDEMPOTENCY_KEY_TTL_HOURS)
-    cleared = 0
-    while True:
-        ids = db.execute(
-            select(Order.id).where(
-                Order.idempotency_key.isnot(None),
-                Order.created_at < cutoff,
-            ).order_by(Order.id).limit(batch_size)
-        ).scalars().all()
-        if not ids:
-            break
-        db.execute(
-            update(Order).where(Order.id.in_(ids)).values(
-                idempotency_key=None,
-                idempotency_fingerprint=None,
-                updated_at=Order.updated_at,
-            )
-        )
-        db.commit()
-        cleared += len(ids)
-    logger.info("Idempotency sweep cleared %d expired key(s)", cleared)
-    return cleared
-
-
 @celery.task(
     name="cleanup_expired_idempotency_keys",
 )
 def cleanup_expired_idempotency_keys() -> int:
     with task_session() as db:
-        return clear_expired_idempotency_keys(db)
+        return clear_expired_idempotency_keys(db, PURGE_BATCH_SIZE)
+
+
+@celery.task(
+    name="cleanup_old_stripe_events",
+)
+def cleanup_old_stripe_events() -> int:
+    with task_session() as db:
+        return stripe_event_redaction.drop_old_payloads(db, PURGE_BATCH_SIZE)
 
 
 @celery.task(name="build_gdpr_export")

@@ -398,7 +398,7 @@ class Settings(BaseSettings):
     # key-header-08, section 2.3: define the expiry policy and publish it).
     # 24 hours is Stripe's: it prunes its own keys once they are at least
     # that old (https://docs.stripe.com/api/idempotent_requests). Past it the
-    # same value is a new key; see app.tasks.clear_expired_idempotency_keys.
+    # same value is a new key; see app.services.orders.clear_expired_idempotency_keys.
     IDEMPOTENCY_KEY_TTL_HOURS: int = Field(24, ge=1)
     # Grace period between a user requesting erasure (Art. 17) and the
     # scheduled hard delete.

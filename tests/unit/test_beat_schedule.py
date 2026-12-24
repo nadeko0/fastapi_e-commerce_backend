@@ -48,6 +48,11 @@ EXPECTED_BEAT_SCHEDULE = {
         "schedule": crontab(hour=3, minute=0),
         "kind": crontab,
     },
+    "cleanup-old-stripe-events": {
+        "task": "cleanup_old_stripe_events",
+        "schedule": crontab(hour=3, minute=5),
+        "kind": crontab,
+    },
     "cleanup-expired-gdpr-exports": {
         "task": "cleanup_expired_gdpr_exports",
         "schedule": timedelta(hours=1),

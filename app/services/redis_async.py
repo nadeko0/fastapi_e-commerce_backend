@@ -391,14 +391,16 @@ class AsyncRedisService:
     ) -> bool:
         try:
             value = json.dumps({"user_id": user_id, "family": family_id})
-            await self._redis.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
             family_key = f"refresh_family:{family_id}"
-            await self._redis.sadd(family_key, jti)
-            await self._redis.expire(family_key, ttl_seconds)
-            # See RedisService.register_refresh_token for this TTL.
             user_key = f"refresh_user:{user_id}"
-            await self._redis.sadd(user_key, family_id)
-            await self._redis.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+            async with self._redis.pipeline(transaction=True) as pipe:
+                pipe.set(f"refresh_active:{jti}", value, ex=ttl_seconds)
+                pipe.sadd(family_key, jti)
+                pipe.expire(family_key, ttl_seconds)
+                # See RedisService.register_refresh_token for this TTL.
+                pipe.sadd(user_key, family_id)
+                pipe.expire(user_key, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+                await pipe.execute()
             return True
         except RedisError as e:
             self._handle_redis_error(f"register_refresh_token: {str(e)}")

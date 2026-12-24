@@ -194,8 +194,9 @@ class WebhookEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     event_id: Mapped[str] = mapped_column(unique=True, index=True)
     event_type: Mapped[str]
-    # The event as JSON text (id, type, created, data). NULL only for rows
-    # recorded before events were stored; those are all processed.
+    # The event as JSON text (id, type, created, data). NULL only for
+    # processed ones: applied long ago (drop_old_payloads), or recorded before
+    # events were stored.
     payload: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(default=WEBHOOK_EVENT_RECEIVED)
     # Attempts that did not apply the event (an error, or an event that
