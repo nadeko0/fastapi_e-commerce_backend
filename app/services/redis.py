@@ -281,6 +281,10 @@ class RedisService:
         except CartNotFoundError:
             return self.empty_cart(user_id)
 
+    def delete_cart(self, user_id: int) -> bool:
+        """Drop an account's cart key (account anonymisation)."""
+        return self.delete(f"cart:{user_id}")
+
     def merge_guest_cart(self, guest_id: str, user_id: int) -> bool:
         """Atomically move the lines of the guest cart `guest_id` into
         `user_id`'s cart and delete the guest cart (Cart.merge has the

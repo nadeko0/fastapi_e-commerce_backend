@@ -373,9 +373,14 @@ def _anonymise_pending(
         for account in erased:
             assert unusable_hash is not None, "unusable_hash is computed when erased is non-empty"
             _anonymise_account(account, unusable_hash)
-        stripe_event_redaction.redact_users_events(db, [a.id for a in erased])
+        erased_ids = [a.id for a in erased]
+        stripe_event_redaction.redact_users_events(db, erased_ids)
         purged_count += len(erased)
         db.commit()
+        # After the commit. With Redis down this only logs, and the cart
+        # expires with its TTL.
+        for user_id in erased_ids:
+            RedisService().delete_cart(user_id)
         for recipient in recipients:
             try:
                 send_gdpr_deletion_completed(
