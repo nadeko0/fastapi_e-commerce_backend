@@ -250,7 +250,8 @@ class RefreshTokenRequest(RequestBody):
     refresh_token: str
 
 class LogoutRequest(RequestBody):
-    refresh_token: str | None = None
+    # Not empty: "" signed the user out everywhere and was logged as one session.
+    refresh_token: str | None = Field(None, min_length=1)
 
 class PasswordReset(RequestBody):
     email: EmailStr

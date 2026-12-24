@@ -120,7 +120,10 @@ def _issued_at_and_expiry(lifetime: timedelta) -> tuple[float, int]:
     issued_at = time.time()
     return issued_at, int(issued_at) + int(lifetime.total_seconds())
 
-def create_access_token(subject: str | int) -> str:
+def create_access_token(subject: str | int, session: str | None = None) -> str:
+    """`session`: the refresh token family issued along with this token. It
+    goes into the `sid` claim, and the token ends when the family is revoked
+    (logout, or a refresh token used twice), not only when it expires."""
     issued_at, expire = _issued_at_and_expiry(
         timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     )
@@ -132,6 +135,8 @@ def create_access_token(subject: str | int) -> str:
         "type": "access",
         "jti": str(uuid.uuid4()),
     }
+    if session is not None:
+        to_encode["sid"] = session
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY.get_secret_value(), algorithm=settings.JWT_ALGORITHM)
     return encoded_jwt
 
@@ -267,7 +272,8 @@ async def get_current_user(
     # the first two are the answers of the token's own state, the third is
     # not the client's doing and is not a 401 (token_check_unavailable).
     try:
-        if await is_token_blacklisted(_blacklist_id(payload)):
+        # A token issued before 7.2 has no sid and ends by its jti alone.
+        if await is_token_blacklisted(_blacklist_id(payload), payload.get("sid")):
             raise credentials_exception
 
         if await is_token_superseded(user_id, issued_at):
@@ -480,13 +486,22 @@ async def rotate_refresh_token(token: str, db: AsyncSession) -> tuple[str, str]:
     if await is_token_superseded(user_id, issued_at):
         raise RefreshTokenError("Refresh token no longer valid")
 
+    # Also before the token is redeemed: when the database did not answer, the
+    # client was left with a spent token, and its retry read as a replay that
+    # ended the session. Closed at once, so that no connection is held while
+    # Redis is asked below.
+    is_active = await db.scalar(select(User.is_active).where(User.id == user_id))
+    await db.close()
+    if not is_active:
+        raise RefreshTokenError("User not found or inactive")
+
     # The new token is recorded before the old one is redeemed, for the same
     # reason: if Redis stops answering between the two, the client must still
     # hold a good token (503, retry), not a spent one and nothing to replace
     # it. The price is a token recorded and never handed out when the
-    # redemption then fails, the user turns out to be gone, or the old token
-    # is a replay; its jti sits in the family, so the revocation of a replay
-    # removes it, and nobody but this server has it.
+    # redemption then fails or the old token is a replay; its jti sits in the
+    # family, so the revocation of a replay removes it, and nobody but this
+    # server has it.
     new_refresh_token = await issue_refresh_token(user_id, family=family, auth_time=started_at)
 
     consumed = await async_redis_service.consume_refresh_token(jti)
@@ -497,13 +512,7 @@ async def rotate_refresh_token(token: str, db: AsyncSession) -> tuple[str, str]:
         await async_redis_service.revoke_refresh_family(family)
         raise RefreshTokenError("Refresh token already used or invalid")
 
-    user = (await db.execute(select(User).where(User.id == user_id).limit(1))).scalar_one_or_none()
-    if user is None or not user.is_active:
-        raise RefreshTokenError("User not found or inactive")
-
-    new_access_token = create_access_token(user.id)
-
-    return new_access_token, new_refresh_token
+    return create_access_token(user_id, session=family), new_refresh_token
 
 
 async def revoke_refresh_token(token: str) -> bool:
@@ -562,12 +571,16 @@ async def invalidate_tokens_issued_before_now(user_id: str | int) -> bool:
 
 
 async def logout(access_token: str, refresh_token: str | None = None) -> None:
-    """Blacklist the current access token, and revoke the refresh token's
-    whole family - or, without a refresh token, every token of the user
-    ("sign out everywhere"): without one there is no telling which session
-    is ending, and leaving them all valid let a refresh token go on minting
-    access tokens for REFRESH_TOKEN_EXPIRE_DAYS after "logout". Raises
-    RevocationUnavailable if any of it could not be recorded."""
+    """Revoke the refresh token's whole family and that of the access token
+    (its session, normally the same one, and the only one that can be ended
+    when the refresh token sent is no good) - or, without a refresh token,
+    every token of the user ("sign out everywhere"). Then blacklist the
+    access token. Raises RevocationUnavailable if any of it could not be
+    recorded.
+
+    The access token goes last: the client needs it to retry a logout that
+    was answered 503. Revoked first, it turned the retry into a 401 while the
+    refresh token went on minting access tokens."""
     payload = {}
     try:
         payload = decode_token(
@@ -579,21 +592,22 @@ async def logout(access_token: str, refresh_token: str | None = None) -> None:
         expires_in = max(math.ceil(payload["exp"] - time.time()), 1)
     except jwt.PyJWTError:
         expires_in = 1
+    session = payload.get("sid")
+    user_id = user_id_from_subject(payload.get("sub"))
+    if refresh_token:
+        if not await revoke_refresh_token(refresh_token):
+            raise RevocationUnavailable("refresh token family not revoked")
+        if session is not None and not await async_redis_service.revoke_refresh_family(session):
+            raise RevocationUnavailable("refresh token family of the session not revoked")
+    elif user_id is not None:
+        if not await async_redis_service.revoke_user_refresh_families(user_id):
+            raise RevocationUnavailable("refresh token families not revoked")
+        if not await invalidate_tokens_issued_before_now(user_id):
+            raise RevocationUnavailable("tokens issued before the logout not invalidated")
     # The access token was authenticated by the route a moment ago, so it
     # verifies: False here means Redis was not told.
     if not await blacklist_token(access_token, expires_in):
         raise RevocationUnavailable("access token not blacklisted")
-    if refresh_token:
-        if not await revoke_refresh_token(refresh_token):
-            raise RevocationUnavailable("refresh token family not revoked")
-        return
-    user_id = user_id_from_subject(payload.get("sub"))
-    if user_id is None:
-        return
-    if not await async_redis_service.revoke_user_refresh_families(user_id):
-        raise RevocationUnavailable("refresh token families not revoked")
-    if not await invalidate_tokens_issued_before_now(user_id):
-        raise RevocationUnavailable("tokens issued before the logout not invalidated")
 
 # A password reset token is single-use without any server-side state: it
 # carries a fingerprint of the password hash it was issued against, and is

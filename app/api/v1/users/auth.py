@@ -1,4 +1,5 @@
 import logging
+import uuid
 from typing import Annotated
 
 from fastapi import (
@@ -395,9 +396,10 @@ async def login(
     await db.commit()
 
     logger.info("Generating tokens for user %s", user_id)
-    access_token = create_access_token(user_id)
+    session = str(uuid.uuid4())
+    access_token = create_access_token(user_id, session=session)
     try:
-        refresh_token = await issue_refresh_token(user_id)
+        refresh_token = await issue_refresh_token(user_id, family=session)
     except TokenStateUnavailable as e:
         # The refresh token could not be recorded, so it would fail at its
         # first use with a 401 and log the user out; hand out neither token.
@@ -502,10 +504,10 @@ async def logout(
     current_user: CurrentUser,
     logout_in: LogoutRequest = _NO_LOGOUT_BODY,
 ):
-    """Log out the current user: blacklist the access token in use and,
-    if a refresh token is supplied, revoke its whole token family so it
-    (and any refresh token rotated from it) can no longer be redeemed.
-    Without a refresh token, every access and refresh token of the user
+    """Log out the current user: end the session of the access token in use
+    and, if a refresh token is supplied, that token's session too. None of
+    their refresh tokens can be redeemed and none of their access tokens is
+    accepted any more. Without a refresh token, every access and refresh token of the user
     issued before now is revoked: the user is signed out on every device.
 
     503 when that could not be recorded (Redis unavailable): the client
