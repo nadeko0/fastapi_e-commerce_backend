@@ -28,6 +28,7 @@ def test_postgres_database_uri_gets_idle_in_transaction_timeout():
     )
     assert "idle_in_transaction_session_timeout=30000" in connect_args["options"]
     assert "statement_timeout=60000" in connect_args["options"]
+    assert "lock_timeout=5000" in connect_args["options"]
 
 
 def test_postgres_connections_give_up_connecting_after_five_seconds():

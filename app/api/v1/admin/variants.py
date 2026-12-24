@@ -46,10 +46,13 @@ logger = logging.getLogger("app.api.v1.admin")
 # Product.stock_quantity.
 
 
-async def _get_product_or_404(db: AsyncSession, product_id: int) -> Product:
-    product = (
-        await db.execute(select(Product).where(Product.id == product_id).limit(1))
-    ).scalars().first()
+async def _get_product_or_404(
+    db: AsyncSession, product_id: int, *, for_update: bool = False
+) -> Product:
+    stmt = select(Product).where(Product.id == product_id).limit(1)
+    if for_update:
+        stmt = stmt.with_for_update(key_share=True)
+    product = (await db.execute(stmt)).scalars().first()
     if not product:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -294,7 +297,10 @@ async def update_product_variant(
     update_data = variant.model_dump(exclude_unset=True)
     require_etag_for_stock(if_match, update_data)
 
-    db_product = await _get_product_or_404(db, product_id)
+    # Its updated_at is written below. Locked before the variant, the order in
+    # which a checkout takes the two (lock_stock_rows); the other way round
+    # the two could deadlock.
+    db_product = await _get_product_or_404(db, product_id, for_update=True)
 
     stmt = (
         select(ProductVariant)
