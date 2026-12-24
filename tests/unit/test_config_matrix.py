@@ -166,6 +166,31 @@ def test_trusted_proxies_forms(value, expected):
     assert _settings(TRUSTED_PROXIES=value).TRUSTED_PROXIES == expected
 
 
+@pytest.mark.parametrize(
+    "value", ["*", "0.0.0.0/0", "::/0", "10.0.0.5/0", "10.0.0.5,proxy.internal", "10.0.0.0/33", "['10.0.0.5']"]
+)
+@pytest.mark.parametrize("environment", ["development", "test"])
+def test_trusted_proxies_must_name_the_proxies(environment, value):
+    with pytest.raises(ValidationError):
+        _settings(ENVIRONMENT=environment, TRUSTED_PROXIES=value)
+
+
+@pytest.mark.parametrize(
+    "name,lowest,highest",
+    [
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", 1, 60),
+        ("REFRESH_TOKEN_EXPIRE_DAYS", 1, 30),
+        ("REFRESH_SESSION_MAX_DAYS", 7, 90),  # not below REFRESH_TOKEN_EXPIRE_DAYS
+    ],
+)
+def test_token_lifetimes_are_bounded(name, lowest, highest):
+    for value in (lowest, highest):
+        assert getattr(_settings(**{name: value}), name) == value
+    for value in (-5, 0, highest + 1, 100000):
+        with pytest.raises(ValidationError, match=name):
+            _settings(**{name: value})
+
+
 def test_cors_origins_must_be_urls():
     assert _settings(BACKEND_CORS_ORIGINS="http://a.example,https://b.example").BACKEND_CORS_ORIGINS == [
         "http://a.example", "https://b.example",

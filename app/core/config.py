@@ -1,3 +1,4 @@
+import ipaddress
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
@@ -172,14 +173,16 @@ class Settings(BaseSettings):
     # flood every request queued until the client or the proxy gave up,
     # still holding its place in the queue.
     BCRYPT_WAIT_TIMEOUT_SECONDS: float = Field(10.0, gt=0)
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # Bounded, as the two below: a typo made tokens that never expire in
+    # practice, or that had expired when they were issued.
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(15, ge=1, le=60)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(7, ge=1, le=30)
     # How long a login's session lasts at most, however often its refresh
     # token is rotated: every rotated token expires by then, and a refresh
     # after it is refused like an expired token (log in again). Without it a
     # session refreshed at least every REFRESH_TOKEN_EXPIRE_DAYS, a stolen
     # one included, never ended. At least REFRESH_TOKEN_EXPIRE_DAYS.
-    REFRESH_SESSION_MAX_DAYS: int = Field(30, ge=1)
+    REFRESH_SESSION_MAX_DAYS: int = Field(30, ge=1, le=90)
 
     @field_validator("REFRESH_SESSION_MAX_DAYS")
     @classmethod
@@ -548,6 +551,22 @@ class Settings(BaseSettings):
     RECONCILIATION_MIN_AGE_MINUTES: int = Field(60, ge=0)
     RECONCILIATION_MAX_PAYMENTS: int = Field(200, ge=1)
     RECONCILIATION_MAX_CONSECUTIVE_ERRORS: int = Field(5, ge=1)
+
+    @field_validator("TRUSTED_PROXIES")
+    @classmethod
+    def validate_trusted_proxies(cls, v: list[str]) -> list[str]:
+        for entry in v:
+            try:
+                network = ipaddress.ip_network(entry, strict=False)
+            except ValueError:
+                raise ValueError(
+                    f"TRUSTED_PROXIES entry {entry!r} is not an IP address or a network in CIDR form"
+                ) from None
+            # Every client would be a proxy whose X-Forwarded-For is believed:
+            # a new identity, and fresh rate limits, with each request.
+            if network.prefixlen == 0:
+                raise ValueError(f"TRUSTED_PROXIES entry {entry!r} trusts every address; name the proxy")
+        return v
 
     @field_validator("FRONTEND_URL")
     @classmethod

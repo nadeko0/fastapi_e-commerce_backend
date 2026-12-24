@@ -21,7 +21,9 @@ The real peer is gone by then, so TRUSTED_PROXIES cannot be applied to it;
 the client is made unknown instead (all such requests share one rate-limit
 counter) and the misconfiguration is logged. A client that puts its own
 address in the header is treated the same way, which costs it only its own
-counter.
+counter. A trusted proxy is asked about first: a client behind it that puts
+the proxy's address in the header would otherwise become unknown at will, with
+a second set of limits and no address in the logs.
 """
 
 import ipaddress
@@ -102,10 +104,10 @@ class ForwardedClientMiddleware:
             client = scope.get("client")
             hosts = _forwarded_hosts(scope["headers"])
             if client and hosts:
+                proxy = _trusting(self.app, tuple(settings.TRUSTED_PROXIES))
+                if client[0] in proxy.trusted_hosts:
+                    return await proxy(scope, receive, send)
                 if client[0] in hosts:
                     _report_server_rewrite()
                     scope = {**scope, "client": None}
-                elif settings.TRUSTED_PROXIES:
-                    proxy = _trusting(self.app, tuple(settings.TRUSTED_PROXIES))
-                    return await proxy(scope, receive, send)
         return await self.app(scope, receive, send)

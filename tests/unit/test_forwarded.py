@@ -45,6 +45,14 @@ def test_a_trusted_proxy_hands_over_the_client_and_scheme(monkeypatch):
     assert seen["scheme"] == "https"
 
 
+def test_a_client_that_names_the_proxy_in_the_header_is_still_known(monkeypatch, caplog):
+    # nginx's $proxy_add_x_forwarded_for appends the peer to what the client sent.
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.0/8"])
+    seen = _call(("10.0.0.5", 40000), forwarded_for="10.0.0.5, 198.51.100.1")
+    assert seen["client"][0] == "198.51.100.1"
+    assert caplog.records == []  # nothing is wrong with the server
+
+
 def test_an_untrusted_peer_is_taken_as_the_client(monkeypatch):
     monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.5"])
     seen = _call(("203.0.113.7", 40000), forwarded_for="198.51.100.1", proto="https")
@@ -115,7 +123,7 @@ def test_a_malformed_bracket_entry_is_not_an_error(monkeypatch, entry):
 
 
 def test_a_trusted_entry_that_is_not_an_address_is_kept_as_written(monkeypatch):
-    # TRUSTED_PROXIES is not validated; uvicorn takes such an entry as a literal.
+    # Settings refuses such an entry at startup; uvicorn takes it as a literal.
     monkeypatch.setattr(settings, "TRUSTED_PROXIES", ["10.0.0.0/8", "proxy.internal"])
     seen = _call(("proxy.internal", 40000), forwarded_for="198.51.100.1")
     assert seen["client"][0] == "198.51.100.1"
