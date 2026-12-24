@@ -151,7 +151,8 @@ Each revision runs in its own transaction, so a failure leaves the ones before i
 
 Take a backup first (above), then run the `migrate` service and start the new release right after it. From v7.1.1 (`6c31d9b20dc1`) five revisions run, ending at `7d51a9c3e2f8`:
 
-- `9f27c1d84b60` creates the extension `pg_trgm` (part of the PostgreSQL image; the schema owner needs the CREATE privilege on the database, no superuser), builds five indexes and drops ten that no query used, all `CONCURRENTLY`: writes go on meanwhile. After a failure it is simply run again.
+- `5b0d7e3c91aa` and `c41e8a6f20d7` add the nullable columns `payments.retried_at` and `orders.cart_updated_at`.
+- `9f27c1d84b60` creates the extension `pg_trgm` (part of the PostgreSQL image; the schema owner needs the CREATE privilege on the database, no superuser), builds five indexes and drops ten that no query used or that another index covers, all `CONCURRENTLY`: writes go on meanwhile. After a failure it is simply run again.
 - `4b8e2f60c917` adds `orders.ship_to_name` and `orders.ship_to_phone` and fills them for existing orders from the accounts. Orders that the previous release places between the migration and its replacement have neither.
 - `7d51a9c3e2f8` clears `payments.client_secret` of succeeded attempts; the downgrade does not bring them back.
 

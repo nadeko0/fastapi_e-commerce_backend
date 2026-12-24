@@ -17,7 +17,8 @@ This release contains security fixes (see "Security" below).
   - 422 for booleans written as strings or numbers, and for tokens over 8192 characters (see "Changed" and "Fixed");
   - 409 for a second order from the same cart, for more than `MAX_UNPAID_UNITS_PER_PRODUCT` (20) units of a product in unpaid orders, for a 21st line in a guest cart, for a 51st address, and for a payment while an earlier attempt of the order may still go through;
   - 429 for a checkout after `MAX_LAPSED_ORDERS_PER_DAY` (10) orders that ended unpaid within 24 hours, for `/pay` after `MAX_FAILED_PAYMENTS_PER_DAY` (10) failed attempts within 24 hours, and for a fourth verification mail within 15 minutes;
-  - `client_secret` is null once an attempt is paid or failed, and a declined card answers "Your card was declined." without the reason;
+  - 503 for a registration, a password reset request or a repeated verification mail while Redis cannot be reached, and for adding to a cart while Redis has used 80% of its memory;
+  - `client_secret` is null once an attempt is paid, or has failed and is closed at Stripe, and a declined card answers "Your card was declined." without the reason;
   - logging out ends every access token of the session.
 - **Accounts are deleted on the first night.** The task at 02:45 UTC deletes active accounts, other than administrators, whose email was not confirmed within 30 days of registration and that have no order, with their addresses. This cannot be undone except from a backup. Take one first, and look at the list (the query is in `docs/OPERATIONS.md`, "Time, DST, and GDPR Retention"); to keep an account, set its `is_email_verified` to true. Where no mail is delivered, this concerns every registered account.
 - Other data erased: the payload of Stripe events applied more than 120 days ago (03:05 UTC, the rows stay); the `client_secret` of paid attempts (by migration `7d51a9c3e2f8`; a downgrade does not restore it); and, because the current `USER_DATA_RETENTION_DAYS` now applies to every deactivated account and not the value stored at sign-up, possibly more deactivated accounts anonymised at 02:45 UTC.
@@ -28,7 +29,7 @@ This release contains security fixes (see "Security" below).
 - `STRIPE_WEBHOOK_SECRET` must belong to an endpoint of the same mode, test or live, as `STRIPE_SECRET_KEY`: events of the other mode are now refused with 400.
 - Payment methods other than cards that are enabled in the Stripe Dashboard are no longer offered on the Checkout page.
 - Log alerts: the lines "Queuing", "queued", "Generating tokens" and "Tokens generated" are gone, and "Password reset of user" is now "New password of user"; use the audit events. Alert on "nothing is added to carts" (ERROR), which means that Redis has used 80% of its memory.
-- The local Compose stack publishes the API on 127.0.0.1 only. Set `DOCKER_API_BIND=0.0.0.0` to reach it from another machine. `deploy/compose.prod.yml` publishes no port and is not affected.
+- The local Compose stack publishes the API on 127.0.0.1 by default. A `.env` copied from the old example still sets `DOCKER_API_BIND=0.0.0.0`, which keeps it on every interface: change that line to `127.0.0.1`, unless the API must be reached from another machine. `deploy/compose.prod.yml` publishes no port and is not affected.
 - Development only: a `WORKERS`, `DEBUG`, `DB_POOL_SIZE` or `DB_MAX_OVERFLOW` that is set is now used as set. A `.env` copied from the old example has `DEBUG=False` and `WORKERS=4`, so it gets 4 workers and no auto-reload; delete the two lines for the old behaviour.
 - If `EMAILS_FROM_NAME` was put in quotes to work around a name with a comma or non-ASCII letters, remove the quotes: they are now part of the visible name.
 - The local Compose stack runs one image for `api`, the worker, beat and `migrate`. After `git pull`, run `docker compose up -d --build` before `run --rm migrate`.
@@ -48,7 +49,7 @@ This release contains security fixes (see "Security" below).
 
 ### Changed
 - `POST /api/v1/legal/consent`: `privacy_policy_accepted` is optional and can only be `true`; it records the acknowledgement of the policy version in force, once per version. `false`, which only changed a flag, is a 422.
-- `POST /api/v1/users/register`: `gdpr_consent` is no longer required. It is deprecated, accepted and ignored.
+- `POST /api/v1/users/register`: `gdpr_consent` is no longer required. It is still accepted, and ignored.
 - `POST /api/v1/orders/{id}/cancel` no longer waits up to an hour for an open Checkout Session: the session is expired and the order cancelled. An unfinished 3D Secure step blocks the cancel for `PAYMENT_ATTEMPT_STALE_AFTER_MINUTES` instead of `CHECKOUT_SESSION_EXPIRE_MINUTES`.
 - An unpaid order expires on time even with an open Checkout Session or an unfinished 3D Secure step: the attempt is closed at Stripe once it is `PAYMENT_ATTEMPT_STALE_AFTER_MINUTES` old. It used to keep the stock for up to `CHECKOUT_SESSION_EXPIRE_MINUTES`.
 - Checkout Sessions accept cards only, like `/pay`, whatever payment methods are enabled in the Stripe Dashboard.
@@ -125,7 +126,7 @@ This release contains security fixes (see "Security" below).
 - Accounts whose email is not confirmed within 30 days, and that have no order, are deleted, so nobody can keep an address that is not theirs. Registration and verification mails tell a recipient who did not register not to click the link, and no longer contain the name typed at registration.
 - A login stores the password at the current `BCRYPT_ROUNDS` when its hash was made with fewer.
 - `/pay` can no longer be used to test stolen cards at 10 a minute: a user with `MAX_FAILED_PAYMENTS_PER_DAY` (10) failed attempts within 24 hours, on any order, gets 429 with `Retry-After` for a new one. The hosted Checkout page is not counted. A declined payment always answers "Your card was declined."; the provider's code and decline code are logged, not returned.
-- The `client_secret` of a payment attempt is deleted when the attempt succeeds, also for past payments (migration `7d51a9c3e2f8`), and is not returned for an attempt that is paid or failed.
+- The `client_secret` of a payment attempt is deleted when the attempt succeeds, also for past payments (migration `7d51a9c3e2f8`), and that of a failed attempt once its PaymentIntent is cancelled at Stripe. It is not returned after that.
 - A Stripe event of the other mode (test events in a live deployment, or live events in a test one) is refused with 400 and logged as an error.
 - Nothing is added to carts once Redis uses 80% of `maxmemory` (503, ERROR in the log): guest carts could fill it, and then every login was refused. A guest cart takes about 2.5 KB of Redis instead of 20 KB: fewer lines, and no copy of the product names and images.
 - `TRUSTED_PROXIES` takes only addresses and networks (no `*`, no `/0`, no hostname). A client behind a trusted proxy cannot hide its address by naming the proxy in `X-Forwarded-For`. The token lifetimes are bounded (see "Upgrade notes").
