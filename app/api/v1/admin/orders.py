@@ -285,7 +285,7 @@ async def get_statistics(
             .join(Order, Order.id == OrderItem.order_id)
             .where(*paid_in_period)
             .group_by(Product.id)
-            .order_by(desc('total_quantity'))
+            .order_by(desc('total_quantity'), Product.id)
             .limit(10)
         )
     ).all()

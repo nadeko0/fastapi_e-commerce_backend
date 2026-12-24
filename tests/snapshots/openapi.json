@@ -15726,7 +15726,7 @@
     },
     "/api/v1/products": {
       "get": {
-        "description": "List active products with optional filtering, sorting, and pagination.\n\n`page` starts at 1; `size` is 1 to 100 (20 by default). `sort_by` is one of\nname_asc, name_desc, price_asc, price_desc, created_at_asc, created_at_desc\n(any other value is 422; without it, by id). `max_price` below `min_price`\nis a 422. A product with has_variants true is sold by its variants: its own\nprice and stock are not the purchasable values (see GET /products/{id}).\nA listing with `search_query` is limited and counted with\nGET /products/search (RATE_LIMIT_SEARCH, 60/minute by default).",
+        "description": "List active products with optional filtering, sorting, and pagination.\n\n`page` starts at 1; `size` is 1 to 100 (20 by default). `sort_by` is one of\nname_asc, name_desc, price_asc, price_desc, created_at_asc, created_at_desc\n(any other value is 422; without it, by id). `max_price` below `min_price`\nis a 422. A product with has_variants true is sold by its variants: its own\nprice and stock are not the purchasable values (see GET /products/{id}).\nThe price filter finds it when one variant's price is in the range, and it\nis sorted by its lowest variant price.\nA listing with `search_query` is limited and counted with\nGET /products/search (RATE_LIMIT_SEARCH, 60/minute by default).",
         "operationId": "list_products",
         "parameters": [
           {
