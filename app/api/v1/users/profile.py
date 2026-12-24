@@ -5,6 +5,7 @@ from fastapi import HTTPException, Request, status
 from app.api.merge_patch import PATCH_DESCRIPTION, merge_patch_body
 from app.api.v1.users._router import router
 from app.core.clock import utc_now
+from app.core.database import is_database_unavailable_error
 from app.core.dependencies import CurrentUser, DbSession
 from app.core.rate_limit import check_consent_change
 from app.models.user import User
@@ -130,6 +131,8 @@ async def update_current_user(
 
     except Exception as e:
         await db.rollback()
+        if is_database_unavailable_error(e):
+            raise  # get_async_db answers 503
         # The exception's type only: its message can quote the values.
         logger.error("Failed to update profile for user %s: %s", current_user.id, type(e).__name__)
         raise HTTPException(
