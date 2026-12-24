@@ -45,7 +45,10 @@ class User(Base):
     # Callable defaults - see app/models/category.py's `path` column comment:
     # a literal [] would be one list object shared (and mutated together)
     # across every User row that doesn't set this column explicitly.
-    consent_history: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # Deferred: it grows with every change of a consent, and the user is read
+    # on every authenticated request. Code on an AsyncSession that needs it
+    # loads the user with undefer(User.consent_history).
+    consent_history: Mapped[list[Any]] = mapped_column(JSON, default=list, deferred=True)
     data_export_requests: Mapped[list[Any]] = mapped_column(JSON, default=list)
     last_login: Mapped[datetime | None]
     last_activity_date: Mapped[datetime | None] = mapped_column(default=utc_now, onupdate=utc_now)

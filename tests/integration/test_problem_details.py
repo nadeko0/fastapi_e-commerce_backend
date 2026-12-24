@@ -107,7 +107,7 @@ def test_a_validation_error_lists_errors_and_never_the_input(client):
     )
     assert "detail" in body
     assert {"type", "loc", "msg"} <= set(body["errors"][0])
-    assert any(error["loc"][:2] == ["body", "gdpr_consent"] for error in body["errors"])
+    assert any(error["loc"][:2] == ["body", "privacy_policy_accepted"] for error in body["errors"])
     assert "input" not in json.dumps(body)
     assert SECRET not in response.text
 

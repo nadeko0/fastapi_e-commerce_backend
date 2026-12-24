@@ -108,13 +108,6 @@ def test_registering_an_existing_email_answers_exactly_like_a_new_one(
     assert not _can_log_in(client, email, "Different1")
 
 
-def test_register_requires_gdpr_consent(client, valid_registration_payload):
-    valid_registration_payload["gdpr_consent"] = False
-    response = client.post(f"{API_PREFIX}/register", json=valid_registration_payload)
-
-    assert response.status_code == 422
-
-
 def test_login_returns_tokens_for_valid_credentials(client, valid_registration_payload):
     client.post(f"{API_PREFIX}/register", json=valid_registration_payload)
 

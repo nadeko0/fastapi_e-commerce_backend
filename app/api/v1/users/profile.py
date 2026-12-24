@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import HTTPException, Request, status
+from sqlalchemy.orm import undefer
 
 from app.api.merge_patch import PATCH_DESCRIPTION, merge_patch_body
 from app.api.v1.users._router import router
@@ -9,9 +10,8 @@ from app.core.database import is_database_unavailable_error
 from app.core.dependencies import CurrentUser, DbSession
 from app.core.rate_limit import check_consent_change
 from app.models.user import User
-from app.schemas.user import UserResponse, UserUpdate
-from app.services.gdpr import consent_user_agent
-from app.services.legal_documents import privacy_policy_version
+from app.schemas.user import ConsentType, UserResponse, UserUpdate
+from app.services.gdpr import consent_entry, consent_user_agent
 
 # The name the module had before the users package split: log filters and
 # alerts keep matching.
@@ -89,7 +89,7 @@ async def update_current_user(
 
     logger.info("Fields to update: %s", list(update_data.keys()))
 
-    user = await db.get(User, current_user.id)
+    user = await db.get(User, current_user.id, options=[undefer(User.consent_history)])
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -102,22 +102,20 @@ async def update_current_user(
         await check_consent_change(user.id)
         # consent_history is read, appended to and written back: hold the row
         # so a change made at the same time is not lost (Art. 7(1) evidence).
-        await db.refresh(user, with_for_update={"key_share": True})
+        # Named, because a refresh of everything leaves the deferred column out.
+        await db.refresh(
+            user, ["consent_history", "marketing_consent"], with_for_update={"key_share": True}
+        )
 
     try:
         consent = update_data.pop("marketing_consent", None)
         if consent is not None and consent != user.marketing_consent:
-            # Art. 7(1): a consent change must be demonstrable. Same entry
-            # shape as register_user and GDPRService.update_user_consent.
+            # Art. 7(1): a consent change must be demonstrable.
             now = utc_now()
-            user.consent_history = (user.consent_history or []) + [{
-                "type": "marketing",
-                "granted": consent,
-                "timestamp": now.isoformat(),
-                "ip_address": request.client.host if request.client else None,
-                "user_agent": consent_user_agent(request),
-                "privacy_policy_version": privacy_policy_version(),
-            }]
+            user.consent_history = (user.consent_history or []) + [consent_entry(
+                ConsentType.MARKETING, consent, now,
+                request.client.host if request.client else None, consent_user_agent(request),
+            )]
             user.marketing_consent = consent
             user.marketing_consent_date = now
         for field, new_value in update_data.items():

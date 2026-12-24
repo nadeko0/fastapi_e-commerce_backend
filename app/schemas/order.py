@@ -364,10 +364,12 @@ class PaymentResponse(ResponseBody):
     )
     created_at: datetime
     transaction_id: str | None = None
-    # Client-side secret needed to complete 3D Secure authentication via
-    # Stripe.js when status == requires_action; mirrors the real
-    # PaymentIntent.client_secret / next_action shape.
-    client_secret: str | None = None
+    # Mirrors the real PaymentIntent.client_secret / next_action shape. Not
+    # kept once the payment is over: Stripe asks not to store it
+    # (https://docs.stripe.com/api/payment_intents/object).
+    client_secret: str | None = Field(None, description=(
+        "Completes a 3D Secure step in the browser with Stripe.js. Null once the attempt is paid or failed."
+    ))
     requires_action: bool = False
     next_action: dict[str, Any] | None = None
 

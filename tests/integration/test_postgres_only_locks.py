@@ -461,7 +461,7 @@ def test_consent_changes_made_at_once_are_all_recorded(client, db_session):
         lambda: client.patch("/api/v1/users/me", json={"marketing_consent": True}, headers=buyer.headers),
         lambda: client.post(
             f"{LEGAL}/consent", headers=buyer.headers,
-            json={"marketing_consent": True, "privacy_policy_accepted": False},
+            json={"marketing_consent": True, "privacy_policy_accepted": True},
         ),
     )
 

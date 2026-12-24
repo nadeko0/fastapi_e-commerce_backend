@@ -97,10 +97,9 @@ def test_the_policy_is_the_blocklist_and_nothing_else(password):
         assert not blocked
 
 
-@pytest.mark.parametrize("consent", ["gdpr_consent", "privacy_policy_accepted"])
-def test_registration_needs_both_consents(consent):
+def test_registration_needs_the_privacy_policy_read():
     with pytest.raises(ValidationError):
-        UserCreate(**_registration(**{consent: False}))
+        UserCreate(**_registration(privacy_policy_accepted=False))
 
 
 def test_normalize_email_composes_canonically_equivalent_spellings():

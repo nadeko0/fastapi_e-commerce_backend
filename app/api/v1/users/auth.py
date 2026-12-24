@@ -62,8 +62,7 @@ from app.services.email import (
     send_email_verification,
     send_welcome_email,
 )
-from app.services.gdpr import consent_user_agent
-from app.services.legal_documents import privacy_policy_version
+from app.services.gdpr import consent_entry, consent_user_agent
 from app.services.redis_async import TokenStateUnavailable
 
 # The name the module had before the users package split: log filters and
@@ -83,8 +82,7 @@ REGISTRATION_RECEIVED = (
     responses={
         202: {"description": "Registration received, whether or not the email already had an account"},
         422: {"description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly "
-                             "used password or one derived from the email), or gdpr_consent or "
-                             "privacy_policy_accepted is not true"},
+                             "used password or one derived from the email), or privacy_policy_accepted is not true"},
         503: {"description": "Too many password checks at once: no password check slot within BCRYPT_WAIT_TIMEOUT_SECONDS (Retry-After: 5), "
                              "or the mails to this address cannot be counted (Retry-After: 30); nothing was created, retry later"},
     },
@@ -114,7 +112,7 @@ async def register_user(
     now = utc_now()
     client_ip = request.client.host if request.client else None
     client_ua = consent_user_agent(request)
-    policy_version = privacy_policy_version()
+    marketing = bool(user_in.marketing_consent)  # null is accepted and means no
     # Hashed in both cases, before the database is asked, so that the
     # answer for an existing email does not come back a bcrypt early.
     hashed_password = await get_password_hash_async(user_in.password)
@@ -123,34 +121,17 @@ async def register_user(
         hashed_password=hashed_password,
         full_name=user_in.full_name,
         phone=user_in.phone,
-        gdpr_consent=user_in.gdpr_consent,
-        gdpr_consent_date=now if user_in.gdpr_consent else None,
         privacy_policy_accepted=user_in.privacy_policy_accepted,
         privacy_policy_accepted_date=now if user_in.privacy_policy_accepted else None,
-        marketing_consent=user_in.marketing_consent,
-        marketing_consent_date=now if user_in.marketing_consent else None,
-        consent_history=[{
-            "type": ConsentType.GDPR.value,
-            "granted": user_in.gdpr_consent,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }, {
-            "type": ConsentType.PRIVACY_POLICY.value,
-            "granted": user_in.privacy_policy_accepted,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }, {
-            "type": ConsentType.MARKETING.value,
-            "granted": user_in.marketing_consent,
-            "timestamp": now.isoformat(),
-            "ip_address": client_ip,
-            "user_agent": client_ua,
-            "privacy_policy_version": policy_version,
-        }]
+        marketing_consent=marketing,
+        marketing_consent_date=now if marketing else None,
+        consent_history=[
+            consent_entry(kind, granted, now, client_ip, client_ua)
+            for kind, granted in (
+                (ConsentType.PRIVACY_POLICY, user_in.privacy_policy_accepted),
+                (ConsentType.MARKETING, marketing),
+            )
+        ],
     )
     db.add(user)
     new_user_id: int | None = None

@@ -1344,14 +1344,21 @@
             "type": "boolean"
           },
           "privacy_policy_accepted": {
-            "description": "Whether the privacy policy is accepted.",
-            "title": "Privacy Policy Accepted",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "true records that the current version of the privacy policy was acknowledged. It cannot be taken back (false is a 422): the account and its orders are processed for the contract and by law, not by consent. To end that, request the deletion of the account.",
+            "title": "Privacy Policy Accepted"
           }
         },
         "required": [
-          "marketing_consent",
-          "privacy_policy_accepted"
+          "marketing_consent"
         ],
         "title": "ConsentUpdate",
         "type": "object"
@@ -2814,6 +2821,7 @@
                 "type": "null"
               }
             ],
+            "description": "Completes a 3D Secure step in the browser with Stripe.js. Null once the attempt is paid or failed.",
             "title": "Client Secret"
           },
           "created_at": {
@@ -4148,7 +4156,6 @@
           {
             "email": "jane.doe@example.com",
             "full_name": "Jane Doe",
-            "gdpr_consent": true,
             "marketing_consent": false,
             "password": "correct horse battery staple 42",
             "phone": "+14155550123",
@@ -4175,10 +4182,17 @@
             "title": "Full Name"
           },
           "gdpr_consent": {
-            "const": true,
-            "description": "GDPR consent is required",
-            "title": "Gdpr Consent",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "deprecated": true,
+            "description": "Accepted and ignored: an account is processed for the contract and by law, which takes no consent.",
+            "title": "Gdpr Consent"
           },
           "marketing_consent": {
             "anyOf": [
@@ -4213,7 +4227,7 @@
           },
           "privacy_policy_accepted": {
             "const": true,
-            "description": "Privacy policy must be accepted",
+            "description": "Must be true: the privacy policy was read. Recorded with its version.",
             "title": "Privacy Policy Accepted",
             "type": "boolean"
           }
@@ -4221,7 +4235,6 @@
         "required": [
           "email",
           "password",
-          "gdpr_consent",
           "privacy_policy_accepted"
         ],
         "title": "UserCreate",
@@ -11972,7 +11985,7 @@
     },
     "/api/v1/legal/consent": {
       "post": {
-        "description": "Update user's consent preferences for marketing and analytics.\n\nThis endpoint allows users to update their consent preferences for:\n* Marketing communications\n* Analytics tracking\n* Privacy policy acceptance\n\nThe endpoint also maintains a complete history of consent changes.\n\nEvery call counts against RATE_LIMIT_CONSENT (10/hour by default, per\nuser), whether or not a value changes; the same limit covers a change of\n`marketing_consent` through PATCH/PUT /users/me. Over the limit the\nanswer is 429 with Retry-After.",
+        "description": "Give or withdraw the consent to marketing emails, and record that the\ncurrent privacy policy was acknowledged.\n\nEvery change is kept in the consent history with its time and the policy\nversion. A version already acknowledged is not recorded again.\n\nEvery call counts against RATE_LIMIT_CONSENT (10/hour by default, per\nuser), whether or not a value changes; the same limit covers a change of\n`marketing_consent` through PATCH/PUT /users/me. Over the limit the\nanswer is 429 with Retry-After.",
         "operationId": "update_user_consent",
         "requestBody": {
           "content": {
@@ -12297,6 +12310,24 @@
               }
             },
             "description": "The account is inactive (problem type account-inactive)",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "User not found (the account was removed after the token was issued)",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",
@@ -12737,7 +12768,7 @@
     },
     "/api/v1/legal/data-request": {
       "post": {
-        "description": "Handle GDPR data access and deletion requests.\n\nThis endpoint allows users to:\n* Request export of their personal data\n* Request deletion of their account and personal data - with the\n  account's current password\n\nThe process is asynchronous and returns a request ID for tracking.\n\n`request_type` is `export` or `deletion` (since 6.0.0 any other value is\na 422 from the schema, before 6.0.0 it was a 400). An export is built in\nthe background as a zip archive; a mail tells the account when it can be\ndownloaded from `GET /legal/data-export/{request_id}`, for\nGDPR_EXPORT_EXPIRY_HOURS (24 by default). While one is being built or can\nstill be downloaded, a new export request answers its request_id again. A deletion deactivates the account at once (it can no longer\nlog in) and the account is anonymised after DATA_DELETION_GRACE_PERIOD_DAYS\n(1 by default); it needs the account's password, and the only active\nadministrator cannot be erased (409). The account's new, unpaid orders\nare cancelled with it, their stock returned and their open payment\nattempts closed at the provider; paid orders are kept. It also deletes the account's personal data exports at once: a ready archive cannot be downloaded or recovered afterwards, and one still being built is discarded. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).\n\nThe confirmation mails are sent after the response: once the request is\nrecorded, a mail that cannot be sent does not turn the answer into an\nerror.",
+        "description": "Handle GDPR data access and deletion requests.\n\nThis endpoint allows users to:\n* Request export of their personal data\n* Request deletion of their account and personal data - with the\n  account's current password\n\nBoth are finished after the response. The request_id of an export is what\ndownloads it; the one of a deletion is only named in the mails, there is\nno route that follows it.\n\n`request_type` is `export` or `deletion` (since 6.0.0 any other value is\na 422 from the schema, before 6.0.0 it was a 400). An export is built in\nthe background as a zip archive; a mail tells the account when it can be\ndownloaded from `GET /legal/data-export/{request_id}`, for\nGDPR_EXPORT_EXPIRY_HOURS (24 by default). While one is being built or can\nstill be downloaded, a new export request answers its request_id again. A deletion deactivates the account at once (it can no longer\nlog in) and the account is anonymised after DATA_DELETION_GRACE_PERIOD_DAYS\n(1 by default); it needs the account's password, and the only active\nadministrator cannot be erased (409). The account's new, unpaid orders\nare cancelled with it, their stock returned and their open payment\nattempts closed at the provider; paid orders are kept. It also deletes the account's personal data exports at once: a ready archive cannot be downloaded or recovered afterwards, and one still being built is discarded. Limited per client address by\nRATE_LIMIT_AUTH (20/minute by default).\n\nThe confirmation mails are sent after the response: once the request is\nrecorded, a mail that cannot be sent does not turn the answer into an\nerror.",
         "operationId": "request_personal_data",
         "requestBody": {
           "content": {
@@ -21027,7 +21058,7 @@
                 }
               }
             },
-            "description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly used password or one derived from the email), or gdpr_consent or privacy_policy_accepted is not true",
+            "description": "Invalid email, name, phone or password (8 characters to 72 bytes, not a commonly used password or one derived from the email), or privacy_policy_accepted is not true",
             "headers": {
               "X-Request-ID": {
                 "description": "Identifier of this request (the one sent in X-Request-ID if it was usable), to quote to support.",

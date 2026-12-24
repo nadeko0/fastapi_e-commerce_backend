@@ -16,6 +16,7 @@ from app.models.order import Order
 from app.models.user import User
 from app.schemas.legal import ConsentUpdate
 from app.schemas.order import OrderStatus
+from app.schemas.user import ConsentType
 from app.services.legal_documents import privacy_policy_version
 from app.services.orders import (
     cancel_order_and_restock,
@@ -75,6 +76,21 @@ def consent_user_agent(request: Request) -> str | None:
     return None if value is None else value[:CONSENT_USER_AGENT_MAX]
 
 
+def consent_entry(
+    kind: ConsentType, granted: bool, at: datetime, ip_address: str | None, user_agent: str | None
+) -> dict[str, Any]:
+    """An entry of User.consent_history: the evidence of a choice (Art. 7(1))
+    and of the policy version it was made under."""
+    return {
+        "type": kind.value,
+        "granted": granted,
+        "timestamp": at.isoformat(),
+        "ip_address": ip_address,
+        "user_agent": user_agent,
+        "privacy_policy_version": privacy_policy_version(),
+    }
+
+
 def _row(obj, fields: tuple[str, ...]) -> dict[str, Any]:
     """The named columns of `obj`, as JSON-ready values."""
     out = {}
@@ -130,50 +146,42 @@ class GDPRService:
         user_agent: str | None = None
     ) -> dict[str, bool]:
         """
-        Update user's consent preferences and maintain consent history
+        Record a changed marketing consent, and the acknowledgement of a
+        privacy policy version not acknowledged before. `user` must have its
+        consent_history loaded.
         """
         db = self.db
         assert db is not None, "Database session required for consent update"
         # consent_history is read, appended to and written back: hold the row
         # so a change made at the same time is not lost (Art. 7(1) evidence).
-        await db.refresh(user, with_for_update={"key_share": True})
+        # Named, because a refresh of everything leaves the deferred column out.
+        await db.refresh(
+            user,
+            ["consent_history", "marketing_consent", "privacy_policy_accepted"],
+            with_for_update={"key_share": True},
+        )
+        now = utc_now()
+        history = list(user.consent_history or [])
 
-        current_time = utc_now()
-        policy_version = privacy_policy_version()
-
-        # Create consent history entry
-        consent_entries = []
-
-        # Entry shape matches the ones register_user writes so that
-        # consent_history is consistent (and demonstrable per Art. 7(1)).
-        # Handle marketing consent
         if user.marketing_consent != consent_update.marketing_consent:
-            consent_entries.append({
-                "type": "marketing",
-                "granted": consent_update.marketing_consent,
-                "timestamp": current_time.isoformat(),
-                "ip_address": ip_address,
-                "user_agent": user_agent,
-                "privacy_policy_version": policy_version,
-            })
+            history.append(consent_entry(
+                ConsentType.MARKETING, consent_update.marketing_consent, now, ip_address, user_agent
+            ))
             user.marketing_consent = consent_update.marketing_consent
-            user.marketing_consent_date = current_time
+            user.marketing_consent_date = now
 
-        # Handle privacy policy acceptance
-        if user.privacy_policy_accepted != consent_update.privacy_policy_accepted:
-            consent_entries.append({
-                "type": "privacy_policy",
-                "granted": consent_update.privacy_policy_accepted,
-                "timestamp": current_time.isoformat(),
-                "ip_address": ip_address,
-                "user_agent": user_agent,
-                "privacy_policy_version": policy_version,
-            })
-            user.privacy_policy_accepted = consent_update.privacy_policy_accepted
-            user.privacy_policy_accepted_date = current_time
+        policy = consent_entry(ConsentType.PRIVACY_POLICY, True, now, ip_address, user_agent)
+        known = user.privacy_policy_accepted and any(
+            e["type"] == policy["type"] and e["granted"]
+            and e.get("privacy_policy_version") == policy["privacy_policy_version"]
+            for e in history
+        )
+        if consent_update.privacy_policy_accepted and not known:
+            history.append(policy)
+            user.privacy_policy_accepted = True
+            user.privacy_policy_accepted_date = now
 
-        # Update consent history
-        user.consent_history = (user.consent_history or []) + consent_entries
+        user.consent_history = history
 
         try:
             await db.commit()
@@ -274,7 +282,7 @@ class GDPRService:
     ) -> str:
         """
         Process a GDPR data deletion request
-        Returns a request ID that can be used to track the deletion status
+        Returns a request ID: the mails and the audit log name it, no route does
 
         The account's new, unpaid orders are cancelled and restocked, and
         their open payment attempts closed at the provider: the deactivated

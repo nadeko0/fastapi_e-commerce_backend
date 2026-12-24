@@ -12,6 +12,7 @@ production database holds, upgrade through it, look at the rows, go back.
                 payment status CHECK (refusing rows that break it), and
                 payments.reconciled_at
   4b8e2f60c917  the recipient of an order, backfilled from the accounts
+  7d51a9c3e2f8  the client_secret of paid attempts cleared
 
 Skipped unless TEST_DATABASE_URL names a server; CI's integration job runs it.
 """
@@ -41,6 +42,7 @@ ORDER_SNAPSHOTS = "d7a3b9e15c28"
 DEFAULT_ADDRESS = "f180919aaf3b"
 BEFORE_ORDER_RECIPIENT = "9f27c1d84b60"
 ORDER_RECIPIENT = "4b8e2f60c917"
+CLEARED_SECRETS = "7d51a9c3e2f8"
 
 # A zone far from UTC with a half-hour offset, set on the database so that a
 # conversion that leaned on the session zone instead of 'UTC' would shift.
@@ -423,6 +425,26 @@ def test_the_recipient_migration_fills_the_orders_of_live_accounts(migration_db,
     with engine.connect() as connection:
         assert not _exists(connection, "information_schema.columns WHERE table_name = 'orders' "
                                        "AND column_name IN ('ship_to_name', 'ship_to_phone')")
+
+
+def test_the_client_secrets_of_paid_attempts_only_are_cleared(migration_db):
+    url, engine = migration_db
+    _alembic(url, "upgrade", ORDER_RECIPIENT)
+    statuses = ("succeeded", "requires_action", "failed")
+    with engine.begin() as connection:
+        user = _insert_user(connection, "payer@example.com")
+        address = _insert_address(connection, user, "1 First Street", "2026-01-01 00:00:00")
+        for status in statuses:
+            _insert_payment(connection, user, address, status)
+        connection.execute(text("UPDATE payments SET client_secret = 'pi_secret'"))
+
+    _alembic(url, "upgrade", CLEARED_SECRETS)
+
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT status, client_secret FROM payments")).all()
+        assert {row.status: row.client_secret for row in rows} == {
+            "succeeded": None, "requires_action": "pi_secret", "failed": "pi_secret",
+        }
 
 
 def test_a_refused_revision_keeps_the_ones_finished_before_it(migration_db):
